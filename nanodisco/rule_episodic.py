@@ -60,6 +60,10 @@ def init_params(rng, feature_dim: int, latent: int = 16,
       # termination, initialized near-open so it is behaviourally neutral until
       # discovery shapes it.
       "write_gate": init_dense(keys[17], rank + 4, 1, scale=0.02) | {"b": jnp.full((1,), 4.0, dtype=jnp.float32)},
+      # Iterative query refinement (used only when ITER_READS > 1): maps
+      # [query, retrieved value, confidence] to an additive query delta.
+      # Zero-init output makes round 1 exactly the legacy single read.
+      "qrefine": init_dense(keys[0], key_dim + value_dim + 1, key_dim, scale=0.0),
   }
 
 
@@ -78,6 +82,24 @@ def initial_memory(memory: int = 24, batch_size: int | None = None,
       "ptr": jnp.zeros((batch_size,), dtype=jnp.int32),
         "clock": jnp.zeros((batch_size,), dtype=jnp.float32),
   }
+
+
+# Deployment-tunable retrieval sparsification.  NOTE: negative result (Dec 2025
+# bench): jax.lax.top_k sorting costs more than the saved GEMM at slots<=1024
+# (235k vs 362k trans/s), and hard-NN retrieval (k=1) degrades quality (stoch
+# regret 2.72 vs 1.22) -- softmax evidence-mixing over many slots is
+# load-bearing for causal inference, not wasted compute.  Kept for reference;
+# 0 disables (exact retrieval).  Compile-time constant.
+TOPK = 0
+
+# Iterative-inference readout: number of retrieval refinement rounds.  The
+# oracle-ceiling experiment shows the residual quality gap is causal-inference
+# limited.  A single memory read mixes evidence through one softmax; iterative
+# refinement feeds the retrieved statistics back into the query so later rounds
+# retrieve with knowledge of what memory already contains (e.g. can seek
+# corroborating or contradicting evidence).  1 = single read (legacy behaviour,
+# zero overhead).  Compile-time constant.
+ITER_READS = 1
 
 
 def batch_lookup(x, actions):
@@ -195,18 +217,52 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
       sim = jnp.einsum("tbak,bmk->tbam", query.astype(kq), keys, preferred_element_type=jnp.float32)
     else:
       sim = jnp.einsum("tbak,bmk->tbam", query, keys.astype(jnp.float32))
-    attn = jax.nn.softmax(temp * sim + jnp.log(mass.astype(jnp.float32) + 1e-6)[None, :, None, :], axis=-1)
-    if vals.dtype in (jnp.float16, jnp.bfloat16):
-      val = jnp.einsum("tbam,bmv->tbav", attn.astype(vals.dtype), vals, preferred_element_type=jnp.float32)
+    scores = temp * sim + jnp.log(mass.astype(jnp.float32) + 1e-6)[None, :, None, :]
+    if TOPK == 1:
+      # hard nearest-neighbour retrieval: argmax reduction + single-row gather.
+      # attn temp ~39 makes exact softmax near-one-hot; validated in bench.
+      idx = jnp.argmax(scores, axis=-1)  # (T,B,A)
+      tdim, bdim, adim = idx.shape
+      gathered = vals[
+          jnp.broadcast_to(jnp.arange(bdim)[None, :, None], (tdim, bdim, adim)),
+          idx]  # (T,B,A,V)
+      val = gathered.astype(jnp.float32)
+      conf = jnp.ones(idx.shape + (1,), dtype=jnp.float32)
+    elif TOPK and TOPK < keys.shape[-2]:
+      # sparse retrieval: exact top-k scores, softmax within the subset,
+      # gather only those value rows.  Mathematically exact whenever the
+      # softmax mass outside the top-k is negligible (validated empirically).
+      top_scores, top_idx = jax.lax.top_k(scores, TOPK)
+      attn = jax.nn.softmax(top_scores, axis=-1)  # (T,B,A,k)
+      conf = attn[..., :1]
+      bidx = jnp.arange(keys.shape[0])[:, None, None, None, None]
+      tdim, bdim, adim, kdim = attn.shape
+      gathered = vals[  # (B,M,V) -> (T,B,A,k,V) via broadcasted fancy indexing
+          jnp.broadcast_to(jnp.arange(bdim)[None, :, None, None], (tdim, bdim, adim, kdim)),
+          top_idx]
+      val = jnp.sum(attn[..., None] * gathered.astype(jnp.float32), axis=-2)
     else:
-      val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
-    conf = jnp.max(attn, axis=-1)[..., None]
+      attn = jax.nn.softmax(scores, axis=-1)
+      if vals.dtype in (jnp.float16, jnp.bfloat16):
+        val = jnp.einsum("tbam,bmv->tbav", attn.astype(vals.dtype), vals, preferred_element_type=jnp.float32)
+      else:
+        val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
+      conf = jnp.max(attn, axis=-1)[..., None]
     return val, conf
 
   # Read the pre-rollout memory before writing.  The writer receives both the
   # current key's prior value code and a policy-weighted next-state value code;
   # whether and how to bootstrap from them is learned rather than hard-coded.
   retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+  if ITER_READS > 1 and "qrefine" in params:
+    base_query = query
+    for _round in range(ITER_READS - 1):
+      # per-action refinement: query knows what was retrieved for that action
+      ref_in = jnp.concatenate([query, retrieved_old, conf_old], axis=-1)
+      delta = jnp.tanh(dense(ref_in, params["qrefine"]))
+      query = base_query + delta
+      query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+      retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
   current_prior = batch_lookup(retrieved_old, actions)
   val_score = dense(retrieved_old, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
   current_scalar = batch_lookup(val_score[..., None], actions)[..., 0]

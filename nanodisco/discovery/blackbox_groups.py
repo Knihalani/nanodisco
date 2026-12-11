@@ -29,7 +29,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       groups=GROUP_CONFIGS, inner_steps=50, hidden=64, obs_dim=16,
                       rotate_every=3, y_cost=0.0, z_cost=0.0, include_catch=False,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
-                      time_limit=None, out_path=None, log=True, seed=0):
+                      time_limit=None, out_path=None, log=True, seed=0,
+                      adversarial=False, adv_eta=4.0):
+  # adversarial: instead of uniform averaging across groups/families, weight
+  # each group's fitness contribution inversely to the current rule's
+  # validation performance on it (EMA-tracked, softmax temperature adv_eta).
+  # Selection pressure is thereby concentrated where the rule is weakest --
+  # a curriculum generated adversarially by the rule's own failures.  Group
+  # fitnesses are already separate jit calls, so weighting happens host-side
+  # with no extra compilation.
   B = batch
   HID = hidden
   K = inner_steps
@@ -187,23 +195,57 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   nterms = len(groups) + (1 if include_catch else 0)
 
-  def full_popfitness(headvs, envs, catch_inputs=None):
-    total = jnp.zeros((headvs.shape[0],), dtype=jnp.float32)
+  group_names = [g["name"] for g in groups]
+
+  def popfitness_by_group(headvs, envs, catch_inputs=None):
+    out = []
     for g in groups:
       popfit, _, T = group_fns[g["name"]]
-      total = total + popfit(headvs, *envs[g["name"]])
+      out.append(np.array(popfit(headvs, *envs[g["name"]])))
     if include_catch and catch_inputs is not None:
-      total = total + catch_fns[0](headvs, *catch_inputs)
-    return total / nterms
+      out.append(np.array(catch_fns[0](headvs, *catch_inputs)))
+    return np.stack(out, axis=0)  # (nterms, pop)
 
-  def full_fitness(headv, envs, catch_inputs=None):
-    total = 0.0
+  def fitness_by_group(headv, envs, catch_inputs=None):
+    out = []
     for g in groups:
       _, fit, T = group_fns[g["name"]]
-      total = total + fit(headv, *envs[g["name"]])
+      out.append(float(fit(headv, *envs[g["name"]])))
     if include_catch and catch_inputs is not None:
-      total = total + catch_fns[1](headv, *catch_inputs)
-    return total / nterms
+      out.append(float(catch_fns[1](headv, *catch_inputs)))
+    return np.array(out)
+
+  adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
+  adv_initialized = False
+
+  def adv_weights(valfits):
+    nonlocal adv_ema, adv_initialized
+    if not adversarial:
+      return np.full(nterms, 1.0 / nterms)
+    if not adv_initialized:
+      adv_ema = valfits.copy(); adv_initialized = True
+    else:
+      adv_ema = 0.7 * adv_ema + 0.3 * valfits
+    # weak groups (low fitness -> more negative) get weight
+    z = adv_ema - np.mean(adv_ema)
+    w = np.exp(-adv_eta * z / (np.std(adv_ema) + 1e-6))
+    return w / np.sum(w)
+
+  def combine(per_group, w):
+    # per_group: (nterms, pop) or (nterms,)
+    return np.sum(per_group * w.reshape((-1,) + (1,) * (per_group.ndim - 1)), axis=0)
+
+  def full_popfitness(headvs, envs, catch_inputs=None, w=None):
+    pg = popfitness_by_group(headvs, envs, catch_inputs)
+    if w is None:
+      w = np.full(nterms, 1.0 / nterms)
+    return jnp.array(combine(pg, w), dtype=jnp.float32)
+
+  def full_fitness(headv, envs, catch_inputs=None, w=None):
+    fg = fitness_by_group(headv, envs, catch_inputs)
+    if w is None:
+      w = np.full(nterms, 1.0 / nterms)
+    return float(combine(fg, w)), fg
 
   mean = np.array(flat0, dtype=np.float64); sigma = 0.08; C = np.eye(D)
   mu = pop // 4
@@ -219,7 +261,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   if log:
     print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
           "scen/group", scen_per_group, flush=True)
-    print("initial", float(full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)), flush=True)
+    initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)
+    print("initial", initv, flush=True)
+    if adversarial:
+      adv_ema = init_fg.copy(); adv_initialized = True
 
   def snapshot():
     return {"rule": jax.device_get(with_head(mean)), "best_rule": jax.device_get(with_head(bestmean)),
@@ -234,7 +279,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
     x = mean + sigma * y
     gen_envs = build_gen_envs(gen)
-    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None))
+    w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)) if adversarial else None
+    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w))
     order = np.argsort(fits)[::-1]; sel = order[:mu]
     yw = np.sum(weights[:, None] * y[sel], axis=0)
     mean = mean + sigma * yw
@@ -245,9 +291,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     artmp = y[sel]
     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
-    center = float(full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None))
+    center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)
     hist.append(center)
-    elite = float(full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None))
+    elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)
     if elite > best:
       best = elite; bestmean = x[order[0]].copy()
     if center > best:
@@ -257,6 +303,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
             "trainmax", round(float(fits[order[0]]), 4),
             "meanfit", round(float(np.mean(fits)), 4), "sigma", round(sigma, 4),
             "best", round(best, 4), "elapsed", round(time.time() - t0, 1), flush=True)
+      if adversarial:
+        print("   advw", np.round(adv_weights(center_fg), 3), flush=True)
     if (gen + 1) % 20 == 0 and out_path:
       pickle.dump(snapshot(), open(out_path, "wb"))
     if time_limit and time.time() - t0 > time_limit:

@@ -1,0 +1,17 @@
+cell0 batch 1/8 done 42s
+cell0 batch 2/8 done 71s
+cell0 batch 3/8 done 100s
+cell0 batch 4/8 done 129s
+cell0 batch 5/8 done 158s
+cell0 batch 6/8 done 188s
+cell0 batch 7/8 done 217s
+cell0 batch 8/8 done 246s
+cell1 batch 1/8 done 305s
+cell1 batch 2/8 done 347s
+cell1 batch 3/8 done 390s
+cell1 batch 4/8 done 433s
+cell1 batch 5/8 done 475s
+cell1 batch 6/8 done 518s
+cell1 batch 7/8 done 561s
+cell1 batch 8/8 done 603s
+saved 603.1754915714264 s, shape (256, 2, 150)

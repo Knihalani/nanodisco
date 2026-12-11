@@ -16,6 +16,8 @@ import jax
 import jax.numpy as jnp
 
 sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+import nanodisco.compilecache as _cc
+_cc.enable()
 from nanodisco import rule_episodic
 from nanodisco.discovery.evaluate import make_env, eval_discovered, eval_pg
 from nanodisco import mdps
