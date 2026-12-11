@@ -48,7 +48,7 @@ def valvec_fn(env, qtab, vtab, num_actions, hidden):
 
 
 def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
-                    rule_impl, inner_steps=150, inner_lr=1e-2, seed=0):
+                    rule_impl, inner_steps=150, inner_lr=1e-2, seed=0, y_cost=0.0, z_cost=0.0):
   num_actions = env["num_actions"]
   hidden = int(agent_params["gru_h"]["w"].shape[0])
   batch = env["batch_size"]
@@ -61,7 +61,7 @@ def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
   finals, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
       agent_params, Adam.init(agent_params), rule_params, rule_memory, env_step, es, obs, h,
       rngs, num_actions, hidden, inner_lr, valvec_fn(env, qtab, vtab, num_actions, hidden),
-      val_dim=3, y_cost=0.0, z_cost=0.0, inner_backprop=False, rule_impl=rule_impl,
+      val_dim=3, y_cost=y_cost, z_cost=z_cost, inner_backprop=False, rule_impl=rule_impl,
       validation_stride=10)
   return np.array(vals), finals
 

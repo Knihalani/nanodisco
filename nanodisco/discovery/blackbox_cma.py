@@ -77,6 +77,7 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
                batch=32, num_states=16, num_actions=4, horizon=20, obs_dim=16,
                hidden=64, inner_steps=50, scen=8, pop=32, iters=160,
                mixed=False, pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
+               y_cost=0.0, z_cost=0.0, strict=True,
                time_limit=None, out_path=None, log=True):
   """CMA-ES refinement of the rule head.  Returns (result_dict, history)."""
   B, T, S, A, H, HID, K = batch, horizon, num_states, num_actions, horizon, hidden, inner_steps
@@ -121,8 +122,13 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
       return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
     finals, vals = meta_train.scan_online_inner_updates_adam_curve(
         agent_params, os0, rp, rm, env_step, es, obs, h0, rngs, A, HID, 1e-2,
-        validation_fn, y_cost=0.0, z_cost=0.0, inner_backprop=False,
+        validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
         rule_impl=rule_impl, validation_stride=5)
+    if strict:
+      late = vals[-8:]
+      finite = jnp.isfinite(late)
+      latemin = jnp.min(jnp.where(finite, late, -1.0))
+      return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
     return 0.45 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.20 * vals[-1]
 
   def fitness(headv, env, qtab, vtab, init_obs, rngs):
