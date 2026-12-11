@@ -1,0 +1,459 @@
+"""Compact meta-training of the learned update rule.
+
+The meta-objective is intentionally simple: after a short sequence of inner
+agent updates, the updated policy should assign higher probability to actions
+with high reward-to-go.  The update rule itself remains unrestricted: it may
+use or ignore policy-gradient-like structure, bootstrap through its reverse
+memory, or invent different prediction semantics.
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+
+from . import agent as compact_agent
+from . import rule as nano_rule
+from .core import Adam
+
+
+def discounted_returns(rewards, terminal, gamma=0.99):
+  def step(ret, inp):
+    r, term = inp
+    out = r + gamma * (1.0 - term.astype(r.dtype)) * ret
+    return out, out
+  zero = jnp.zeros_like(rewards[0])
+  _, xs = jax.lax.scan(step, zero, (rewards, terminal), reverse=True, unroll=True)
+  return xs
+
+
+def unroll_batch(agent_params, observations, num_actions: int, hidden: int):
+  batch = observations.shape[1]
+  state = compact_agent.initial_state(batch, hidden)
+  return compact_agent.unroll(agent_params, state, observations, num_actions)[0]
+
+
+def inner_update(agent_params, rule_params, rule_memory, batch, num_actions: int,
+                 hidden: int, inner_lr: float):
+  def loss_fn(p):
+    agent_out = unroll_batch(p, batch["observations"], num_actions, hidden)
+    meta_out, new_memory = nano_rule.apply_rule(
+        rule_params, rule_memory, agent_out, batch["actions"], batch["rewards"], batch["terminal"])
+    loss, _ = nano_rule.agent_loss(agent_out, batch["actions"], batch["rewards"], meta_out, backprop=True)
+    return loss, new_memory
+
+  (_, new_memory), grads = jax.value_and_grad(loss_fn, has_aux=True)(agent_params)
+  # Plain clipped SGD keeps the meta-gradient cheap and avoids learning a
+  # dependence on Adam's second-moment state.
+  def upd(p, g):
+    return p - inner_lr * jnp.clip(g, -1.0, 1.0)
+  return jax.tree.map(upd, agent_params, grads), new_memory
+
+
+def inner_update_adam(agent_params, opt_state, rule_params, rule_memory, batch,
+                      num_actions: int, hidden: int, inner_lr: float,
+                      pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0):
+  def loss_fn(p):
+    agent_out = unroll_batch(p, batch["observations"], num_actions, hidden)
+    meta_out, new_memory = nano_rule.apply_rule(
+        rule_params, rule_memory, agent_out, batch["actions"], batch["rewards"], batch["terminal"])
+    loss, _ = nano_rule.agent_loss(agent_out, batch["actions"], batch["rewards"], meta_out,
+                         pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
+    return loss, new_memory
+
+  (_, new_memory), grads = jax.value_and_grad(loss_fn, has_aux=True)(agent_params)
+  agent_params, opt_state = Adam.update(agent_params, grads, opt_state, lr=inner_lr)
+  return agent_params, opt_state, new_memory
+
+
+def scan_online_inner_updates_adam(agent_params, opt_state, rule_params, rule_memory,
+                                   env_step_impl, env_state, obs, agent_state, rngs,
+                                   num_actions: int, hidden: int, inner_lr: float,
+                                   pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                   inner_backprop: bool = True, rule_impl=None):
+  """Differentiable online inner training over contiguous environment rollouts.
+
+  This matches deployment: every inner update consumes the next rollout, carries
+  environment/recurrent state forward, and uses the same Adam optimizer state.
+  Scanning the update keeps compilation linear rather than exponential in horizon.
+  """
+  rule_impl = rule_impl or nano_rule
+  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
+
+  def step(carry, step_rngs):
+    p, opt_state, env_state, obs, h, memory = carry
+
+    def loss_fn(p_inner):
+      def rollout_step(scan_carry, step_rng):
+        env_state_t, obs_t, h_t = scan_carry
+        out_t, new_h = compact_agent.forward(p_inner, h_t, obs_t, num_actions)
+        if hasattr(rule_impl, "memory_policy_bias"):
+          bias = rule_impl.memory_policy_bias(rule_params, memory, out_t)
+          out_t = dict(out_t) | {"logits": out_t["logits"] + bias}
+        action = jax.random.categorical(step_rng, out_t["logits"], axis=-1).astype(jnp.int32)
+        new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+        new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+        return (new_env_state, next_obs, new_h), (out_t, action, reward, terminal)
+
+      (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+          rollout_step, (env_state, obs, h), step_rngs)
+      outs, actions, rewards, terminal = traj
+      outs_for_rule = outs if inner_backprop else jax.tree.map(jax.lax.stop_gradient, outs)
+      meta_out, new_memory = rule_impl.apply_rule(
+          rule_params, memory, outs_for_rule, actions, rewards, terminal)
+      loss, _ = rule_impl.agent_loss(
+          outs, actions, rewards, meta_out,
+          pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
+      return loss, (new_env_state, final_obs, final_h, new_memory)
+
+    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+        loss_fn, has_aux=True)(p)
+    eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+    grads = compact_agent.freeze_key_grads(grads)
+    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+    return (p, opt_state, new_env_state, new_obs, new_h, new_memory), None
+
+  return jax.lax.scan(step, init, rngs)[0]
+
+
+def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, rule_memory,
+                                         env_step_impl, env_state, obs, agent_state, rngs,
+                                         num_actions: int, hidden: int, inner_lr: float,
+                                         validation_fn,
+                                         pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                         inner_backprop: bool = True, rule_impl=None,
+                                         validation_stride: int = 1):
+  """Online inner training while emitting an exact validation score each update.
+
+  Endpoint-only meta-objectives reward fast-then-unstable learning.  The scalar
+  curve is tiny compared with carrying parameter snapshots, so black-box and
+  gradient meta-learners can optimize the whole learning trajectory directly.
+  """
+  rule_impl = rule_impl or nano_rule
+  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
+
+  def step(carry, scan_input):
+    step_rngs, step_index = scan_input
+    p, opt_state, env_state, obs, h, memory = carry
+
+    def loss_fn(p_inner):
+      def rollout_step(scan_carry, step_rng):
+        env_state_t, obs_t, h_t = scan_carry
+        out_t, new_h = compact_agent.forward(p_inner, h_t, obs_t, num_actions)
+        if hasattr(rule_impl, "memory_policy_bias"):
+          bias = rule_impl.memory_policy_bias(rule_params, memory, out_t)
+          out_t = dict(out_t) | {"logits": out_t["logits"] + bias}
+        action = jax.random.categorical(step_rng, out_t["logits"], axis=-1).astype(jnp.int32)
+        new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+        new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+        return (new_env_state, next_obs, new_h), (out_t, action, reward, terminal)
+
+      (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+          rollout_step, (env_state, obs, h), step_rngs)
+      outs, actions, rewards, terminal = traj
+      outs_for_rule = outs if inner_backprop else jax.tree.map(jax.lax.stop_gradient, outs)
+      meta_out, new_memory = rule_impl.apply_rule(
+          rule_params, memory, outs_for_rule, actions, rewards, terminal)
+      loss, _ = rule_impl.agent_loss(
+          outs, actions, rewards, meta_out,
+          pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
+      return loss, (new_env_state, final_obs, final_h, new_memory)
+
+    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+        loss_fn, has_aux=True)(p)
+    eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+    grads = compact_agent.freeze_key_grads(grads)
+    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+    do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
+    val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.nan, p)
+    return (p, opt_state, new_env_state, new_obs, new_h, new_memory), val
+
+  indices = jnp.arange(rngs.shape[0])
+  return jax.lax.scan(step, init, (rngs, indices))
+
+
+def scan_online_inner_updates_adam_curve_vec(agent_params, opt_state, rule_params, rule_memory,
+                                         env_step_impl, env_state, obs, agent_state, rngs,
+                                         num_actions: int, hidden: int, inner_lr: float,
+                                         validation_fn, val_dim: int,
+                                         pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                         inner_backprop: bool = True, rule_impl=None,
+                                         validation_stride: int = 1):
+  """Same as scan_online_inner_updates_adam_curve, but validation_fn returns a fixed-size vector."""
+  rule_impl = rule_impl or nano_rule
+  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
+
+  def step(carry, scan_input):
+    step_rngs, step_index = scan_input
+    p, opt_state, env_state, obs, h, memory = carry
+
+    def loss_fn(p_inner):
+      def rollout_step(scan_carry, step_rng):
+        env_state_t, obs_t, h_t = scan_carry
+        out_t, new_h = compact_agent.forward(p_inner, h_t, obs_t, num_actions)
+        if hasattr(rule_impl, "memory_policy_bias"):
+          bias = rule_impl.memory_policy_bias(rule_params, memory, out_t)
+          out_t = dict(out_t) | {"logits": out_t["logits"] + bias}
+        action = jax.random.categorical(step_rng, out_t["logits"], axis=-1).astype(jnp.int32)
+        new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+        new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+        return (new_env_state, next_obs, new_h), (out_t, action, reward, terminal)
+
+      (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+          rollout_step, (env_state, obs, h), step_rngs)
+      outs, actions, rewards, terminal = traj
+      outs_for_rule = outs if inner_backprop else jax.tree.map(jax.lax.stop_gradient, outs)
+      meta_out, new_memory = rule_impl.apply_rule(
+          rule_params, memory, outs_for_rule, actions, rewards, terminal)
+      loss, _ = rule_impl.agent_loss(
+          outs, actions, rewards, meta_out,
+          pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
+      return loss, (new_env_state, final_obs, final_h, new_memory)
+
+    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+        loss_fn, has_aux=True)(p)
+    eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+    grads = compact_agent.freeze_key_grads(grads)
+    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+    do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
+    val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.full((val_dim,), jnp.nan), p)
+    return (p, opt_state, new_env_state, new_obs, new_h, new_memory), val
+
+  indices = jnp.arange(rngs.shape[0])
+  return jax.lax.scan(step, init, (rngs, indices))
+
+
+def scan_online_inner_updates_adam_curve_loss(agent_params, opt_state, rule_params, rule_memory,
+                                         env_step_impl, env_state, obs, agent_state, rngs,
+                                         num_actions: int, hidden: int, inner_lr: float,
+                                         validation_fn,
+                                         pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                         inner_backprop: bool = True, rule_impl=None,
+                                         validation_stride: int = 1):
+  """Curve scan that also emits inner distillation loss for diagnostics."""
+  rule_impl = rule_impl or nano_rule
+  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
+  def step(carry, scan_input):
+    step_rngs, step_index = scan_input
+    p, opt_state, env_state, obs, h, memory = carry
+    def loss_fn(p_inner):
+      def rollout_step(scan_carry, step_rng):
+        env_state_t, obs_t, h_t = scan_carry
+        out_t, new_h = compact_agent.forward(p_inner, h_t, obs_t, num_actions)
+        if hasattr(rule_impl, "memory_policy_bias"):
+          bias = rule_impl.memory_policy_bias(rule_params, memory, out_t)
+          out_t = dict(out_t) | {"logits": out_t["logits"] + bias}
+        action = jax.random.categorical(step_rng, out_t["logits"], axis=-1).astype(jnp.int32)
+        new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+        new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+        return (new_env_state, next_obs, new_h), (out_t, action, reward, terminal)
+      (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+          rollout_step, (env_state, obs, h), step_rngs)
+      outs, actions, rewards, terminal = traj
+      outs_for_rule = outs if inner_backprop else jax.tree.map(jax.lax.stop_gradient, outs)
+      meta_out, new_memory = rule_impl.apply_rule(
+          rule_params, memory, outs_for_rule, actions, rewards, terminal)
+      loss, _ = rule_impl.agent_loss(
+          outs, actions, rewards, meta_out,
+          pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
+      return loss, (new_env_state, final_obs, final_h, new_memory)
+    (inner_loss, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+        loss_fn, has_aux=True)(p)
+    eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+    grads = compact_agent.freeze_key_grads(grads)
+    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+    do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
+    val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.nan, p)
+    return (p, opt_state, new_env_state, new_obs, new_h, new_memory), (val, inner_loss)
+  indices = jnp.arange(rngs.shape[0])
+  return jax.lax.scan(step, init, (rngs, indices))
+
+
+def scan_online_inner_updates_adam_epochs_curve(agent_params, opt_state, rule_params, rule_memory,
+                                                env_step_impl, env_state, obs, agent_state, rngs,
+                                                num_actions: int, hidden: int, inner_lr: float,
+                                                validation_fn, epochs: int = 1,
+                                                pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                                rule_impl=None, validation_stride: int = 1):
+  """Deployment online training with cached-rollout distillation epochs.
+
+  The environment rollout is outside the gradient computation.  Discrete actions
+  are non-differentiable anyway, so including environment dynamics in the inner
+  tangent computation is pure waste.  After the rule converts the rollout into
+  targets, the agent can perform one or more small supervised epochs on that
+  cached transition batch without paying further environment or memory cost.
+  """
+  rule_impl = rule_impl or nano_rule
+  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
+
+  def step(carry, scan_input):
+    step_rngs, step_index = scan_input
+    p, opt_state, env_state, obs, h, memory = carry
+
+    def rollout_step(scan_carry, step_rng):
+      env_state_t, obs_t, h_t = scan_carry
+      out_t, new_h = compact_agent.forward(p, h_t, obs_t, num_actions)
+      if hasattr(rule_impl, "memory_policy_bias"):
+        bias = rule_impl.memory_policy_bias(rule_params, memory, out_t)
+        out_t = dict(out_t) | {"logits": out_t["logits"] + bias}
+      action = jax.random.categorical(step_rng, out_t["logits"], axis=-1).astype(jnp.int32)
+      new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+      new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+      return (new_env_state, next_obs, new_h), (obs_t, out_t, action, reward, terminal)
+
+    (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+        rollout_step, (env_state, obs, h), step_rngs)
+    observations, outs, actions, rewards, terminal = traj
+    outs_for_rule = jax.tree.map(jax.lax.stop_gradient, outs)
+    meta_out, new_memory = rule_impl.apply_rule(
+        rule_params, memory, outs_for_rule, actions, rewards, terminal)
+
+    def batch_loss(p_inner):
+      def replay_step(h_t, inp):
+        obs_t, terminal_t = inp
+        out_t, new_h = compact_agent.forward(p_inner, h_t, obs_t, num_actions)
+        if hasattr(rule_impl, "memory_policy_bias"):
+          bias = rule_impl.memory_policy_bias(rule_params, memory, out_t)
+          out_t = dict(out_t) | {"logits": out_t["logits"] + bias}
+        new_h = jnp.where(terminal_t[:, None], jnp.zeros_like(new_h), new_h)
+        return new_h, out_t
+      _, replay_outs = jax.lax.scan(replay_step, h, (observations, terminal))
+      loss, _ = rule_impl.agent_loss(
+          replay_outs, actions, rewards, meta_out,
+          pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=False)
+      return loss
+
+    def epoch_step(carry_epoch, _):
+      p_e, opt_e = carry_epoch
+      loss, grads = jax.value_and_grad(batch_loss)(p_e)
+      eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+      grads = compact_agent.freeze_key_grads(grads)
+      p_e, opt_e = Adam.update(p_e, grads, opt_e, lr=eff_lr)
+      return (p_e, opt_e), loss
+
+    (p, opt_state), losses = jax.lax.scan(epoch_step, (p, opt_state), jnp.arange(epochs))
+    do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
+    val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.nan, p)
+    return (p, opt_state, new_env_state, final_obs, final_h, new_memory), (val, jnp.mean(losses))
+
+  indices = jnp.arange(rngs.shape[0])
+  return jax.lax.scan(step, init, (rngs, indices))
+
+
+def scan_inner_updates_adam(agent_params, opt_state, rule_params, rule_memory, train_batches,
+                            num_actions: int, hidden: int, inner_lr: float,
+                            pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0):
+  def step(carry, batch):
+    p, opt_state, memory = carry
+    p, opt_state, memory = inner_update_adam(
+        p, opt_state, rule_params, memory, batch, num_actions, hidden, inner_lr,
+        pi_cost, y_cost, z_cost)
+    return (p, opt_state, memory), None
+
+  (agent_params, opt_state, rule_memory), _ = jax.lax.scan(
+      step, (agent_params, opt_state, rule_memory), train_batches)
+  return agent_params, opt_state, rule_memory
+
+
+def validation_loss(agent_params, valid_batch, num_actions: int, hidden: int, gamma=0.99):
+  out = unroll_batch(agent_params, valid_batch["observations"], num_actions, hidden)
+  logits = out["logits"]
+  logp = jax.nn.log_softmax(logits, axis=-1)
+  if "optimal_actions" in valid_batch:
+    optimal = jnp.take_along_axis(logp, valid_batch["optimal_actions"][..., None], axis=-1)[..., 0]
+    return -jnp.mean(optimal)
+  chosen = jnp.take_along_axis(logp, valid_batch["actions"][..., None], axis=-1)[..., 0]
+  rets = discounted_returns(valid_batch["rewards"], valid_batch["terminal"], gamma)
+  adv = rets - jnp.mean(rets)
+  adv = adv / (jnp.std(adv) + 1e-6)
+  pg = -jnp.mean(chosen * jax.lax.stop_gradient(adv))
+  entropy = -jnp.mean(jnp.sum(jax.nn.softmax(logits) * logp, axis=-1))
+  # Entropy is a tiny validation regularizer only; the inner update rule itself
+  # is free to discover stronger or weaker entropy-seeking behaviour.
+  return pg - 1e-3 * entropy
+
+
+def scan_inner_updates(agent_params, rule_params, rule_memory, train_batches,
+                       num_actions: int, hidden: int, inner_lr: float):
+  def step(carry, batch):
+    p, memory = carry
+    p, memory = inner_update(p, rule_params, memory, batch, num_actions, hidden, inner_lr)
+    return (p, memory), None
+
+  (agent_params, rule_memory), _ = jax.lax.scan(
+      step, (agent_params, rule_memory), train_batches)
+  return agent_params, rule_memory
+
+
+def meta_objective(rule_params, initial_agent_params, rule_memory, train_batches,
+                   valid_batch, num_actions: int, hidden: int, inner_lr: float):
+  agent_params = initial_agent_params
+  memory = rule_memory
+  agent_params, memory = scan_inner_updates(
+      agent_params, rule_params, memory, train_batches, num_actions, hidden, inner_lr)
+  return validation_loss(agent_params, valid_batch, num_actions, hidden)
+
+
+def meta_step(rule_params, opt_state, initial_agent_params, rule_memory, train_batches,
+              valid_batch, num_actions: int, hidden: int, inner_lr: float, meta_lr: float):
+  loss, grads = jax.value_and_grad(meta_objective)(
+      rule_params, initial_agent_params, rule_memory, train_batches, valid_batch,
+      num_actions, hidden, inner_lr)
+  new_params, new_opt_state = Adam.update(rule_params, grads, opt_state, lr=meta_lr)
+  return new_params, new_opt_state, loss
+
+
+def onpolicy_validation_loss(agent_params, env_step_impl, env_state, obs, rng,
+                             num_actions: int, hidden: int, rollout_len: int, gamma=0.99,
+                             agent_state=None):
+  """Score-function validation on trajectories actually generated by the updated policy.
+
+  Environment dynamics and discrete action choices are treated as black boxes;
+  the only differentiable term is the policy score.  This is the correct causal
+  performance signal, unlike reweighting a fixed random batch.
+  """
+  def step(carry, step_rng):
+    env_state_t, obs_t, h_t = carry
+    out, new_h = compact_agent.forward(agent_params, h_t, obs_t, num_actions)
+    act_rng, env_rng = jax.random.split(step_rng)
+    action = jax.random.categorical(act_rng, out["logits"], axis=-1).astype(jnp.int32)
+    new_env_state, next_obs, reward, terminal = env_step_impl(env_rng, env_state_t, action)
+    return (new_env_state, next_obs, new_h), (out["logits"], action, reward, terminal)
+
+  h0 = compact_agent.initial_state(obs.shape[0], hidden) if agent_state is None else agent_state
+  _, (logits, actions, rewards, terminal) = jax.lax.scan(
+      step, (env_state, obs, h0), jax.random.split(rng, rollout_len))
+  logp = jax.nn.log_softmax(logits, axis=-1)
+  chosen = jnp.take_along_axis(logp, actions[..., None], axis=-1)[..., 0]
+  rets = discounted_returns(rewards, terminal, gamma)
+  # Reward-to-go baseline; normalization makes the scale comparable across the
+  # procedural environment suite without becoming part of the learned rule.
+  adv = rets - jnp.mean(rets, axis=1, keepdims=True)
+  adv = adv / (jnp.std(adv) + 1e-6)
+  pg = -jnp.mean(chosen * jax.lax.stop_gradient(adv))
+  return pg
+
+
+def make_meta_step(env_step_impl, num_actions: int, hidden: int, rollout_len: int,
+                   inner_lr: float, meta_lr: float, inner_steps: int = 2):
+  """Build a meta-update using on-policy validation rollouts."""
+
+  def objective(rule_params, initial_agent_params, rule_memory, train_batches, valid_init):
+    agent_params = initial_agent_params
+    memory = rule_memory
+    for batch in train_batches[:inner_steps]:
+      agent_params, memory = inner_update(
+          agent_params, rule_params, memory, batch, num_actions, hidden, inner_lr)
+    env_state, obs, rng = valid_init
+    return onpolicy_validation_loss(
+        agent_params, env_step_impl, env_state, obs, rng,
+        num_actions, hidden, rollout_len)
+
+  def meta_step(rule_params, opt_state, initial_agent_params, rule_memory,
+                train_batches, valid_init):
+    loss, grads = jax.value_and_grad(objective)(
+        rule_params, initial_agent_params, rule_memory, train_batches, valid_init)
+    new_params, new_opt_state = Adam.update(rule_params, grads, opt_state, lr=meta_lr)
+    return new_params, new_opt_state, loss
+
+  return meta_step

@@ -1,0 +1,354 @@
+"""Bootstrap-flexible action-invariant learned update rule with episodic memory.
+
+Version 2 removes every fixed-width action vector from the rule substrate.  The
+memory sees only permutation-invariant aggregates, and policy targets are scored
+by a shared per-action readout.  Consequently one rule can be meta-trained and
+deployed across environments with different discrete action counts without
+changing its parameter shapes.
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+
+from .core import init_dense, dense, categorical_kl, sign_log
+
+
+def init_params(rng, feature_dim: int, latent: int = 16,
+                hidden: int = 64, memory: int = 24, rank: int = 16,
+                key_dim: int = 64, value_dim: int = 32, slots: int = 128):
+  keys = jax.random.split(rng, 17)
+  gate = init_dense(keys[1], hidden, hidden)
+  gate = gate | {"b": jnp.linspace(-2.0, 4.0, hidden, dtype=jnp.float32)}
+  return {
+      "in": init_dense(keys[0], feature_dim, hidden),
+      "gate": gate,
+      "write": init_dense(keys[2], hidden, hidden),
+      "mem_mod": init_dense(keys[3], memory, hidden),
+      "mem_in": init_dense(keys[4], hidden, memory),
+      "mem_rec": init_dense(keys[5], memory, memory),
+      "mix_u": init_dense(keys[6], hidden, rank),
+      "mix_v": init_dense(keys[7], hidden, rank),
+      # Shared permutation-equivariant action scorer.  Inputs are the timestep
+      # readout plus action-local statistics; no action index or fixed-width
+      # action embedding is used.
+      "pi_in": init_dense(keys[8], 3 * rank + 3 * latent + 5 + 2 * value_dim, rank),
+      "pi_out": init_dense(keys[9], rank, 1, scale=0.1),
+      "y": init_dense(keys[10], rank, latent, scale=0.1),
+      "z": init_dense(keys[11], rank, latent, scale=0.1),
+      "pi_gain": init_dense(keys[12], rank + 1, 1, scale=0.1),
+      # Learned global multiplier for the otherwise fixed inner optimizer step.
+      # Zero initially means exactly the caller's reference learning rate.
+      "lr_scale": jnp.zeros((), dtype=jnp.float32),
+      # Linear associative credit memory.  Keys are action/state embeddings;
+      # values are learned credit representations.  The memory is only a
+      # communication primitive: what is written, retrieved, trusted, or ignored
+      # is entirely learned.
+      "key_in": init_dense(keys[13], latent, key_dim),
+      "val_in": init_dense(keys[14], rank + 2 * latent + 9 + 7 * value_dim, value_dim),
+      "val_read": init_dense(keys[16], value_dim, 1, scale=0.1),
+      "assoc_decay": jnp.array(5.0, dtype=jnp.float32),
+      "assoc_temp": jnp.array(2.0, dtype=jnp.float32),
+      "pi_mem": init_dense(keys[15], 2 * value_dim + 6, 1, scale=0.1),
+      "fast_scale_raw": jnp.array(-2.0, dtype=jnp.float32),
+  }
+
+
+def initial_memory(memory: int = 24, batch_size: int | None = None,
+                   key_dim: int = 64, value_dim: int = 32, slots: int = 128,
+                   storage_dtype=jnp.float32):
+  shape = (memory,) if batch_size is None else (batch_size, memory)
+  vec = jnp.zeros(shape, dtype=jnp.float32)
+  if batch_size is None:
+    return vec
+  return {
+      "vec": vec,
+      "slot_key": jnp.zeros((batch_size, slots, key_dim), dtype=jnp.float32),
+      "slot_val": jnp.zeros((batch_size, slots, value_dim), dtype=jnp.float32),
+      "slot_mass": jnp.zeros((batch_size, slots), dtype=jnp.float32),
+      "ptr": jnp.zeros((batch_size,), dtype=jnp.int32),
+        "clock": jnp.zeros((batch_size,), dtype=jnp.float32),
+  }
+
+
+def memory_policy_bias(params, memory, agent_out):
+  """Deployment-time episodic fast-policy bias for the next rollout.
+
+  The slow network still learns through the discovered target.  This readout
+  merely exposes the same causal episodic memory to the behavior policy, a
+  general fast-weight channel rather than a fixed value/policy update.
+  """
+  if not isinstance(memory, dict) or "slot_key" not in memory or "val_read" not in params:
+    return jnp.zeros_like(agent_out["logits"])
+  key_source = agent_out.get("key", agent_out["z"])
+  key_scale = params.get("key_in_scale", 1.0)
+  key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
+  query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
+  query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+  keys = memory["slot_key"].astype(jnp.float32)
+  vals = memory["slot_val"].astype(jnp.float32)
+  mass = memory["slot_mass"].astype(jnp.float32)
+  sim = jnp.einsum("bak,bmk->bam", query, keys)
+  temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
+  attn = jax.nn.softmax(temp * sim + jnp.log(mass + 1e-6)[:, None, :], axis=-1)
+  val = jnp.einsum("bam,bmv->bav", attn, vals)
+  score = dense(val, params["val_read"])[..., 0]
+  conf = jnp.max(attn, axis=-1)
+  scale = jax.nn.softplus(params.get("fast_scale_raw", jnp.array(-20.0, dtype=jnp.float32)))
+  bias = scale * score * conf
+  return bias - jnp.mean(bias, axis=-1, keepdims=True)
+
+
+def batch_lookup(x, actions):
+  return jnp.take_along_axis(x, actions[..., None, None], axis=-2)[..., 0, :]
+
+
+def reverse_linear_memory(x, params):
+  a = jax.nn.sigmoid(dense(x, params["gate"]))
+  b = dense(x, params["write"])
+
+  def step(h_next, inp):
+    a_t, b_t = inp
+    h = a_t * h_next + b_t
+    return h, h
+
+  zero = jnp.zeros_like(b[0])
+  _, hs = jax.lax.scan(step, zero, (a, b), reverse=True, unroll=True)
+  return hs
+
+
+def build_features(agent_out, actions, rewards, terminal):
+  logits = agent_out["logits"]
+  probs = jax.nn.softmax(logits, axis=-1)
+  logp = jax.nn.log_softmax(logits, axis=-1)
+  z_taken = batch_lookup(agent_out["z"], actions)
+  z_mean = jnp.sum(probs[..., None] * agent_out["z"], axis=-2)
+  entropy = -jnp.sum(probs * logp, axis=-1)
+  logp_taken = jnp.take_along_axis(logp, actions[..., None], axis=-1)[..., 0]
+  prob_taken = jnp.take_along_axis(probs, actions[..., None], axis=-1)[..., 0]
+  max_prob = jnp.max(probs, axis=-1)
+  top2, _ = jax.lax.top_k(probs, 2)
+  margin = top2[..., 0] - top2[..., 1]
+  num_actions = logits.shape[-1]
+  action_scale = jnp.log(jnp.asarray(num_actions, dtype=jnp.float32)) * jnp.ones_like(entropy)
+
+  return jnp.concatenate([
+      sign_log(rewards)[..., None],
+      terminal[..., None].astype(jnp.float32),
+      entropy[..., None],
+      logp_taken[..., None],
+      prob_taken[..., None],
+      max_prob[..., None],
+      margin[..., None],
+      action_scale[..., None],
+      z_taken,
+      z_mean,
+  ], axis=-1)
+
+
+def feature_dim(latent: int) -> int:
+  return 8 + 2 * latent
+
+
+def inner_lr_multiplier(params):
+  return jnp.exp(jnp.clip(params.get("lr_scale", jnp.zeros((), dtype=jnp.float32)), -3.0, 3.0))
+
+
+def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+  if not isinstance(memory, dict):
+    memory = {"vec": memory, "assoc": None, "mass": None}
+  vec_memory = memory["vec"]
+  clock = memory.get("clock", jnp.zeros((vec_memory.shape[0],), dtype=jnp.float32))
+  clock = clock.astype(jnp.float32)
+  clk1 = jnp.log1p(clock) / jnp.log1p(jnp.asarray(100.0, dtype=jnp.float32))
+  features = build_features(agent_out, actions, rewards, terminal)
+  x = jax.nn.relu(dense(features, params["in"]))
+  h = reverse_linear_memory(x, params)
+  if vec_memory.ndim == 1:
+    modulation = jnp.tanh(dense(vec_memory, params["mem_mod"]))
+    h = h * (1.0 + modulation[None, None, :])
+  else:
+    # Independent environment lanes need independent credit/value adaptation
+    # state.  A single shared memory would average unrelated MDPs together.
+    modulation = jnp.tanh(dense(vec_memory, params["mem_mod"]))
+    h = h * (1.0 + modulation[None, :, :])
+  r = jnp.tanh(dense(h, params["mix_u"])) * jax.nn.sigmoid(dense(h, params["mix_v"]))
+
+  logits = agent_out["logits"]
+  probs = jax.nn.softmax(logits, axis=-1)
+  centered = logits - jnp.mean(logits, axis=-1, keepdims=True)
+  scaled = centered / (jnp.std(centered, axis=-1, keepdims=True) + 1e-5)
+  taken = jax.nn.one_hot(actions, logits.shape[-1], dtype=jnp.float32)
+  rb = jnp.repeat(r[..., None, :], logits.shape[-1], axis=-2)
+
+  key_source = agent_out.get("key", agent_out["z"])
+  z_taken = batch_lookup(agent_out["z"], actions)
+  key_taken = batch_lookup(key_source, actions)
+  key_scale = params.get("key_in_scale", 1.0)
+  key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
+  write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
+  write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
+  decay = jax.nn.sigmoid(params["assoc_decay"])
+
+  slot_key = memory["slot_key"]
+  slot_val = memory["slot_val"]
+  slot_mass = memory["slot_mass"]
+  batch = write_key.shape[1]
+  steps = write_key.shape[0]
+  slots = slot_key.shape[1]
+  key_dim = slot_key.shape[-1]
+  value_dim = slot_val.shape[-1]
+  rank = r.shape[-1]
+  latent = z_taken.shape[-1]
+
+  query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
+  query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+  temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
+  def retrieve(keys, vals, mass):
+    sim = jnp.einsum("tbak,bmk->tbam", query, keys.astype(jnp.float32))
+    attn = jax.nn.softmax(temp * sim + jnp.log(mass.astype(jnp.float32) + 1e-6)[None, :, None, :], axis=-1)
+    val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
+    conf = jnp.max(attn, axis=-1)[..., None]
+    return val, conf
+
+  # Read the pre-rollout memory before writing.  The writer receives both the
+  # current key's prior value code and a policy-weighted next-state value code;
+  # whether and how to bootstrap from them is learned rather than hard-coded.
+  retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+  current_prior = batch_lookup(retrieved_old, actions)
+  val_score = dense(retrieved_old, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+  current_scalar = batch_lookup(val_score[..., None], actions)[..., 0]
+  conf_scalar = batch_lookup(conf_old, actions)[..., 0]
+  mean_scalar = jnp.mean(val_score, axis=-1)
+  policy_scalar = jnp.sum(probs * val_score, axis=-1)
+  max_scalar = jnp.max(val_score, axis=-1)
+  next_probs = jnp.concatenate([probs[1:], jnp.zeros_like(probs[:1])], axis=0)
+  next_values = jnp.concatenate([retrieved_old[1:], jnp.zeros_like(retrieved_old[:1])], axis=0)
+  next_scalar = jnp.concatenate([val_score[1:], jnp.zeros_like(val_score[:1])], axis=0)
+  next_prior = jnp.sum(next_probs[..., None] * next_values, axis=-2)
+  next_policy_scalar = jnp.sum(next_probs * next_scalar, axis=-1)
+  next_max_scalar = jnp.max(next_scalar, axis=-1)
+  live = (1.0 - terminal.astype(jnp.float32))[..., None]
+  next_prior = next_prior * live
+  next_policy_scalar = next_policy_scalar * live[..., 0]
+  next_max_scalar = next_max_scalar * live[..., 0]
+
+  state_key = agent_out.get("state_key", agent_out["z"][:, :, 0, :])
+  next_state_key = jnp.concatenate([state_key[1:], jnp.zeros_like(state_key[:1])], axis=0)
+  next_state_key = next_state_key * live
+  value_inputs = [r, z_taken, rewards[..., None], next_state_key, current_prior, next_prior]
+  width = params["val_in"]["w"].shape[0]
+  if width >= rank + 2 * latent + 1 + 4 * value_dim:
+    next_actions = jnp.concatenate([actions[1:], jnp.zeros_like(actions[:1])], axis=0)
+    realized_next = batch_lookup(next_values, next_actions) * live
+    max_next = jnp.max(next_values, axis=-2) * live
+    value_inputs.extend([realized_next, max_next])
+  if width >= rank + 2 * latent + 1 + 7 * value_dim:
+    mean_current = jnp.mean(retrieved_old, axis=-2)
+    policy_current = jnp.sum(probs[..., None] * retrieved_old, axis=-2)
+    max_current = jnp.max(retrieved_old, axis=-2)
+    value_inputs.extend([mean_current, policy_current, max_current])
+  if width >= rank + 2 * latent + 9 + 7 * value_dim:
+    scalar_stats = jnp.stack([
+        current_scalar, mean_scalar, policy_scalar, max_scalar,
+        next_policy_scalar, next_max_scalar, conf_scalar, jnp.zeros_like(conf_scalar)], axis=-1)
+    value_inputs.append(scalar_stats)
+  write_val = jnp.tanh(dense(jnp.concatenate(value_inputs, axis=-1), params["val_in"]))
+
+  pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots
+  flat_pos = (jnp.arange(batch, dtype=jnp.int32)[:, None] * slots + pos).reshape(-1)
+  wk = jnp.transpose(write_key, (1, 0, 2)).reshape((-1, key_dim)).astype(slot_key.dtype)
+  wv = jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)
+  new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
+  new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
+  decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
+  new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(jnp.ones((batch * steps,), dtype=slot_mass.dtype)).reshape(slot_mass.shape)
+  new_ptr = (memory["ptr"] + steps) % slots
+  retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
+  val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+
+  action_feat = jnp.concatenate([
+      probs[..., None],
+      scaled[..., None],
+      taken[..., None],
+      agent_out["z"],
+      key_source,
+      retrieved_old,
+      retrieved_new,
+      conf_old,
+      conf_new,
+  ], axis=-1)
+  # Preserve the multiplicative credit primitives instead of forcing a shallow
+  # ReLU network to synthesize them.  The sign, magnitude, timescale, and use of
+  # every term remain learned; this is factorization, not a fixed update rule.
+  credit_feat = jnp.concatenate([
+      taken[..., None] * rb,
+      (1.0 - taken[..., None]) * rb,
+  ], axis=-1)
+  pi_input = jnp.concatenate([rb, credit_feat, action_feat], axis=-1)
+  pi_scale = params.get("pi_in_scale", 1.0)
+  pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
+  pi_h = jax.nn.relu(jnp.einsum("...i,io->...o", pi_input, pi_w) + params["pi_in"]["b"])
+  mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
+  if params["pi_mem"]["w"].shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
+    clk_conf = clk1[None, :, None, None]
+    mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
+  mem_score = dense(mem_input, params["pi_mem"])[..., 0]
+  pi_raw = dense(pi_h, params["pi_out"])[..., 0] + mem_score
+  pi_raw = pi_raw - jnp.mean(pi_raw, axis=-1, keepdims=True)
+  # Softmax targets have a meaningful inverse temperature but an uninteresting
+  # radial parameterization: small random directions sit on a flat plateau while
+  # large directions saturate into piecewise-constant one-hot targets.  Split
+  # direction and gain so discovery can rotate the target distribution without
+  # first having to amplify or decompress it.
+  direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)
+  gain_input = r
+  if params["pi_gain"]["w"].shape[0] == r.shape[-1] + 1:
+    gain_input = jnp.concatenate([r, jnp.broadcast_to(clk1[None, :, None], r.shape[:-1] + (1,))], axis=-1)
+  gain = jax.nn.softplus(dense(gain_input, params["pi_gain"]))[..., 0]
+  pi = gain[..., None] * direction
+
+  y = dense(r, params["y"])
+  z = dense(r, params["z"])
+  y = y - jnp.mean(y, axis=-1, keepdims=True)
+  z = z - jnp.mean(z, axis=-1, keepdims=True)
+  out = {"pi": pi, "y": y, "z": z, "readout": r, "features": features,
+         "retrieved_old": retrieved_old, "retrieved_new": retrieved_new,
+         "conf_old": conf_old, "conf_new": conf_new, "val_score": val_score, "val_score_new": val_score_new}
+
+  if vec_memory.ndim == 1:
+    mem_in = jnp.mean(x, axis=(0, 1))
+  else:
+    mem_in = jnp.mean(x, axis=0)
+  new_vec = jnp.tanh(dense(mem_in, params["mem_in"]) + dense(vec_memory, params["mem_rec"]))
+  new_memory = {"vec": new_vec, "slot_key": new_slot_key, "slot_val": new_slot_val,
+                "slot_mass": new_slot_mass, "ptr": new_ptr, "clock": clock + 1.0}
+  return out, new_memory
+
+
+def agent_loss(agent_out, actions, rewards, meta_out,
+               pi_cost=1.0, y_cost=1.0, z_cost=1.0, backprop: bool = False):
+  logits = agent_out["logits"]
+  y = agent_out["y"]
+  z_taken = batch_lookup(agent_out["z"], actions)
+  if backprop:
+    pi_target, y_target, z_target = meta_out["pi"], meta_out["y"], meta_out["z"]
+  else:
+    pi_target = jax.lax.stop_gradient(meta_out["pi"])
+    y_target = jax.lax.stop_gradient(meta_out["y"])
+    z_target = jax.lax.stop_gradient(meta_out["z"])
+  pi_loss = categorical_kl(pi_target, logits)
+  y_loss = categorical_kl(y_target, y)
+  z_loss = categorical_kl(z_target, z_taken)
+  total = pi_cost * pi_loss + y_cost * y_loss + z_cost * z_loss
+  loss = jnp.mean(total)
+  probs = jax.nn.softmax(logits, axis=-1)
+  entropy = -jnp.sum(probs * jax.nn.log_softmax(logits, axis=-1), axis=-1)
+  return loss, {
+      "loss": loss,
+      "pi_loss": jnp.mean(pi_loss),
+      "y_loss": jnp.mean(y_loss),
+      "z_loss": jnp.mean(z_loss),
+      "entropy": jnp.mean(entropy),
+  }
