@@ -52,14 +52,15 @@ def main():
     memconfig = {"value_dim": 64, "slots": 512}
     agent_params = compact_agent.init_params(key, 17, 4, hidden=64, latent=8, rank=8,
                                              torso=(48,), key_dim=32, key_mode=3)
-    rule_params = ri.init_params(jax.random.PRNGKey(1), 24, hidden=64, memory=12, rank=32,
-                                 key_dim=64, value_dim=64, slots=512)
+    rule_params = ri.init_params(jax.random.PRNGKey(1), 24, latent=8, hidden=64, memory=12, rank=32,
+                                 key_dim=64, value_dim=64, slots=512, key_input_dim=64, state_key_dim=32)
     env = mdps.init(64, num_states=16, num_actions=4, horizon=20, obs_dim=16, seed=44)
     qtab, _ = mdps.q_tables(env)
     print("stage 1: oracle bootstrap", flush=True)
-    best, probes, info = oracle_bootstrap(ri, agent_params, rule_params, memconfig,
+    res, info = oracle_bootstrap(ri, agent_params, rule_params, memconfig,
                                           env=env, qtab=qtab, steps=steps, hidden=64)
     print("stage 2: blackbox cma refinement", flush=True)
+    best = res["rule"] if isinstance(res, dict) else res
     result, history = cma_refine(ri, best, agent_params, memconfig, iters=iters, mixed=True,
                                  pi_scale_pieces=[32, 32, 32, 1, 1, 1, 8, 64, 64, 64, 1, 1],
                                  out_path="/tmp/nanodisco_discover_ckpt.pkl")

@@ -51,9 +51,9 @@ const memoryRows = [
 ];
 
 const qualityRows = [
-  { dist: "Deterministic dense", disc: 3.26, pg: 9.73, nolearn: 14.20, ratio: "3.0x" },
-  { dist: "Stochastic dense", disc: 1.42, pg: 7.12, nolearn: 7.73, ratio: "5.0x" },
-  { dist: "Stochastic + reward noise", disc: 1.91, pg: 7.15, nolearn: 7.73, ratio: "3.7x" },
+  { dist: "Deterministic dense", disc: 3.57, pg: 10.01, nolearn: 14.29, ratio: "2.8x" },
+  { dist: "Stochastic dense", disc: 1.45, pg: 6.73, nolearn: 7.61, ratio: "4.6x" },
+  { dist: "Stochastic + reward noise", disc: 1.86, pg: 6.51, nolearn: 7.61, ratio: "3.5x" },
   { dist: "Sparse (transfer, nolearn 2.42)", disc: 1.04, pg: "—", nolearn: 2.42, ratio: "2.3x vs nolearn" },
 ];
 
@@ -71,7 +71,7 @@ const bakeoffData = [
   { x: 278.4, DiscoRL: -0.81 }, { x: 324.8, DiscoRL: -1.0 }, { x: 371.2, DiscoRL: -0.81 },
   { x: 417.6, DiscoRL: -0.63 }, { x: 464.0, DiscoRL: -0.81 }, { x: 510.4, DiscoRL: -0.81 },
   { x: 556.8, DiscoRL: -1.0 }, { x: 603.2, DiscoRL: 0.25 }, { x: 649.6, DiscoRL: 0.16 },
-  { x: 696.0, DiscoRL: 0.25 }, { x: 742.4, DiscoRL: 0.59 },
+  { x: 696.0, DiscoRL: 0.25 }, { x: 742.4, DiscoRL: 0.59 }, { x: 928.0, DiscoRL: 0.81 },
 ];
 const distTabs = [
   { value: "det", label: "Deterministic" },
@@ -127,7 +127,7 @@ function Report() {
       <Text size={13}>
         Exact modal episodic regret (lower is better) against ground-truth optimal policies, on held-out
         procedurally generated finite MDPs — the rule was never meta-trained on these seeds. Each curve is
-        the mean over 3 seeds × 32-lane batches. The discovered rule matches REINFORCE's final
+        the mean over 3 seeds × 32-lane batches (final table numbers below use 6 seeds). The discovered rule matches REINFORCE's final
         150-update performance within 11–21 updates (7–14x fewer interactions) and keeps improving far
         beyond it — asymptotic regret is 2.6–4.8x lower. On stochastic distributions REINFORCE plateaus
         almost immediately at near-no-learning performance, while the discovered rule improves monotonically
@@ -187,11 +187,11 @@ function Report() {
         with identical reward and termination semantics — the strictest possible comparison, on
         DiscoRL's home turf. DiscoRL's Disco103 rule (the exact eval-colab harness configuration,
         64 lanes × 29-step rollouts) requires ~600k interactions to reach positive greedy play and
-        742k to reach 0.59. The NanoDisco rule — a 11.7x smaller meta-rule discovered for ~1.5 GPU-hours
-        on one T4 — reaches positive play in 15k interactions and stable 0.81 within 31k:
-        roughly 20–25x fewer interactions to any given performance level. Performance is
-        sustained over 300 updates, with occasional partial dips (to 0.38–0.5) that recover —
-        the known residual instability noted below.
+        ~930k interactions to reach 0.81 greedy return. The NanoDisco rule — an 11.7x smaller meta-rule
+        discovered for ~1.5 GPU-hours on one T4 — reaches positive play in 15k interactions and the same
+        0.81 level within 31–54k: roughly 10–25x fewer interactions to any given performance level,
+        replicated across seeds. Performance is sustained over 300 updates, with occasional partial dips
+        (to 0.38–0.5) that recover — the known residual instability noted below.
       </Text>
       <ChartContainer config={bakeoffSeries} style={{ height: 260, width: "100%" }}>
         <LineChart data={bakeoffData}>
