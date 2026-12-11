@@ -29,7 +29,7 @@ def make_envbatch(seed, batch, num_states, num_actions, horizon, obs_dim, scen, 
   and includes stochastic and reward-noisy envs."""
   env_list = []
   for i in range(scen):
-    kind = i % 3 if mixed else 0
+    kind = i % 4 if mixed else 0
     if kind == 0:
       e = mdps.init(batch, num_states=num_states, num_actions=num_actions,
                     horizon=horizon, obs_dim=obs_dim, seed=int(seed + i))
@@ -46,10 +46,14 @@ def make_envbatch(seed, batch, num_states, num_actions, horizon, obs_dim, scen, 
       e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                                horizon=horizon, obs_dim=obs_dim, seed=int(seed + i),
                                concentration=2.0, reward_noise=0.0)
-    else:
-      e = noise_env = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
+    elif kind == 2:
+      e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                                horizon=horizon, obs_dim=obs_dim, seed=int(seed + i),
                                concentration=2.0, reward_noise=0.3)
+    else:
+      e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
+                               horizon=horizon, obs_dim=obs_dim, seed=int(seed + i),
+                               concentration=1.0, reward_noise=0.15, reward_density=0.06)
     env_list.append(e)
   if mixed:
     arrays = {"transition_probs": jnp.stack([e["transition_probs"] for e in env_list]),

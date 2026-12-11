@@ -54,7 +54,7 @@ const qualityRows = [
   { dist: "Deterministic dense", disc: 3.26, pg: 9.73, nolearn: 14.20, ratio: "3.0x" },
   { dist: "Stochastic dense", disc: 1.42, pg: 7.12, nolearn: 7.73, ratio: "5.0x" },
   { dist: "Stochastic + reward noise", disc: 1.91, pg: 7.15, nolearn: 7.73, ratio: "3.7x" },
-  { dist: "Sparse (transfer, nolearn 2.42)", disc: 0.85, pg: "—", nolearn: 2.42, ratio: "2.8x vs nolearn" },
+  { dist: "Sparse (transfer, nolearn 2.42)", disc: 1.04, pg: "—", nolearn: 2.42, ratio: "2.3x vs nolearn" },
 ];
 
 const distTabs = [
@@ -84,8 +84,8 @@ function Report() {
           <StatCardCaption>single T4, batch 2048, 541 MB total memory</StatCardCaption>
         </StatCard>
         <StatCard label="Discovery cost">
-          <StatCardValue>~1 GPU-hour</StatCardValue>
-          <StatCardCaption>oracle bootstrap ~5 min + blackbox polish, one T4</StatCardCaption>
+          <StatCardValue>~1.5 GPU-hours</StatCardValue>
+          <StatCardCaption>oracle bootstrap + 3 blackbox polish stages, one T4</StatCardCaption>
         </StatCard>
       </StatsRow>
 
@@ -181,9 +181,9 @@ function Report() {
         shipping configuration), batch sizes 64–2048, measured on the same Tesla T4. NanoDisco's narrow
         episodic-memory design is 1.8–2.5x faster than DiscoRL's learner step at every batch size, with
         the advantage growing at scale. A compressed bf16/256-slot memory configuration pushes throughput
-        to 270k/503k/557k trans/s at 4x lower memory footprint, but trades ~0.5–1.0 modal regret unless
-        the rule is re-polished under compression — memory precision is part of the discovered design,
-        not a free post-hoc knob.
+        to 270k/503k/557k trans/s at 4x lower memory footprint, but costs ~0.5–1.0 modal regret — and a
+        full black-box re-polish under compressed memory does not recover the gap, showing memory precision
+        and capacity are genuine quality constraints of the design, not a free post-hoc knob.
       </Text>
       <Table>
         <TableHeader>
@@ -235,10 +235,10 @@ function Report() {
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Generalization and transfer</Text>
       <Text size={13}>
-        Sparse-reward transfer: modal regret 0.85–1.16 on density-0.06 noisy sparse MDPs never seen in
+        Sparse-reward transfer: modal regret 1.04–1.10 on density-0.06 noisy sparse MDPs never seen in
         meta-training (no-learning baseline 2.42–2.84). Variable action counts zero-shot, same rule weights
-        (modal regret vs no-learning): A=2: 0.64 vs 2.98 — A=3: 1.17 vs 6.23 — A=4: 1.38 vs 7.66 —
-        A=6: 1.73 vs 10.06 — A=8: 2.33 vs 11.73. Catch (visual control from pixels): the rule learns
+        (modal regret vs no-learning): A=2: 0.48 vs 2.98 — A=3: 1.00 vs 6.23 — A=4: 1.53 vs 7.66 —
+        A=6: 1.85 vs 10.06 — A=8: 3.16 vs 11.73. Catch (visual control from pixels): the rule learns
         rapidly to near-optimal performance (0.88 of maximum 1.0 within ~60 updates, where REINFORCE
         needs ~120 to converge) and reaches 1.0 at peak, but with residual instability — performance
         occasionally dips to 0.4–0.6 before recovering, unlike REINFORCE's monotone convergence.
@@ -258,10 +258,11 @@ function Report() {
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Discovery pipeline cost</Text>
       <Text size={13}>
-        Oracle bootstrap: ~4.5 minutes on one T4 (regression against exact finite-MDP action-values,
-        computed in closed form per scenario). Black-box CMA polish: ~45 minutes for 120 generations over
-        mixed stochastic/noisy/sparse finite MDPs plus Catch, plus a final strict long-horizon polish
-        (~20 minutes). Total discovery cost ≈ 1 GPU-hour on a single commodity GPU — versus DiscoRL's
+        Oracle bootstrap: minutes on one T4 (regression against exact finite-MDP action-values,
+        computed in closed form per scenario). Black-box CMA polish: three stages over mixed
+        deterministic/stochastic/noisy finite MDPs plus Catch — 45 + 23 + 21 minutes — the last using a
+        strict long-horizon anti-collapse objective. Total discovery cost ≈ 1.5 GPU-hours on a single
+        commodity GPU — versus DiscoRL's
         meta-training, which requires large-scale accelerator infrastructure.
       </Text>
       <Text size={13}>
