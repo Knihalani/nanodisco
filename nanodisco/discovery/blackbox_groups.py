@@ -27,7 +27,7 @@ from nanodisco.discovery.blackbox_cma import HEAD_KEYS
 def cma_refine_groups(rule_impl, base_rule, memconfig,
                       batch=24, scen_per_group=6, pop=24, iters=80,
                       groups=GROUP_CONFIGS, inner_steps=50, hidden=64, obs_dim=16,
-                      rotate_every=3, y_cost=0.0, z_cost=0.0,
+                      rotate_every=3, y_cost=0.0, z_cost=0.0, include_catch=False,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                       time_limit=None, out_path=None, log=True, seed=0):
   B = batch
@@ -94,6 +94,71 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   group_fns = {g["name"]: make_group_fitness(g) for g in groups}
 
+  catch_fns = None
+  if include_catch:
+    from nanodisco import catch as catch_mod
+    CA = 3
+    CATCH_K = 80
+    cap = compact_agent.init_params(jax.random.PRNGKey(300 + seed), 64, CA, hidden=64,
+                                    latent=8, rank=8, torso=(64,), key_dim=32, key_mode=3)
+    crm = rule_impl.initial_memory(12, batch, **memconfig)
+
+    def catch_one(headv, init_esobs, rngs):
+      rp = with_head(headv)
+      env = catch_mod.init(batch, 8, 8)
+      es, obs = init_esobs
+      h0 = compact_agent.initial_state(batch, 64)
+      os0 = Adam.init(cap)
+
+      def env_step(rng, state, action):
+        return catch_mod.step(rng, state, action, env)
+
+      def validation_fn(p):
+        keys = jax.random.split(jax.random.PRNGKey(999), 32)
+
+        def one(k):
+          es1, obs1, _, _ = catch_mod.reset(jax.random.split(k)[0],
+                                            {"batch_size": 1, "rows": 8, "cols": 8, "num_actions": CA})
+          h1 = compact_agent.initial_state(1, 64)
+
+          def step(carry, _):
+            es_c, obs_c, h_c = carry
+            out, nh = compact_agent.forward(p, h_c, obs_c, CA)
+            act = jnp.argmax(out["logits"], axis=-1).astype(jnp.int32)
+            es2, obs2, r, term = catch_mod.step(None, es_c, act,
+                                                {"batch_size": 1, "rows": 8, "cols": 8, "num_actions": CA})
+            nh = jnp.where(term[:, None], jnp.zeros_like(nh), nh)
+            return (es2, obs2, nh), r
+          (_, _, _), rr = jax.lax.scan(step, (es1, obs1, h1), jnp.arange(8))
+          return jnp.sum(rr)
+        return jnp.mean(jax.vmap(one)(keys)) - 1.0
+      finals, vals = meta_train.scan_online_inner_updates_adam_curve(
+          cap, os0, rp, crm, env_step, es, obs, h0, rngs, CA, 64, 1e-2,
+          validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+          rule_impl=rule_impl, validation_stride=5)
+      late = vals[-8:]
+      finite = jnp.isfinite(late)
+      latemin = jnp.min(jnp.where(finite, late, -1.0))
+      return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+
+    def catch_popfitness(headvs, init_esobs, rngs):
+      return jax.vmap(lambda hh: catch_one(hh, init_esobs, rngs))(headvs)
+
+    def catch_fitness(headv, init_esobs, rngs):
+      return catch_one(headv, init_esobs, rngs)
+
+    catch_fns = (jax.jit(catch_popfitness), jax.jit(catch_fitness))
+
+    def make_catch_inputs(sd):
+      env1 = {"batch_size": batch, "rows": 8, "cols": 8, "num_actions": CA}
+      keys = jax.random.split(jax.random.PRNGKey(sd), batch)
+      es, obs, _, _ = catch_mod.reset(jax.random.PRNGKey(sd + 1), catch_mod.init(batch, 8, 8))
+      return (es, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (CATCH_K, 8))
+
+    catch_val_inputs = make_catch_inputs(7777)
+
+  group_fns = dict(group_fns)
+
   def make_rngs(sd, T):
     return jax.random.split(jax.random.PRNGKey(sd), (scen_per_group, K, T))
 
@@ -108,6 +173,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
     return out
 
+  def gen_catch_inputs(gen):
+    rotate = gen // rotate_every
+    return make_catch_inputs(5000 + rotate * 13)
+
   # Fixed validation batches (heldout-ish within-run comparison) for center/elite tracking.
   val_envs = {}
   for gi, g in enumerate(groups):
@@ -116,19 +185,25 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     rngs = jax.random.split(jax.random.PRNGKey(888 + gi), (scen_per_group, K, T))
     val_envs[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
 
-  def full_popfitness(headvs, envs):
+  nterms = len(groups) + (1 if include_catch else 0)
+
+  def full_popfitness(headvs, envs, catch_inputs=None):
     total = jnp.zeros((headvs.shape[0],), dtype=jnp.float32)
     for g in groups:
       popfit, _, T = group_fns[g["name"]]
       total = total + popfit(headvs, *envs[g["name"]])
-    return total / len(groups)
+    if include_catch and catch_inputs is not None:
+      total = total + catch_fns[0](headvs, *catch_inputs)
+    return total / nterms
 
-  def full_fitness(headv, envs):
+  def full_fitness(headv, envs, catch_inputs=None):
     total = 0.0
     for g in groups:
       _, fit, T = group_fns[g["name"]]
       total = total + fit(headv, *envs[g["name"]])
-    return total / len(groups)
+    if include_catch and catch_inputs is not None:
+      total = total + catch_fns[1](headv, *catch_inputs)
+    return total / nterms
 
   mean = np.array(flat0, dtype=np.float64); sigma = 0.08; C = np.eye(D)
   mu = pop // 4
@@ -144,7 +219,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   if log:
     print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
           "scen/group", scen_per_group, flush=True)
-    print("initial", float(full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs)), flush=True)
+    print("initial", float(full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)), flush=True)
 
   def snapshot():
     return {"rule": jax.device_get(with_head(mean)), "best_rule": jax.device_get(with_head(bestmean)),
@@ -159,7 +234,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
     x = mean + sigma * y
     gen_envs = build_gen_envs(gen)
-    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs))
+    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None))
     order = np.argsort(fits)[::-1]; sel = order[:mu]
     yw = np.sum(weights[:, None] * y[sel], axis=0)
     mean = mean + sigma * yw
@@ -170,9 +245,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     artmp = y[sel]
     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
-    center = float(full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs))
+    center = float(full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None))
     hist.append(center)
-    elite = float(full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs))
+    elite = float(full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None))
     if elite > best:
       best = elite; bestmean = x[order[0]].copy()
     if center > best:

@@ -24,10 +24,9 @@ from nanodisco.core import Adam
 ROWS = 8
 COLS = 8
 A = 3
-HID = 128
 
 
-def greedy_validation(env, num_actions=A, hidden=HID, episodes=64):
+def greedy_validation(env, num_actions=A, hidden=64, episodes=64):
   def vf(p):
     keys = jax.random.split(jax.random.PRNGKey(999), episodes)
 
@@ -49,6 +48,7 @@ def greedy_validation(env, num_actions=A, hidden=HID, episodes=64):
 
 
 def run_catch(rp, agent, memconfig, seed=0, inner_steps=300, batch=64):
+  HID = int(agent["gru_h"]["w"].shape[0])
   env = catch.init(batch, ROWS, COLS)
 
   def env_step(rng, state, action):
@@ -60,7 +60,7 @@ def run_catch(rp, agent, memconfig, seed=0, inner_steps=300, batch=64):
                                      value_dim=memconfig.get("value_dim", 64),
                                      slots=memconfig.get("slots", 512))
   rngs = jax.random.split(jax.random.PRNGKey(52000 + seed), (inner_steps, ROWS))
-  vf = greedy_validation({"rows": ROWS, "cols": COLS, "batch_size": batch, "num_actions": A})
+  vf = greedy_validation({"rows": ROWS, "cols": COLS, "batch_size": batch, "num_actions": A}, hidden=HID)
   finals, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
       agent, Adam.init(agent), rp, mem, env_step, es, obs, h,
       rngs, A, HID, 1e-2, vf, val_dim=1, y_cost=0.0, z_cost=0.0,

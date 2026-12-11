@@ -1,0 +1,33 @@
+Traceback (most recent call last):
+  File "/tmp/catch_check.py", line 11, in <module>
+    vals, inter = run_catch(rp, agent, {"value_dim": 64, "slots": slots}, seed=0)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/bench/catch_nano_eval.py", line 64, in run_catch
+    finals, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/meta_train.py", line 223, in scan_online_inner_updates_adam_curve_vec
+    return jax.lax.scan(step, init, (rngs, indices))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/meta_train.py", line 213, in step
+    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+                                                              ^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/meta_train.py", line 202, in loss_fn
+    (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+                                                ^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/meta_train.py", line 193, in rollout_step
+    out_t, new_h = compact_agent.forward(p_inner, h_t, obs_t, num_actions)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/agent.py", line 64, in forward
+    hp = dense(state, params["gru_h"])
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/core.py", line 22, in dense
+    y = jnp.einsum("...i,io->...o", x, p["w"]) + p["b"]
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/numpy/einsum.py", line 309, in einsum
+    operands, contractions = contract_path(
+                             ^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/opt_einsum/contract.py", line 324, in contract_path
+    raise ValueError(
+ValueError: Size of label 'i' for operand 1 (128) does not match previous terms (64).
+--------------------
+For simplicity, JAX has removed its internal frames from the traceback of the following exception. Set JAX_TRACEBACK_FILTERING=off to include these.

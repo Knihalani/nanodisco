@@ -6,3 +6,8 @@ initial -0.5373499393463135
 2 center -0.5346 eliteval -0.5368 trainmax -0.5261 meanfit -0.5288 sigma 0.0767 best -0.5346 elapsed 244.4
 5 center -0.5373 eliteval -0.5365 trainmax -0.5266 meanfit -0.5286 sigma 0.0743 best -0.5346 elapsed 359.0
 10 center -0.5363 eliteval -0.5333 trainmax -0.5302 meanfit -0.5331 sigma 0.0713 best -0.5333 elapsed 550.5
+20 center -0.5344 eliteval -0.5346 trainmax -0.5212 meanfit -0.5228 sigma 0.0677 best -0.5317 elapsed 934.0
+30 center -0.5327 eliteval -0.5334 trainmax -0.5249 meanfit -0.5279 sigma 0.0655 best -0.5301 elapsed 1317.6
+50 center -0.5332 eliteval -0.5341 trainmax -0.5269 meanfit -0.5289 sigma 0.0621 best -0.5293 elapsed 2084.4
+75 center -0.5326 eliteval -0.5312 trainmax -0.5247 meanfit -0.5279 sigma 0.0601 best -0.529 elapsed 3064.1
+done 3228.633227825165 best -0.5290382504463196

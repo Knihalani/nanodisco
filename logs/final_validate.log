@@ -1,0 +1,7 @@
+base16/det             v33  2.43 v34  2.89 pg 11.53 nl 17.38 (22s)
+base16/stoch           v33  0.83 v34  0.81 pg  5.22 nl  7.86 (36s)
+base16/noisy           v33  1.44 v34  1.42 pg  6.10 nl  7.22 (50s)
+base16/sparse          v33  0.83 v34  0.85 pg  2.07 nl  2.82 (65s)
+base16/sparse_noisy    v33  1.03 v34  0.91 pg  2.51 nl  2.58 (80s)
+base16/det_dense       v33  4.94 v34  5.38 pg 12.10 nl 24.92 (95s)
+chainlike/det          v33  6.20 v34  4.75 pg 21.59 nl 23.76 (116s)
