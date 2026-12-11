@@ -7,7 +7,7 @@ import jax
 def nparams(x):
     return sum(int(np.prod(v.shape)) for v in jax.tree.leaves(x) if hasattr(v, "shape"))
 
-ck = pickle.load(open("artifacts/cma_v35wave3_ckpt.pkl", "rb"))
+ck = pickle.load(open("artifacts/cma_v37catch_ckpt.pkl", "rb"))
 v1 = pickle.load(open("artifacts/nanodisco_rule_v1.pkl", "rb"))
 rp = ck.get("best_rule", ck.get("rule"))
 agents = dict(v1["agents"])
@@ -18,9 +18,9 @@ art = {
     "agents": agents,
     "memconfig": {"value_dim": 64, "slots": 1024},
     "provenance": {
-        "source_checkpoint": "artifacts/cma_v35wave3_ckpt.pkl",
+        "source_checkpoint": "artifacts/cma_v37catch_ckpt.pkl",
         "packaged": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
-        "note": "v35: heterogeneous breadth polish (v33) + slots-1024 write-gate repolish (v34) + catch-inclusive joint polish (v35)",
+        "note": "v37: heterogeneous breadth polish (v33) + slots-1024 write-gate repolish (v34) + catch-only strict long-horizon polish (v37)",
         "rule_params": nparams(rp),
         "agent_params": {k: nparams(a) for k, a in agents.items()},
     },

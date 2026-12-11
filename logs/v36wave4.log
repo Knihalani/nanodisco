@@ -1,0 +1,8 @@
+compile catchfocus dim 258 pop 20 catch_weight 0.6
+initial -0.9469493627548218
+0 center -0.9707 eliteval -0.8993 trainmax -0.8118 meanfit -1.0358 sigma 0.0788 best -0.8993 elapsed 98.3
+1 center -0.9854 eliteval -0.8342 trainmax -0.8253 meanfit -0.956 sigma 0.0777 best -0.8342 elapsed 126.3
+2 center -0.901 eliteval -0.9167 trainmax -0.819 meanfit -0.9538 sigma 0.0767 best -0.8342 elapsed 154.1
+5 center -0.8267 eliteval -0.7858 trainmax -0.8227 meanfit -0.9917 sigma 0.0742 best -0.7681 elapsed 238.5
+10 center -1.0976 eliteval -0.8269 trainmax -0.837 meanfit -0.994 sigma 0.0711 best -0.7681 elapsed 379.3
+20 center -0.9084 eliteval -0.9204 trainmax -0.6867 meanfit -0.8315 sigma 0.0673 best -0.7676 elapsed 657.6
