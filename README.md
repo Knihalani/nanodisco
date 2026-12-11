@@ -16,8 +16,8 @@ discovery-time supervision, and the refinement pressure.
 | Total deployment parameters (rule + policy) | 144k | 1.70M |
 | Learner throughput (batch 2048) | 454k transitions/s | does not fit in 15 GB |
 | Episodic memory footprint | 64.6 KB/lane (bf16) | n/a (parametric only) |
-| Discovery cost | ~1 GPU-hour | large-scale TPU meta-training |
-| Modal regret, heldout stochastic MDPs @150 updates | 1.47 | REINFORCE baseline: 7.12 |
+| Discovery cost | ~1.5 GPU-hours | large-scale TPU meta-training |
+| Modal regret, heldout stochastic MDPs @150 updates (6 seeds) | 1.45 | REINFORCE baseline: 6.73 |
 
 ## Layout
 
@@ -25,7 +25,9 @@ discovery-time supervision, and the refinement pressure.
   episodic slot memory, hierarchical state×time×action keys, approximate
   nearest-neighbor attention retrieval, input-conditioned affine reverse-time
   credit accumulator, factorized multiplicative readouts, per-action invariant
-  scoring. Supports `storage_dtype` compression (bf16/fp16) at equal quality.
+  scoring. The shipped artifact uses fp32/512-slot memory; bf16 compression was
+measured to cost quality even after re-polish and is documented as a negative
+result.
 - `nanodisco/agent.py` — compact recurrent policy network the rule trains.
 - `nanodisco/meta_train.py` — fully fused on-device scan-based inner training
   loops (vector-valued validation, no host round trips).
