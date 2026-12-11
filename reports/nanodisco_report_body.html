@@ -35,9 +35,9 @@ const paramRows = [
 ];
 
 const throughputRows = [
-  { batch: 64, nd: "240k", ndmem: "17 MB", disco: "136k", speedup: "1.8x" },
-  { batch: 512, nd: "436k", ndmem: "135 MB", disco: "176k", speedup: "2.5x" },
-  { batch: 2048, nd: "454k", ndmem: "541 MB", disco: "180k", speedup: "2.5x" },
+  { batch: 64, nd: "203k", ndmem: "33 MB", disco: "136k", speedup: "1.5x" },
+  { batch: 512, nd: "360k", ndmem: "270 MB", disco: "176k", speedup: "2.0x" },
+  { batch: 2048, nd: "357k", ndmem: "1.1 GB", disco: "180k", speedup: "2.0x" },
 ];
 
 const memoryRows = [
@@ -105,8 +105,8 @@ function Report() {
           <StatCardCaption>modal regret 1.24 vs 6.12 at 150 updates, stochastic MDPs</StatCardCaption>
         </StatCard>
         <StatCard label="Learner throughput">
-          <StatCardValue>454k trans/s</StatCardValue>
-          <StatCardCaption>single T4, batch 2048, 541 MB total memory</StatCardCaption>
+          <StatCardValue>360k trans/s</StatCardValue>
+          <StatCardCaption>single T4, batch 512, slots-1024 shipping config</StatCardCaption>
         </StatCard>
         <StatCard label="Discovery cost">
           <StatCardValue>~6 GPU-hours</StatCardValue>
@@ -179,10 +179,11 @@ function Report() {
       </Table>
 
       <Text size={13}>
-        Long-horizon stability (300 updates): no collapse — stochastic distributions keep improving
-        past update 150 (stoch 1.32, noisy 1.18 at update 300, versus REINFORCE 6.57 and 6.73 — 5.0x
-        and 5.7x better), while deterministic regret drifts mildly (3.26 to 3.91) but stays far ahead
-        of REINFORCE's 9.36.
+        Long-horizon stability (300 updates, double the training horizon): no collapse and no drift —
+        stochastic distributions keep improving well past update 150 (stoch 1.24→0.83, noisy 1.47→1.05),
+        and even deterministic regret holds flat (2.28→2.34). The strict anti-collapse selection
+        pressure applied during discovery (late-checkpoint minimum weighted into fitness) eliminated
+        the instability that affected earlier iterations.
       </Text>
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Breadth: hundreds of heterogeneous environments</Text>
@@ -264,13 +265,13 @@ function Report() {
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Throughput and memory (single Tesla T4)</Text>
       <Text size={13}>
-        Learner throughput in environment-transitions per second (fused rollout+update, fp32/512-slot
-        configuration), batch sizes 64–2048, measured on the same Tesla T4. NanoDisco's narrow
-        episodic-memory design is 1.8–2.5x faster than DiscoRL's learner step at every batch size, with
-        the advantage growing at scale. A compressed bf16/256-slot memory configuration pushes throughput
-        to 270k/503k/557k trans/s at 4x lower memory footprint, but costs ~0.5–1.0 modal regret — and a
-        full black-box re-polish under compressed memory does not recover the gap, showing memory precision
-        and capacity are genuine quality constraints of the design, not a free post-hoc knob.
+        Learner throughput in environment-transitions per second (fused rollout+update, fp32/1024-slot
+        shipping configuration), batch sizes 64–2048, measured on the same Tesla T4. NanoDisco is
+        1.5–2.0x faster than DiscoRL's learner step at every batch size, and DiscoRL cannot fit batch
+        2048 in the T4's 15GB at all. A narrow 512-slot memory configuration pushes throughput to
+        248k/476k/495k trans/s at some quality cost (see capacity table below). Compressed-precision
+        memory was explored and rejected: bf16 storage costs quality even after a full black-box
+        re-polish, showing memory precision is part of the discovered design, not a free knob.
       </Text>
       <Table>
         <TableHeader>

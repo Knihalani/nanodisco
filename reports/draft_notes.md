@@ -63,3 +63,10 @@ memconfig: fp32, 512 slots, value_dim 64. Agents: default (h64), h128, catch.
   noisy improved 1.93 -> 1.50
 - v33-best at slots-1024 scores -0.537 on the broad mixture BEFORE any further polish
   (vs -0.604 at slots-512) — capacity effect transfers to the training distribution itself
+
+## v2 final phase (Dec 11)
+- v37 = v34 (breadth+slots1024+write-gate) + catch-only strict long-horizon polish (K150, no anchors — anchor rotation was noise-chasing in wave4).
+- v2 packaged from v37: narrow regression det 2.28 / stoch 1.24 / noisy 1.47 (slots-1024, 2 seeds) — MDP quality fully retained through catch polish.
+- Catch 3 seeds: first positive 15.9k/23.5k/31.2k interactions, final 0.88/0.88/0.88 (one run hit 1.00). Comparable to v1 catch competence.
+- Breadth validation 30 cells: normalized 0.260 vs v34 0.251 — slight breadth cost, within single-seed noise. Beats PG 2-3.9x in all 6 families.
+- Wave3 (catch-in-mixture) negative result: mixing catch as 1/6 of joint fitness trades MDP quality for half-fixed catch. Wave4 (catchfocus + anchors) noise-chased rotation (eliteval flat). Lesson: catch needs focused strict pressure alone.

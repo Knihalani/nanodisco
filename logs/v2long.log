@@ -1,1 +1,4 @@
 det: K300 modal regret final 2.34 mid 2.09 | pg reference needed separately
+stoch: K300 modal regret final 0.83 mid 1.23 | pg reference needed separately
+noisy: K300 modal regret final 1.05 mid 1.52 | pg reference needed separately
+total 33s
