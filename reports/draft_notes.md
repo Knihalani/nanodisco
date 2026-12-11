@@ -48,3 +48,18 @@ memconfig: fp32, 512 slots, value_dim 64. Agents: default (h64), h128, catch.
 - architecture review: ptr advance skips one slot per write round (+1) — negligible capacity loss;
   mass writes are constant 1.0 (no evidential gating) — write_gate machinery now added as an
   optional backward-compatible extension for the next polish wave
+
+## Wave 2 findings (2026-12-11 late morning)
+- MEMORY CAPACITY IS A BINDING CONSTRAINT — same v1 rule, zero retraining, just wider slots:
+  det s256 3.96 / s512 3.37 / s1024 2.39 / s2048 2.34; stoch 2.05/1.30/1.22/1.12.
+  FIFO eviction + key collisions were costing ~30% regret on det. slots 1024 is the sweet spot
+  (2048 marginal quality gain but steep throughput cost: B64 171k B512 212k vs 240k/436k at 512;
+  1024 costs only ~15-20% throughput)
+- v33 heterogeneous breadth training (93 gens, 5 shape groups x 6 families, rotating):
+  beats v1 in 19/30 validation cells; normalised regret v1 0.325 -> v33 0.296 (pg 0.785);
+  fitness improved monotonically -0.6046 -> -0.5877 without plateau (breadth gives headroom
+  that narrow polish had exhausted)
+- breadth training did not hurt narrow performance: base16/det 3.10 vs 3.16 (within noise),
+  noisy improved 1.93 -> 1.50
+- v33-best at slots-1024 scores -0.537 on the broad mixture BEFORE any further polish
+  (vs -0.604 at slots-512) — capacity effect transfers to the training distribution itself

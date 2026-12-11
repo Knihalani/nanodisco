@@ -5,3 +5,9 @@ E1211 08:25:51.775024   18449 cuda_timer.cc:88] Delay kernel timed out: measured
 1 center -0.602 eliteval -0.6002 trainmax -0.5933 meanfit -0.5962 sigma 0.0772 best -0.6002 elapsed 242.3
 2 center -0.6017 eliteval -0.6027 trainmax -0.594 meanfit -0.597 sigma 0.0761 best -0.6002 elapsed 298.0
 5 center -0.5974 eliteval -0.5991 trainmax -0.59 meanfit -0.5923 sigma 0.0733 best -0.5974 elapsed 465.2
+10 center -0.5975 eliteval -0.5947 trainmax -0.5942 meanfit -0.5959 sigma 0.07 best -0.5947 elapsed 744.3
+20 center -0.5949 eliteval -0.5989 trainmax -0.5839 meanfit -0.5861 sigma 0.0665 best -0.5944 elapsed 1303.0
+30 center -0.5963 eliteval -0.594 trainmax -0.5925 meanfit -0.594 sigma 0.0644 best -0.5935 elapsed 1860.9
+50 center -0.592 eliteval -0.5943 trainmax -0.586 meanfit -0.5885 sigma 0.062 best -0.5906 elapsed 2977.7
+75 center -0.5908 eliteval -0.5907 trainmax -0.5845 meanfit -0.586 sigma 0.0619 best -0.5877 elapsed 4374.4
+done 5446.569902420044 best -0.5876837372779846
