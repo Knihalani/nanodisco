@@ -1,0 +1,12 @@
+E1211 19:02:54.060706   40746 cuda_timer.cc:88] Delay kernel timed out: measured time has sub-optimal accuracy. There may be a missing warmup execution, please investigate in Nsight Systems.
+baseline final fitness -0.0835  eval 20s
+it0 loss 0.0835 gnorm 2.001 valfit -0.1467 t78
+it5 loss 0.1976 gnorm 99.041 valfit -0.2325 t88
+it10 loss 0.3032 gnorm 8.906 valfit -0.3233 t98
+it15 loss 0.3734 gnorm 31.534 valfit -0.3369 t109
+it20 loss 0.3560 gnorm 7.178 valfit -0.3603 t119
+it25 loss 0.3784 gnorm 3.213 valfit -0.3844 t128
+it30 loss 0.3824 gnorm 124.912 valfit -0.3489 t138
+it35 loss 0.3810 gnorm 11.934 valfit -0.3535 t145
+it39 loss 0.3641 gnorm 19.814 valfit -0.3586 t153
+ITER-TEST baseline -0.0835 hist [-0.0835, -0.1467, -0.2325, -0.3233, -0.3369, -0.3603, -0.3844, -0.3489, -0.3535, -0.3586] time 160

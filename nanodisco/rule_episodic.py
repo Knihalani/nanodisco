@@ -64,6 +64,12 @@ def init_params(rng, feature_dim: int, latent: int = 16,
       # [query, retrieved value, confidence] to an additive query delta.
       # Zero-init output makes round 1 exactly the legacy single read.
       "qrefine": init_dense(keys[0], key_dim + value_dim + 1, key_dim, scale=0.0),
+      # Content-addressed write parameters (used only when ACCUM_WRITE):
+      # match threshold in similarity units (init above max sim => never
+      # content-write => exact legacy behaviour) and EMA integration rate in
+      # logit units (init very slow).
+      "accum_theta": jnp.array(2.0, dtype=jnp.float32),
+      "accum_rate": jnp.array(-4.0, dtype=jnp.float32),
   }
 
 
@@ -91,6 +97,18 @@ def initial_memory(memory: int = 24, batch_size: int | None = None,
 # load-bearing for causal inference, not wasted compute.  Kept for reference;
 # 0 disables (exact retrieval).  Compile-time constant.
 TOPK = 0
+
+# Content-addressed accumulating writes: when enabled, each write computes the
+# similarity of its key against existing slots; a strong match means this
+# transition is MORE EVIDENCE about an already-known situation, so the value is
+# integrated by EMA into the matching slot (and its mass accumulates) instead of
+# overwriting a fresh circular slot.  This is the mechanism that lets noisy
+# reward evidence average over many experiences -- the single-write overwrite
+# design structurally cannot integrate evidence, which the oracle-ceiling
+# experiment identified as the binding quality constraint.  Init is
+# behaviour-neutral (threshold above max possible similarity, near-zero EMA
+# rate); discovery shapes it.  Compile-time constant.
+ACCUM_WRITE = False
 
 # Iterative-inference readout: number of retrieval refinement rounds.  The
 # oracle-ceiling experiment shows the residual quality gap is causal-inference
@@ -305,22 +323,50 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     value_inputs.append(scalar_stats)
   write_val = jnp.tanh(dense(jnp.concatenate(value_inputs, axis=-1), params["val_in"]))
 
-  pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots
-  flat_pos = (jnp.arange(batch, dtype=jnp.int32)[:, None] * slots + pos).reshape(-1)
-  wk = jnp.transpose(write_key, (1, 0, 2)).reshape((-1, key_dim)).astype(slot_key.dtype)
-  wv = jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)
-  new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
-  new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
-  decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
+  pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots  # (B,T) circular
+  flat_batch = jnp.arange(batch, dtype=jnp.int32)[:, None]  # (B,1)
+
+  # write gate mass (shared by both write modes)
   if "write_gate" in params:
     gate_inputs = jnp.concatenate([
         conf_scalar[..., None], current_scalar[..., None], rewards[..., None],
         terminal.astype(jnp.float32)[..., None], r,
     ], axis=-1)
-    write_mass = jax.nn.sigmoid(dense(gate_inputs, params["write_gate"]))[..., 0]
-    wm = jnp.transpose(write_mass, (1, 0)).reshape(-1).astype(slot_mass.dtype)
+    write_mass = jax.nn.sigmoid(dense(gate_inputs, params["write_gate"]))[..., 0]  # (T,B)
   else:
-    wm = jnp.ones((batch * steps,), dtype=slot_mass.dtype)
+    write_mass = jnp.ones((steps, batch), dtype=jnp.float32)
+
+  wk = jnp.transpose(write_key, (1, 0, 2)).reshape((-1, key_dim)).astype(slot_key.dtype)
+  wv = jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)
+  wm = jnp.transpose(write_mass, (1, 0)).reshape(-1).astype(slot_mass.dtype)
+  decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
+
+  if ACCUM_WRITE and "accum_theta" in params:
+    # content addressing: match each write key against current slots (cheap:
+    # one (T,B,K)x(B,M,K) contraction, small next to the per-action retrieval).
+    wsim = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
+    best = jnp.argmax(wsim, axis=-1)  # (T,B)
+    best_sim = jnp.max(wsim, axis=-1)  # (T,B)
+    theta = params["accum_theta"]
+    alpha = jax.nn.sigmoid(params["accum_rate"])
+    use_content = (best_sim > theta).astype(jnp.float32)  # (T,B)
+    circ = jnp.transpose(pos, (1, 0))  # (T,B)
+    tgt = jnp.where(best_sim > theta, best, circ).astype(jnp.int32)  # (T,B)
+    bidx2 = jnp.broadcast_to(jnp.arange(batch)[None, :], (steps, batch))
+    old_v = slot_val[bidx2, tgt]  # (T,B,V)
+    old_m = decayed_mass[bidx2, tgt].astype(jnp.float32)  # (T,B)
+    alpha_tb = (use_content * alpha + (1.0 - use_content) * 1.0)[..., None]  # overwrite when circular
+    merged_v = (1.0 - alpha_tb) * old_v.astype(jnp.float32) + alpha_tb * write_val.astype(jnp.float32)
+    merged_m = jnp.where(use_content > 0, old_m + write_mass, write_mass)
+    merged_m = jnp.minimum(merged_m, 50.0)  # cap mass growth; decay provides the rest
+    flat_pos = (flat_batch * slots + jnp.transpose(tgt, (1, 0))).reshape(-1)
+    wv = jnp.transpose(merged_v, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)
+    wm = jnp.transpose(merged_m, (1, 0)).reshape(-1).astype(slot_mass.dtype)
+  else:
+    flat_pos = (flat_batch * slots + pos).reshape(-1)
+
+  new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
+  new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
   new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
   new_ptr = (memory["ptr"] + steps + 1) % slots
   retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)

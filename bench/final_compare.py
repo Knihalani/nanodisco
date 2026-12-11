@@ -34,7 +34,7 @@ if __name__ == "__main__":
     results = {}
     base = pickle.load(open("artifacts/nanodisco_rule_v2.pkl", "rb"))
     memconfig = {"value_dim": 64, "slots": 1024}
-    agent = base["agent"]
+    agent = base.get("agent") or base["agents"]["default"]
     results["v2"] = eval_rule(base["rule"], memconfig, agent)
     print("v2", results["v2"], flush=True)
     for name, path in [("adv_wave", "checkpoints/adv_wave.pkl")]:

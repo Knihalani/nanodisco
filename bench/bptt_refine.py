@@ -15,11 +15,11 @@ from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_
 from nanodisco.core import Adam
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
 
-def run(rp, memconfig, gname="base16", fam="stoch", K=150, TB=5, steps=30, lr=0.02,
+def run(rp, memconfig, gname="base16", fam="stoch", K=150, TB=5, steps=30, lr=0.001,
         B=24, HID=64, seed=12345, meta_seed=0, log=True):
     g = [x for x in GROUP_CONFIGS if x["name"] == gname][0]
-    SCEN = 2
-    arrays, qtab, vtab, init_obs = make_group_batch(seed, g, SCEN, B, families=[fam])
+    SCEN = 4
+    arrays, qtab, vtab, init_obs = make_group_batch(seed, g, SCEN, B, families=[fam])  # scen8 variance reduction test
     ap = init_agent_for_group(g, seed=100, hidden=HID, obs_dim=17)
     S, A, H = g["num_states"], g["num_actions"], g["horizon"]
     env = dict(arrays)
@@ -62,7 +62,7 @@ def run(rp, memconfig, gname="base16", fam="stoch", K=150, TB=5, steps=30, lr=0.
         _, vf, _ = jax.vmap(lambda a, q, v, x, r: one_run(rule_params, a, q, v, x, r))(arrays, qtab, vtab, init_obs, rngs)
         return -jnp.mean(vf)
 
-    def eval_finalfit(rule_params):
+    def eval_finalfit(rule_params):  # memory-heavy but shares compile with grad path
         _, vf, _ = jax.vmap(lambda a, q, v, x, r: one_run(rule_params, a, q, v, x, r))(arrays, qtab, vtab, init_obs, rngs)
         return jnp.mean(vf)
 
@@ -88,7 +88,7 @@ def run(rp, memconfig, gname="base16", fam="stoch", K=150, TB=5, steps=30, lr=0.
         m = jax.tree.map(lambda m_, g_: b1 * m_ + (1 - b1) * g_, m, gr)
         v = jax.tree.map(lambda v_, g_: b2 * v_ + (1 - b2) * g_ ** 2, v, gr)
         t = it + 1
-        cur = jax.tree.map(lambda p_, m_, v_: p_ + lr * (m_ / (1 - b1 ** t)) / (jnp.sqrt(v_ / (1 - b2 ** t)) + eps), cur, m, v)
+        cur = jax.tree.map(lambda p_, m_, v_: p_ - lr * (m_ / (1 - b1 ** t)) / (jnp.sqrt(v_ / (1 - b2 ** t)) + eps), cur, m, v)
         if it % 5 == 0 or it == steps - 1:
             fv = float(jax.jit(eval_finalfit)(cur))
             hist.append(fv)
@@ -99,5 +99,5 @@ if __name__ == "__main__":
     d = pickle.load(open("artifacts/nanodisco_rule_v2.pkl", "rb"))
     rp = d["rule"]
     memconfig = {"value_dim": 64, "slots": 1024}
-    cur, base, hist = run(rp, memconfig, steps=30)
+    cur, base, hist = run(rp, memconfig, K=100, TB=3, B=16, steps=30)
     print("RESULT baseline", round(base, 4), "final hist", [round(h, 4) for h in hist])

@@ -21,6 +21,6 @@ rp["qrefine"] = {"w": jnp.zeros((key_dim + value_dim + 1, key_dim), dtype=jnp.fl
 
 t0 = time.time()
 # correctness: valfit with zero qrefine should match non-iterative behaviour closely
-cur, base, hist = br.run(rp, memconfig, K=60, TB=2, B=12, steps=40, lr=0.05, log=True)
+cur, base, hist = br.run(rp, memconfig, K=60, TB=2, B=12, steps=40, lr=0.005, log=True)
 print("ITER-TEST baseline", round(base, 4), "hist", [round(h, 4) for h in hist], "time", round(time.time()-t0))
 # now evaluate final on heldout-style regression quickly: use br's own eval but different seed

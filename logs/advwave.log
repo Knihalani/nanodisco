@@ -10,3 +10,11 @@ initial -0.5334515810012818
    advw [0.162 0.174 0.112 0.342 0.21 ]
 10 center -0.5273 eliteval -0.5255 trainmax -0.5316 meanfit -0.5335 sigma 0.0706 best -0.5245 elapsed 2829.6
    advw [0.162 0.176 0.111 0.335 0.216]
+Traceback (most recent call last):
+  File "/tmp/adv_wave.py", line 8, in <module>
+    snap, info = cma_refine_groups(
+                 ^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/nanodisco/discovery/blackbox_groups.py", line 315, in cma_refine_groups
+    pickle.dump(snapshot(), open(out_path, "wb"))
+                            ^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'checkpoints/adv_wave.pkl'

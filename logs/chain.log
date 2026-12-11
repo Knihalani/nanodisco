@@ -1,0 +1,30 @@
+=== wave finished, running final compare ===
+Traceback (most recent call last):
+  File "/home/ubuntu/repos/nanodisco/bench/final_compare.py", line 37, in <module>
+    agent = base["agent"]
+            ~~~~^^^^^^^^^
+KeyError: 'agent'
+=== running iter test ===
+E1211 18:21:53.173878   26173 cuda_timer.cc:88] Delay kernel timed out: measured time has sub-optimal accuracy. There may be a missing warmup execution, please investigate in Nsight Systems.
+baseline final fitness -0.0808  eval 17s
+it0 loss 0.0808 gnorm 3.376 valfit -0.3534 t69
+it5 loss 0.3691 gnorm 0.002 valfit -0.3580 t71
+it10 loss 0.3697 gnorm 0.000 valfit -0.3684 t74
+it15 loss 0.3692 gnorm 0.000 valfit -0.3731 t76
+it20 loss 0.3661 gnorm 0.003 valfit -0.3598 t78
+it25 loss 0.3443 gnorm 0.000 valfit -0.3423 t81
+it30 loss 0.3715 gnorm 0.000 valfit -0.3686 t83
+it35 loss 0.3699 gnorm 0.000 valfit -0.3704 t85
+it39 loss 0.3718 gnorm 0.000 valfit -0.3725 t87
+ITER-TEST baseline -0.0808 hist [-0.0808, -0.3534, -0.358, -0.3684, -0.3731, -0.3598, -0.3423, -0.3686, -0.3704, -0.3725] time 94
+=== running bptt adam test ===
+baseline final fitness -0.0896  eval 17s
+it0 loss 0.0896 gnorm 2478.467 valfit -0.2159 t71
+it5 loss 0.3579 gnorm 40857.516 valfit -0.3756 t77
+it10 loss 0.3672 gnorm 9.146 valfit -0.3845 t84
+it15 loss 0.3801 gnorm 2822.153 valfit -0.3799 t90
+it20 loss 0.3773 gnorm 0.689 valfit -0.3811 t96
+it25 loss 0.3835 gnorm 0.001 valfit -0.3804 t102
+it29 loss 0.3961 gnorm 0.001 valfit -0.3940 t108
+RESULT baseline -0.0896 final hist [-0.0896, -0.2159, -0.3756, -0.3845, -0.3799, -0.3811, -0.3804, -0.394]
+=== chain complete ===
