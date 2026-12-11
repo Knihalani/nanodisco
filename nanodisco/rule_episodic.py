@@ -22,7 +22,7 @@ def init_params(rng, feature_dim: int, latent: int = 16,
     key_input_dim = 2 * latent
   if state_key_dim is None:
     state_key_dim = latent
-  keys = jax.random.split(rng, 17)
+  keys = jax.random.split(rng, 18)
   gate = init_dense(keys[1], hidden, hidden)
   gate = gate | {"b": jnp.linspace(-2.0, 4.0, hidden, dtype=jnp.float32)}
   return {
@@ -55,6 +55,11 @@ def init_params(rng, feature_dim: int, latent: int = 16,
       "assoc_decay": jnp.array(5.0, dtype=jnp.float32),
       "assoc_temp": jnp.array(2.0, dtype=jnp.float32),
       "pi_mem": init_dense(keys[15], 2 * value_dim + 6, 1, scale=0.1),
+      # Optional evidential write gate: the mass of each memory write is a
+      # learned function of retrieval confidence, current value, reward, and
+      # termination, initialized near-open so it is behaviourally neutral until
+      # discovery shapes it.
+      "write_gate": init_dense(keys[17], rank + 4, 1, scale=0.02) | {"b": jnp.full((1,), 4.0, dtype=jnp.float32)},
   }
 
 
@@ -240,7 +245,16 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
   new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
   decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
-  new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(jnp.ones((batch * steps,), dtype=slot_mass.dtype)).reshape(slot_mass.shape)
+  if "write_gate" in params:
+    gate_inputs = jnp.concatenate([
+        conf_scalar[..., None], current_scalar[..., None], rewards[..., None],
+        terminal.astype(jnp.float32)[..., None], r,
+    ], axis=-1)
+    write_mass = jax.nn.sigmoid(dense(gate_inputs, params["write_gate"]))[..., 0]
+    wm = jnp.transpose(write_mass, (1, 0)).reshape(-1).astype(slot_mass.dtype)
+  else:
+    wm = jnp.ones((batch * steps,), dtype=slot_mass.dtype)
+  new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
   new_ptr = (memory["ptr"] + steps + 1) % slots
   retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
   val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]

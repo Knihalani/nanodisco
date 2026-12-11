@@ -21,7 +21,7 @@ from nanodisco.core import Adam
 
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
 
-HEAD_KEYS = ("pi_out", "pi_gain", "lr_scale", "pi_mem", "assoc_temp", "assoc_decay")
+HEAD_KEYS = ("pi_out", "pi_gain", "lr_scale", "pi_mem", "assoc_temp", "assoc_decay", "write_gate")
 
 
 def make_envbatch(seed, batch, num_states, num_actions, horizon, obs_dim, scen, mixed=False):
@@ -83,7 +83,7 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
   B, T, S, A, H, HID, K = batch, horizon, num_states, num_actions, horizon, hidden, inner_steps
   rm = rule_impl.initial_memory(12, B, **memconfig)
 
-  init_heads = {k: base_rule[k] for k in HEAD_KEYS}
+  init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule}
   init_heads["pi_scale_group"] = jnp.ones((len(pi_scale_pieces),), dtype=jnp.float32)
   init_heads["key_scale_group"] = jnp.ones((key_scale_groups,), dtype=jnp.float32)
   flat0, unflat = ravel_pytree(init_heads)

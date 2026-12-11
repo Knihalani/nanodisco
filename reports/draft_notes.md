@@ -33,3 +33,18 @@ memconfig: fp32, 512 slots, value_dim 64. Agents: default (h64), h128, catch.
 ## Throughput (T4, fp32/512 shipping config)
 - B64: 240k trans/s; B512: 436k; B2048: 454k (541MB)
 - DiscoRL learner: B64 136k; B512 176k; B2048 180k trans/s
+
+## Post-v1 diagnosis wave (2026-12-11 morning)
+- oracle-BC ceiling: same agent/optimizer/deployment loop with exact oracle targets reaches
+  regret 0.65 @K150 (4.44 @K50) vs shipped rule ~3.3 — inner dynamics support far better;
+  the residual gap is causal-inference/target quality, NOT optimization
+- multi-step inner regression (2/4 Adam micro-steps per rollout, same interactions): neutral-to-worse
+  (det 4.55/3.58 vs 3.17) — target-tracking lag is not the bottleneck; extra steps amplify
+  non-stationary-target oscillation. Negative result.
+- y/z regression channels: enabling post-hoc badly hurts (det 3.8->8.4) — dormant channels carry
+  drifted noise; using them requires full re-polish. Open question, not currently justified.
+- inner_lr_multiplier is a learned 3.86x — significant; deployment harnesses must apply it
+  (an early repro without it showed no learning)
+- architecture review: ptr advance skips one slot per write round (+1) — negligible capacity loss;
+  mass writes are constant 1.0 (no evidential gating) — write_gate machinery now added as an
+  optional backward-compatible extension for the next polish wave

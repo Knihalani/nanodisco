@@ -1,0 +1,97 @@
+"""Heterogeneous environment groups for scaled discovery.
+
+Discovery across hundreds of distinct procedurally generated finite MDPs with
+structurally diverse configurations: variable state counts, action counts,
+horizons, reward density/noise, and transition stochasticity.  Scenarios are
+grouped by the shape-determining config tuple (num_actions, horizon, states) so
+each group can be vmapped with its own freshly initialized agent — matching
+deployment, where a fresh agent is trained per environment.
+"""
+from __future__ import annotations
+
+import numpy as np
+import jax
+import jax.numpy as jnp
+
+from nanodisco import mdps, agent as compact_agent
+
+# Shape groups spanning the deployment-relevant discrete-MDP space.  obs embed
+# width is fixed at 16 so the agent input dim is constant; only the action count
+# changes agent parameter shapes, while horizon changes scan length.
+GROUP_CONFIGS = (
+    {"name": "base16", "num_states": 16, "num_actions": 4, "horizon": 20},
+    {"name": "chainlike", "num_states": 24, "num_actions": 4, "horizon": 30},
+    {"name": "fewact", "num_states": 12, "num_actions": 2, "horizon": 15},
+    {"name": "manyact", "num_states": 16, "num_actions": 8, "horizon": 20},
+    {"name": "biglong", "num_states": 32, "num_actions": 4, "horizon": 40},
+)
+
+FAMILIES = ("det", "stoch", "noisy", "sparse", "sparse_noisy", "det_dense")
+
+
+def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=16):
+  if family == "det":
+    e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
+                  obs_dim=obs_dim, seed=seed)
+    tr = np.array(e["transition"])
+    oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
+    for b in range(batch):
+      for st in range(num_states):
+        for a in range(num_actions):
+          oh[b, st, a, tr[b, st, a]] = 1.0
+    e["transition"] = None
+    e["transition_probs"] = jnp.array(oh)
+  elif family == "det_dense":
+    e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
+                  obs_dim=obs_dim, seed=seed, reward_density=0.7)
+    tr = np.array(e["transition"])
+    oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
+    for b in range(batch):
+      for st in range(num_states):
+        for a in range(num_actions):
+          oh[b, st, a, tr[b, st, a]] = 1.0
+    e["transition"] = None
+    e["transition_probs"] = jnp.array(oh)
+  elif family == "stoch":
+    e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
+                             horizon=horizon, obs_dim=obs_dim, seed=seed,
+                             concentration=2.0, reward_noise=0.0)
+  elif family == "noisy":
+    e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
+                             horizon=horizon, obs_dim=obs_dim, seed=seed,
+                             concentration=2.0, reward_noise=0.3)
+  elif family == "sparse":
+    e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
+                             horizon=horizon, obs_dim=obs_dim, seed=seed,
+                             concentration=1.0, reward_noise=0.15, reward_density=0.06)
+  else:  # sparse_noisy
+    e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
+                             horizon=horizon, obs_dim=obs_dim, seed=seed,
+                             concentration=0.7, reward_noise=0.4, reward_density=0.05)
+  return e
+
+
+def make_group_batch(seed, group_cfg, scen, batch, families=FAMILIES, obs_dim=16):
+  """One shape-homogeneous group: `scen` scenario batches cycling families."""
+  env_list = []
+  for i in range(scen):
+    family = families[i % len(families)]
+    e = make_one_env(family, int(seed + 1000 * i), batch, group_cfg["num_states"],
+                     group_cfg["num_actions"], group_cfg["horizon"], obs_dim)
+    env_list.append(e)
+  arrays = {"transition_probs": jnp.stack([e["transition_probs"] for e in env_list]),
+            "reward": jnp.stack([e["reward"] for e in env_list]),
+            "embed": jnp.stack([e["embed"] for e in env_list]),
+            "reward_noise": jnp.array([e["reward_noise"] for e in env_list], dtype=jnp.float32)}
+  qtab = jnp.stack([jnp.array(mdps.q_tables(e)[0]) for e in env_list])
+  vtab = jnp.stack([jnp.array(mdps.q_tables(e)[1]) for e in env_list])
+  keys = jax.random.split(jax.random.PRNGKey(seed + 77), len(env_list))
+  lst = [mdps.reset(keys[i], env_list[i])[:2] for i in range(len(env_list))]
+  init_obs = (jnp.stack([x[0] for x in lst]), jnp.stack([x[1] for x in lst]))
+  return arrays, qtab, vtab, init_obs
+
+
+def init_agent_for_group(group_cfg, seed=0, hidden=64, obs_dim=17):
+  return compact_agent.init_params(jax.random.PRNGKey(seed), obs_dim, group_cfg["num_actions"],
+                                   hidden=hidden, latent=8, rank=8, torso=(48,),
+                                   key_dim=32, key_mode=3)
