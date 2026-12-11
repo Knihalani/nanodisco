@@ -12,3 +12,5 @@ initial -0.5336447000503541
    advw [0.16  0.174 0.112 0.346 0.209]
 20 center -0.5274 eliteval -0.5243 trainmax -0.5352 meanfit -0.5374 sigma 0.0668 best -0.5232 elapsed 5322.5
    advw [0.16  0.173 0.112 0.342 0.213]
+30 center -0.5239 eliteval -0.5238 trainmax -0.5371 meanfit -0.5392 sigma 0.065 best -0.5232 elapsed 7752.6
+   advw [0.16  0.171 0.112 0.339 0.218]

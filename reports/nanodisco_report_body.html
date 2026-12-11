@@ -489,6 +489,20 @@ function Report() {
         Harness retained in bench/bptt_refine.py.
       </Text>
       <Text size={13} style={{marginTop:4}}>
+        <b>Content-addressed accumulating memory writes (machinery validated, discovery wave
+        queued):</b> the deepest architectural change of this round, directly attacking the
+        oracle-inference gap. In the shipped v2 design every memory write overwrites a fresh circular
+        slot — so two noisy experiences of the same state-action never average; the only evidence
+        integration available is the softmax mixing at read time. The new write path computes the
+        similarity of each write key against existing slots (cost: one small contraction, measured
+        zero throughput impact at deployment scale); a strong match means the transition is additional
+        evidence about an already-known situation, so the value integrates by EMA into the matching
+        slot and its mass accumulates. Init is behaviour-neutral (match threshold above achievable
+        similarity) — verified bit-identical regression — and the threshold/rate scalars join the
+        blackbox discovery subspace so discovery decides how much evidence integration to use.
+        ACCUM_RESULT
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
         <b>Iterative-inference readout (machinery shipped, validation pending):</b> informed by the
         top-k insight, the rule now supports iterative query refinement — after the first retrieval,
         a learned module feeds the retrieved statistics back into the query and re-reads memory, so
