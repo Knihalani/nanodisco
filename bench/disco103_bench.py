@@ -76,6 +76,27 @@ class SimpleReplayBuffer:
     return len(self.buffer)
 
 
+def make_greedy_probe(agent, env, rollout_steps=400):
+  """Jitted greedy-policy probe: mean reward/step over a rollout with argmax actions."""
+  import distrax
+  def probe(params, actor_state, ts, env_state, rng):
+    def _step(carry, step_rng):
+      env_state, ts, actor_state, tot = carry
+      import dm_env
+      should_reset = ts.step_type == dm_env.StepType.LAST
+      agent_outs, next_actor_state = agent._network.one_step(
+          params, actor_state, ts.observation, should_reset)
+      actions = jnp.argmax(agent_outs['logits'], axis=-1).astype(jnp.int32)
+      env_state, ts = env.step(env_state, actions)
+      tot = tot + ts.reward
+      return (env_state, ts, next_actor_state, tot), None
+    init_tot = jnp.zeros((env.batch_size,))
+    (env_state, ts, actor_state, tot), _ = jax.lax.scan(
+        _step, (env_state, ts, actor_state, init_tot), jax.random.split(rng, rollout_steps))
+    return jnp.sum(tot) / (env.batch_size * rollout_steps)
+  return jax.jit(probe)
+
+
 def run_bench(env_name, num_steps=1000, seed=0, batch_size=64, rollout_len=29,
               replay_ratio=32, log_every=50, step0=0):
   """Returns dict with interactions array, returns curve, wall time, final metrics."""
@@ -111,9 +132,16 @@ def run_bench(env_name, num_steps=1000, seed=0, batch_size=64, rollout_len=29,
   unroll_jit = jax.jit(lambda p, ast, ts_, es, rng: unroll_actor_scan(p, ast, ts_, es, rng, env, rollout_len, agent))
   acc_jit = jax.jit(accumulate_rewards)
 
+  probe_env = get_gymnax_env(env_name, num_envs)
+  probe = make_greedy_probe(agent, probe_env)
+  probe_rng_key = jax.random.PRNGKey(seed + 77)
+  probe_env_state, probe_ts = probe_env.reset(probe_rng_key)
+  probe_actor_state = agent.initial_actor_state(probe_rng_key)
+
   acc_rewards = jnp.zeros((num_envs,))
   total_steps = step0
   curve = []
+  greedy_curve = []
   t_start = time.time()
   compile_done = None
   for step in range(num_steps):
@@ -134,11 +162,15 @@ def run_bench(env_name, num_steps=1000, seed=0, batch_size=64, rollout_len=29,
       disc = jax.device_get(actor_rollout.discounts)
       rew = jax.device_get(actor_rollout.rewards)
       curve.append((int(total_steps), float(np.mean(rew)), time.time() - t_start))
-      print(f"step {step+1}/{num_steps} interactions {total_steps} meanrew {np.mean(rew):.3f} elapsed {time.time()-t_start:.0f}s", flush=True)
+      probe_rng_key, prk = jax.random.split(probe_rng_key)
+      g = float(probe(learner_state.params, probe_actor_state, probe_ts, probe_env_state, prk))
+      greedy_curve.append((int(total_steps), g, time.time() - t_start))
+      print(f"step {step+1}/{num_steps} interactions {total_steps} meanrew {np.mean(rew):.3f} greedy {g:.4f} elapsed {time.time()-t_start:.0f}s", flush=True)
   total_time = time.time() - t_start
   return {
       "env": env_name,
       "curve": curve,
+      "greedy_curve": greedy_curve,
       "total_interactions": int(total_steps),
       "wall_time_s": total_time,
       "compile_time_s": (compile_done - t_start) if compile_done else None,

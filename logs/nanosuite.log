@@ -1,0 +1,7 @@
+DONE Breakout-MinAtar: final greedy 0.0 wall 22s throughput 19656/s
+DONE Asterix-MinAtar: final greedy 0.005624999757856131 wall 105s throughput 2442/s
+DONE Freeway-MinAtar: final greedy 0.001953125 wall 58s throughput 5264/s
+DONE SpaceInvaders-MinAtar: final greedy 0.16499999165534973 wall 14s throughput 21911/s
+DONE DeepSea-bsuite: final greedy -0.0006249995203688741 wall 12s throughput 28211/s
+DONE MemoryChain-bsuite: final greedy 0.0073437499813735485 wall 11s throughput 26843/s
+suite complete

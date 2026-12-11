@@ -1,0 +1,10 @@
+step 1/4311 interactions 58 meanrew 0.000 greedy 0.0075 elapsed 17s
+step 500/4311 interactions 29000 meanrew 0.000 greedy 0.0050 elapsed 349s
+step 1000/4311 interactions 58000 meanrew 0.000 greedy 0.0062 elapsed 654s
+step 1500/4311 interactions 87000 meanrew 0.000 greedy 0.0088 elapsed 979s
+step 2000/4311 interactions 116000 meanrew 0.017 greedy 0.0075 elapsed 1357s
+step 2500/4311 interactions 145000 meanrew 0.017 greedy 0.0075 elapsed 1721s
+step 3000/4311 interactions 174000 meanrew 0.017 greedy 0.0050 elapsed 2085s
+step 3500/4311 interactions 203000 meanrew 0.000 greedy 0.0037 elapsed 2467s
+step 4000/4311 interactions 232000 meanrew 0.000 greedy 0.0050 elapsed 2711s
+DONE Asterix-MinAtar: wall 2807s throughput 90/s

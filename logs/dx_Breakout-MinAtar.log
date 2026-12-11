@@ -1,0 +1,10 @@
+step 1/4311 interactions 58 meanrew 0.052 greedy 0.0525 elapsed 3s
+step 500/4311 interactions 29000 meanrew 0.017 greedy 0.0463 elapsed 300s
+step 1000/4311 interactions 58000 meanrew 0.069 greedy 0.0463 elapsed 569s
+step 1500/4311 interactions 87000 meanrew 0.086 greedy 0.0725 elapsed 838s
+step 2000/4311 interactions 116000 meanrew 0.069 greedy 0.0763 elapsed 1161s
+step 2500/4311 interactions 145000 meanrew 0.052 greedy 0.0775 elapsed 1497s
+step 3000/4311 interactions 174000 meanrew 0.069 greedy 0.0775 elapsed 1816s
+step 3500/4311 interactions 203000 meanrew 0.086 greedy 0.0775 elapsed 2135s
+step 4000/4311 interactions 232000 meanrew 0.086 greedy 0.0000 elapsed 2471s
+DONE Breakout-MinAtar: wall 2686s throughput 94/s

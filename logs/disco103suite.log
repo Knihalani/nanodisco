@@ -1,3 +1,5 @@
 step 1/4311 interactions 58 meanrew 0.052 elapsed 2s
 step 200/4311 interactions 11600 meanrew 0.034 elapsed 276s
 step 400/4311 interactions 23200 meanrew 0.034 elapsed 593s
+step 600/4311 interactions 34800 meanrew 0.017 elapsed 901s
+step 800/4311 interactions 46400 meanrew 0.017 elapsed 1214s

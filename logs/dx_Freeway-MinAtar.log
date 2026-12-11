@@ -1,0 +1,10 @@
+step 1/4311 interactions 58 meanrew 0.000 greedy 0.0025 elapsed 25s
+step 500/4311 interactions 29000 meanrew 0.000 greedy 0.0125 elapsed 329s
+step 1000/4311 interactions 58000 meanrew 0.000 greedy 0.0125 elapsed 599s
+step 1500/4311 interactions 87000 meanrew 0.000 greedy 0.0125 elapsed 868s
+step 2000/4311 interactions 116000 meanrew 0.000 greedy 0.0125 elapsed 1201s
+step 2500/4311 interactions 145000 meanrew 0.000 greedy 0.0000 elapsed 1534s
+step 3000/4311 interactions 174000 meanrew 0.000 greedy 0.0125 elapsed 1853s
+step 3500/4311 interactions 203000 meanrew 0.000 greedy 0.0125 elapsed 2177s
+step 4000/4311 interactions 232000 meanrew 0.000 greedy 0.0125 elapsed 2513s
+DONE Freeway-MinAtar: wall 2701s throughput 94/s

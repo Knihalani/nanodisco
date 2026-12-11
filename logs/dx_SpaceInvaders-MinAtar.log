@@ -1,0 +1,10 @@
+step 1/4311 interactions 58 meanrew 0.086 greedy 0.1075 elapsed 4s
+step 500/4311 interactions 29000 meanrew 0.121 greedy 0.1650 elapsed 306s
+step 1000/4311 interactions 58000 meanrew 0.172 greedy 0.1650 elapsed 575s
+step 1500/4311 interactions 87000 meanrew 0.069 greedy 0.1650 elapsed 844s
+step 2000/4311 interactions 116000 meanrew 0.000 greedy 0.1225 elapsed 1169s
+step 2500/4311 interactions 145000 meanrew 0.103 greedy 0.1125 elapsed 1505s
+step 3000/4311 interactions 174000 meanrew 0.086 greedy 0.1050 elapsed 1826s
+step 3500/4311 interactions 203000 meanrew 0.155 greedy 0.1225 elapsed 2145s
+step 4000/4311 interactions 232000 meanrew 0.155 greedy 0.1250 elapsed 2482s
+DONE SpaceInvaders-MinAtar: wall 2691s throughput 94/s

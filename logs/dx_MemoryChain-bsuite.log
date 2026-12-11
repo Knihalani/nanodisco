@@ -1,0 +1,10 @@
+step 1/4311 interactions 58 meanrew 0.034 greedy -0.0025 elapsed 3s
+step 500/4311 interactions 29000 meanrew -0.069 greedy 0.0025 elapsed 298s
+step 1000/4311 interactions 58000 meanrew -0.034 greedy 0.0025 elapsed 567s
+step 1500/4311 interactions 87000 meanrew 0.000 greedy 0.0025 elapsed 836s
+step 2000/4311 interactions 116000 meanrew 0.034 greedy 0.0025 elapsed 1158s
+step 2500/4311 interactions 145000 meanrew 0.000 greedy 0.0025 elapsed 1493s
+step 3000/4311 interactions 174000 meanrew -0.034 greedy 0.0025 elapsed 1810s
+step 3500/4311 interactions 203000 meanrew -0.034 greedy 0.0025 elapsed 2128s
+step 4000/4311 interactions 232000 meanrew 0.034 greedy 0.0025 elapsed 2463s
+DONE MemoryChain-bsuite: wall 2682s throughput 94/s

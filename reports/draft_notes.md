@@ -70,3 +70,11 @@ memconfig: fp32, 512 slots, value_dim 64. Agents: default (h64), h128, catch.
 - Catch 3 seeds: first positive 15.9k/23.5k/31.2k interactions, final 0.88/0.88/0.88 (one run hit 1.00). Comparable to v1 catch competence.
 - Breadth validation 30 cells: normalized 0.260 vs v34 0.251 — slight breadth cost, within single-seed noise. Beats PG 2-3.9x in all 6 families.
 - Wave3 (catch-in-mixture) negative result: mixing catch as 1/6 of joint fitness trades MDP quality for half-fixed catch. Wave4 (catchfocus + anchors) noise-chased rotation (eliteval flat). Lesson: catch needs focused strict pressure alone.
+
+## Pixel benchmark phase (Dec 11 PM)
+- wave6 (K150 horizon-matched breadth polish) killed at gen~15: marginal gains, GPU needed for benchmark. Horizon mismatch hypothesis untested — noted as open question.
+- wave7 (pixel-inclusive strict polish, freeway/breakout/asterix mixture, K100, warm v2): NEGATIVE — fitness flat over 40 gens, deployment validation worse everywhere (det 2.75 vs 2.28, noisy 2.04 vs 1.47, catch final 0.53 vs 0.88). Discarded. Pixel-era discovery cost scaling is the blocker: fitness signal needs long inner horizons (pixel learning shows at 64k+ interactions) making blackbox polish expensive, and head-subspace polish can't restructure input scaling enough.
+- fp16 memory retrieval validation: bit-identical quality (stoch 1.23 both) — fp16 tensor-core path is quality-neutral, ship it.
+- horizon-40 deployment ablation: worse than h20 (freeway collapses) — memory horizon mismatch hypothesis dead; h20 correct.
+- SpaceInvaders-MinAtar caveat: always-fire degenerate policy scores 0.165 reward/step — probe saturates; learning visible only above that floor.
+- Disco103 harness: ~90-110 trans/s solo regardless of parallelism — python-loop-bound at num_envs=2 geometry. vs NanoDisco pixel deployment ~20-28k trans/s.

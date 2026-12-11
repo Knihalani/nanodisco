@@ -1,0 +1,14 @@
+Freeway-MinAtar obs_dim 701 A 3
+Breakout-MinAtar obs_dim 401 A 3
+Asterix-MinAtar obs_dim 401 A 5
+compile pixel fitness dim 258
+initial -0.38806602358818054
+0 center -0.3895 eliteval -0.3898 trainmax -0.3881 sigma 0.0593 best -0.3895 elapsed 233.6
+1 center -0.3897 eliteval -0.3895 trainmax -0.388 sigma 0.0586 best -0.3895 elapsed 309.7
+2 center -0.3881 eliteval -0.3881 trainmax -0.3877 sigma 0.058 best -0.3881 elapsed 385.8
+5 center -0.3897 eliteval -0.3886 trainmax -0.388 sigma 0.0563 best -0.3881 elapsed 563.1
+10 center -0.3894 eliteval -0.3888 trainmax -0.388 sigma 0.0543 best -0.3881 elapsed 689.2
+20 center -0.388 eliteval -0.3884 trainmax -0.3859 sigma 0.0517 best -0.3879 elapsed 939.9
+30 center -0.3902 eliteval -0.3893 trainmax -0.3858 sigma 0.05 best -0.3879 elapsed 1203.2
+39 center -0.3889 eliteval -0.388 trainmax -0.388 sigma 0.0489 best -0.3879 elapsed 1439.6
+done 1439.6907370090485 best -0.38786959648132324
