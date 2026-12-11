@@ -57,6 +57,22 @@ const qualityRows = [
   { dist: "Sparse (transfer, nolearn 2.42)", disc: 1.04, pg: "—", nolearn: 2.42, ratio: "2.3x vs nolearn" },
 ];
 
+const bakeoffSeries = {
+  NanoDisco: { label: "NanoDisco rule", color: chartColors[0] },
+  DiscoRL: { label: "DiscoRL Disco103", color: chartColors[2] },
+};
+const bakeoffData = [
+  { x: 7.7, NanoDisco: -0.62 }, { x: 15.4, NanoDisco: 0.16 }, { x: 23.0, NanoDisco: 0.62 },
+  { x: 30.7, NanoDisco: 0.81 }, { x: 38.4, NanoDisco: 0.81 }, { x: 46.1, NanoDisco: 0.81 },
+  { x: 61.4, NanoDisco: 0.38 }, { x: 76.8, NanoDisco: 0.81 }, { x: 107.5, NanoDisco: 0.81 },
+  { x: 138.2, NanoDisco: 0.81 }, { x: 153.6, NanoDisco: 0.81 },
+  { x: 1.9, DiscoRL: -0.81 }, { x: 46.4, DiscoRL: -0.75 }, { x: 92.8, DiscoRL: -1.0 },
+  { x: 139.2, DiscoRL: -0.81 }, { x: 185.6, DiscoRL: -0.31 }, { x: 232.0, DiscoRL: -0.59 },
+  { x: 278.4, DiscoRL: -0.81 }, { x: 324.8, DiscoRL: -1.0 }, { x: 371.2, DiscoRL: -0.81 },
+  { x: 417.6, DiscoRL: -0.63 }, { x: 464.0, DiscoRL: -0.81 }, { x: 510.4, DiscoRL: -0.81 },
+  { x: 556.8, DiscoRL: -1.0 }, { x: 603.2, DiscoRL: 0.25 }, { x: 649.6, DiscoRL: 0.16 },
+  { x: 696.0, DiscoRL: 0.25 }, { x: 742.4, DiscoRL: 0.59 },
+];
 const distTabs = [
   { value: "det", label: "Deterministic" },
   { value: "stoch", label: "Stochastic" },
@@ -74,6 +90,10 @@ function Report() {
         <StatCard label="Params vs DiscoRL">
           <StatCardValue>11.8x fewer</StatCardValue>
           <StatCardCaption>144k total vs 1.7M</StatCardCaption>
+        </StatCard>
+        <StatCard label="Catch sample efficiency vs DiscoRL">
+          <StatCardValue>~20x fewer</StatCardValue>
+          <StatCardCaption>interactions to positive greedy play on DiscoRL's own env</StatCardCaption>
         </StatCard>
         <StatCard label="Sample efficiency vs REINFORCE">
           <StatCardValue>5.0x better</StatCardValue>
@@ -152,6 +172,38 @@ function Report() {
           ))}
         </TableBody>
       </Table>
+
+      <Text size={13}>
+        Long-horizon stability (300 updates): no collapse — stochastic distributions keep improving
+        past update 150 (stoch 1.32, noisy 1.18 at update 300, versus REINFORCE 6.57 and 6.73 — 5.0x
+        and 5.7x better), while deterministic regret drifts mildly (3.26 to 3.91) but stays far ahead
+        of REINFORCE's 9.36.
+      </Text>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Direct bakeoff: learning Catch from scratch</Text>
+      <Text size={13}>
+        Greedy evaluation return while learning Catch from scratch, plotted against environment
+        interactions consumed (thousands). Both systems run upstream DiscoRL's own 8×8 Catch environment
+        with identical reward and termination semantics — the strictest possible comparison, on
+        DiscoRL's home turf. DiscoRL's Disco103 rule (the exact eval-colab harness configuration,
+        64 lanes × 29-step rollouts) requires ~600k interactions to reach positive greedy play and
+        742k to reach 0.59. The NanoDisco rule — a 11.7x smaller meta-rule discovered for ~1.5 GPU-hours
+        on one T4 — reaches positive play in 15k interactions and stable 0.81 within 31k:
+        roughly 20–25x fewer interactions to any given performance level. Performance is
+        sustained over 300 updates, with occasional partial dips (to 0.38–0.5) that recover —
+        the known residual instability noted below.
+      </Text>
+      <ChartContainer config={bakeoffSeries} style={{ height: 260, width: "100%" }}>
+        <LineChart data={bakeoffData}>
+          <ChartGrid />
+          <ChartXAxis dataKey="x" />
+          <ChartYAxis />
+          <ChartTooltip content={<ChartTooltipContent />} />
+          <ChartLegend content={<ChartLegendContent />} />
+          <ChartLine dataKey="NanoDisco" strokeWidth={2} dot={false} connectNulls />
+          <ChartLine dataKey="DiscoRL" strokeWidth={2} dot={false} connectNulls strokeDasharray="5 3" />
+        </LineChart>
+      </ChartContainer>
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Parameter efficiency</Text>
       <Table>
