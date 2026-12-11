@@ -1,0 +1,77 @@
+E1211 13:49:30.582738  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 896.00MiB (939524096 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.582827  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 806.40MiB (845571840 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.582858  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 725.76MiB (761014784 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.582884  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 653.18MiB (684913408 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.582911  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 587.87MiB (616422144 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.582947  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 529.08MiB (554779904 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.582978  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 476.17MiB (499301888 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583004  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 428.55MiB (449371904 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583029  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 385.70MiB (404434688 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583055  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 347.13MiB (363991296 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583080  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 312.42MiB (327592192 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583105  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 281.17MiB (294833152 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583130  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 253.06MiB (265349888 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:30.583156  127666 cuda_executor.cc:1182] [0] Failed to allocate device memory of 227.75MiB (238814976 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 13:49:40.843284  127666 cuda_blas.cc:197] failed to create cublas handle: the resource allocation failed
+E1211 13:49:40.843323  127666 cuda_blas.cc:200] Failure to initialize cublas may be due to OOM (cublas needs some free memory when you initialize it, and your deep-learning framework may have preallocated more than its fair share), or may be because this binary was not built with support for the GPU in your machine.
+E1211 13:49:40.843353  127666 config_assigner.cc:383] Could not get config for HLO: %custom-call.1 = (f32[3,512]{1,0}, s8[4194304]{0}) custom-call(%a.1, %b.1), custom_call_target="__cublas$lt$matmul", metadata={op_name="jit(dot)/dot_general" stack_frame_id=16}, backend_config={"operation_queue_id":"0","gemm_backend_config":{"alpha_real":1,"beta":0,"dot_dimension_numbers":{"lhs_contracting_dimensions":["1"],"rhs_contracting_dimensions":["0"],"lhs_batch_dimensions":[],"rhs_batch_dimensions":[]},"alpha_imag":0,"precision_config":{"operand_precision":["DEFAULT","DEFAULT"],"algorithm":"ALG_UNSET"},"epilogue":"DEFAULT","lhs_stride":"393","rhs_stride":"67072","grad_x":false,"grad_y":false,"damax_output":false,"autotune_workspace_size":"0","scale_mode":0},"force_earliest_schedule":false,"reification_cost":[],"device_type":"DEVICE_TYPE_INVALID"}. Status: INTERNAL: Autotuning failed for HLO: %custom-call.1 = (f32[3,512]{1,0}, s8[4194304]{0}) custom-call(%a.1, %b.1), custom_call_target="__cublas$lt$matmul", metadata={op_name="jit(dot)/dot_general" stack_frame_id=16}, backend_config={"operation_queue_id":"0","gemm_backend_config":{"alpha_real":1,"beta":0,"dot_dimension_numbers":{"lhs_contracting_dimensions":["1"],"rhs_contracting_dimensions":["0"],"lhs_batch_dimensions":[],"rhs_batch_dimensions":[]},"alpha_imag":0,"precision_config":{"operand_precision":["DEFAULT","DEFAULT"],"algorithm":"ALG_UNSET"},"epilogue":"DEFAULT","lhs_stride":"393","rhs_stride":"67072","grad_x":false,"grad_y":false,"damax_output":false,"autotune_workspace_size":"0","scale_mode":0},"force_earliest_schedule":false,"reification_cost":[],"device_type":"DEVICE_TYPE_INVALID"}. No supported configs found for this instruction.
+Traceback (most recent call last):
+  File "/home/ubuntu/repos/nanodisco/bench/run_disco103_one.py", line 11, in <module>
+    out = run_bench(name, num_steps=steps, log_every=500)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/bench/disco103_bench.py", line 106, in run_bench
+    learner_state = agent.initial_learner_state(rng_key)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/disco_rl_upstream/disco_rl/agent.py", line 140, in initial_learner_state
+    params, _ = self._network.init(net_rng, dummy_obs, should_reset)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/transform.py", line 422, in init_fn
+    f(*args, **kwargs)
+  File "/home/ubuntu/repos/disco_rl_upstream/disco_rl/networks/nets.py", line 42, in _agent_step
+    return _get_net()(*call_args, **call_kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/module.py", line 464, in wrapped
+    out = f(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/source_info_util.py", line 291, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/module.py", line 305, in run_interceptors
+    return bound_method(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/disco_rl_upstream/disco_rl/networks/nets.py", line 122, in __call__
+    model_out = self._model.model_step(root)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/disco_rl_upstream/disco_rl/networks/action_models.py", line 96, in model_step
+    transition_output = self._model_transition_all_actions(embedding)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/disco_rl_upstream/disco_rl/networks/action_models.py", line 70, in _model_transition_all_actions
+    lstm_output, _ = hk.LSTM(self._lstm_size, name='action_cond')(
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/module.py", line 464, in wrapped
+    out = f(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/source_info_util.py", line 291, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/module.py", line 305, in run_interceptors
+    return bound_method(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/recurrent.py", line 339, in __call__
+    gated = hk.Linear(4 * self.hidden_size)(x_and_h)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/module.py", line 464, in wrapped
+    out = f(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/source_info_util.py", line 291, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/module.py", line 305, in run_interceptors
+    return bound_method(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/haiku/_src/basic.py", line 180, in __call__
+    out = jnp.dot(inputs, w, precision=precision)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+jax.errors.JaxRuntimeError: INTERNAL: Autotuning failed for HLO: %custom-call.1 = (f32[3,512]{1,0}, s8[4194304]{0}) custom-call(%a.1, %b.1), custom_call_target="__cublas$lt$matmul", metadata={op_name="jit(dot)/dot_general" stack_frame_id=16}, backend_config={"operation_queue_id":"0","gemm_backend_config":{"alpha_real":1,"beta":0,"dot_dimension_numbers":{"lhs_contracting_dimensions":["1"],"rhs_contracting_dimensions":["0"],"lhs_batch_dimensions":[],"rhs_batch_dimensions":[]},"alpha_imag":0,"precision_config":{"operand_precision":["DEFAULT","DEFAULT"],"algorithm":"ALG_UNSET"},"epilogue":"DEFAULT","lhs_stride":"393","rhs_stride":"67072","grad_x":false,"grad_y":false,"damax_output":false,"autotune_workspace_size":"0","scale_mode":0},"force_earliest_schedule":false,"reification_cost":[],"device_type":"DEVICE_TYPE_INVALID"}. No supported configs found for this instruction.
+--------------------
+For simplicity, JAX has removed its internal frames from the traceback of the following exception. Set JAX_TRACEBACK_FILTERING=off to include these.
