@@ -186,9 +186,20 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
   temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
   def retrieve(keys, vals, mass):
-    sim = jnp.einsum("tbak,bmk->tbam", query, keys.astype(jnp.float32))
+    # Low-precision storage also computes the attention GEMMs in low precision
+    # with fp32 accumulation: on tensor-core hardware this is the dominant cost
+    # of the rule and fp16/bf16 keys are several times cheaper.  fp32 storage is
+    # bit-identical to before.
+    if keys.dtype in (jnp.float16, jnp.bfloat16):
+      kq = keys.dtype
+      sim = jnp.einsum("tbak,bmk->tbam", query.astype(kq), keys, preferred_element_type=jnp.float32)
+    else:
+      sim = jnp.einsum("tbak,bmk->tbam", query, keys.astype(jnp.float32))
     attn = jax.nn.softmax(temp * sim + jnp.log(mass.astype(jnp.float32) + 1e-6)[None, :, None, :], axis=-1)
-    val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
+    if vals.dtype in (jnp.float16, jnp.bfloat16):
+      val = jnp.einsum("tbam,bmv->tbav", attn.astype(vals.dtype), vals, preferred_element_type=jnp.float32)
+    else:
+      val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
     conf = jnp.max(attn, axis=-1)[..., None]
     return val, conf
 
