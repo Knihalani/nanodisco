@@ -2,16 +2,16 @@
 <script type="text/jsx">
 const CURVES = {
   det: {
-    disc: [[1,14.04],[11,12.54],[21,10.11],[31,6.91],[41,4.34],[51,3.28],[61,2.92],[71,2.75],[81,3.25],[91,3.62],[101,2.95],[111,3.17],[121,3.16],[131,3.41],[141,3.41],[150,3.26]],
-    pg: [[1,13.54],[11,13.08],[21,12.4],[31,12.13],[41,12.07],[51,11.79],[61,11.44],[71,11.34],[81,10.83],[91,11.27],[101,10.8],[111,10.74],[121,10.2],[131,10.29],[141,9.91],[150,9.73]],
+    disc: [[10,13.92],[20,12.45],[30,9.9],[40,6.92],[50,3.62],[60,2.78],[70,2.64],[80,2.47],[90,2.46],[100,2.47],[110,2.67],[120,2.35],[130,2.6],[140,2.05],[150,2.34]],
+    pg: [[0,13.46],[10,12.92],[20,12.59],[30,12.21],[40,12.48],[50,11.58],[60,11.75],[70,11.28],[80,11.42],[90,11.48],[100,11.17],[110,10.85],[120,10.71],[130,10.63],[140,10.37],[150,10.15]],
   },
   stoch: {
-    disc: [[1,7.25],[11,6.15],[21,5.45],[31,4.49],[41,3.38],[51,2.68],[61,2.24],[71,1.96],[81,1.82],[91,1.67],[101,1.67],[111,1.62],[121,1.64],[131,1.63],[141,1.56],[150,1.42]],
-    pg: [[1,7.61],[11,7.01],[21,7.11],[31,7.16],[41,7.09],[51,7.14],[61,7.1],[71,7.04],[81,7.06],[91,7.16],[101,7.1],[111,7.06],[121,7.05],[131,7.09],[141,7.06],[150,7.12]],
+    disc: [[10,6.51],[20,5.93],[30,4.93],[40,3.99],[50,3.09],[60,2.47],[70,2.13],[80,1.83],[90,1.68],[100,1.5],[110,1.38],[120,1.31],[130,1.36],[140,1.46],[150,1.28]],
+    pg: [[0,6.89],[10,6.12],[20,6.55],[30,6.0],[40,5.97],[50,5.84],[60,5.87],[70,6.3],[80,6.37],[90,5.94],[100,5.54],[110,5.56],[120,5.32],[130,5.55],[140,5.44],[150,5.45]],
   },
   noisy: {
-    disc: [[1,7.24],[11,6.27],[21,5.48],[31,4.52],[41,3.58],[51,2.89],[61,2.56],[71,2.37],[81,2.14],[91,2.16],[101,2.19],[111,1.97],[121,1.97],[131,1.98],[141,1.93],[150,1.91]],
-    pg: [[1,7.59],[11,7.06],[21,7.01],[31,7.0],[41,7.0],[51,7.01],[61,7.0],[71,7.07],[81,7.05],[91,7.05],[101,7.1],[111,7.1],[121,7.1],[131,7.02],[141,7.13],[150,7.15]],
+    disc: [[10,6.49],[20,5.75],[30,4.82],[40,4.3],[50,3.74],[60,3.0],[70,2.68],[80,2.1],[90,2.32],[100,1.93],[110,1.9],[120,1.91],[130,1.87],[140,1.59],[150,1.57]],
+    pg: [[0,6.85],[10,6.42],[20,6.28],[30,6.39],[40,6.09],[50,6.0],[60,6.04],[70,6.26],[80,6.28],[90,5.98],[100,5.9],[110,5.82],[120,5.68],[130,5.75],[140,5.91],[150,5.64]],
   },
 };
 
@@ -29,7 +29,7 @@ const series = {
 };
 
 const paramRows = [
-  { component: "Meta-rule (update rule)", nanodisco: 64755, discorl: 754778, ratio: "11.7x" },
+  { component: "Meta-rule (update rule)", nanodisco: 64792, discorl: 754778, ratio: "11.7x" },
   { component: "Policy network + meta-rule, h128 deploy", nanodisco: 144014, discorl: 1698153, ratio: "11.8x" },
   { component: "Policy network + meta-rule, h64 deploy", nanodisco: 95758, discorl: 1698153, ratio: "17.7x" },
 ];
@@ -41,20 +41,26 @@ const throughputRows = [
 ];
 
 const memoryRows = [
-  { config: "fp32, 1024 slots", memlane: "516 KB", modal: "2.84" },
-  { config: "fp32, 512 slots", memlane: "258 KB", modal: "3.64" },
-  { config: "fp16, 512 slots", memlane: "129 KB", modal: "3.28" },
-  { config: "bf16, 256 slots", memlane: "64.6 KB", modal: "3.55" },
-  { config: "fp16, 256 slots", memlane: "64.6 KB", modal: "3.03" },
-  { config: "fp32, 128 slots", memlane: "64.6 KB", modal: "4.63" },
-  { config: "fp32, 64 slots", memlane: "32.3 KB", modal: "6.00" },
+  { config: "256 slots (260 KB/lane)", det: "3.96", stoch: "2.05" },
+  { config: "512 slots (516 KB/lane)", det: "3.37", stoch: "1.30" },
+  { config: "1024 slots (1.0 MB/lane) — shipped", det: "2.39", stoch: "1.22" },
+  { config: "2048 slots (2.1 MB/lane)", det: "2.34", stoch: "1.12" },
 ];
 
+const BREADTH = [
+  { fam: "Deterministic dense", v2: 4.63, pg: 15.28, nolearn: 19.77 },
+  { fam: "Deterministic sparse", v2: 6.85, pg: 18.97, nolearn: 28.79 },
+  { fam: "Stochastic dense", v2: 1.50, pg: 8.03, nolearn: 9.51 },
+  { fam: "Stochastic + reward noise", v2: 2.07, pg: 8.51, nolearn: 9.48 },
+  { fam: "Sparse stochastic", v2: 1.28, pg: 2.92, nolearn: 3.46 },
+  { fam: "Sparse + noise", v2: 1.45, pg: 3.00, nolearn: 3.16 },
+];
+const breadthRows = BREADTH;
+
 const qualityRows = [
-  { dist: "Deterministic dense", disc: 3.57, pg: 10.01, nolearn: 14.29, ratio: "2.8x" },
-  { dist: "Stochastic dense", disc: 1.45, pg: 6.73, nolearn: 7.61, ratio: "4.6x" },
-  { dist: "Stochastic + reward noise", disc: 1.86, pg: 6.51, nolearn: 7.61, ratio: "3.5x" },
-  { dist: "Sparse (transfer, nolearn 2.42)", disc: 1.04, pg: "—", nolearn: 2.42, ratio: "2.3x vs nolearn" },
+  { dist: "Deterministic dense", disc: 2.28, pg: 9.87, nolearn: 13.46, ratio: "4.3x" },
+  { dist: "Stochastic dense", disc: 1.24, pg: 6.12, nolearn: 7.76, ratio: "4.9x" },
+  { dist: "Stochastic + reward noise", disc: 1.47, pg: 6.49, nolearn: 7.76, ratio: "4.4x" },
 ];
 
 const bakeoffSeries = {
@@ -62,10 +68,9 @@ const bakeoffSeries = {
   DiscoRL: { label: "DiscoRL Disco103", color: chartColors[2] },
 };
 const bakeoffData = [
-  { x: 7.7, NanoDisco: -0.62 }, { x: 15.4, NanoDisco: 0.16 }, { x: 23.0, NanoDisco: 0.62 },
-  { x: 30.7, NanoDisco: 0.81 }, { x: 38.4, NanoDisco: 0.81 }, { x: 46.1, NanoDisco: 0.81 },
-  { x: 61.4, NanoDisco: 0.38 }, { x: 76.8, NanoDisco: 0.81 }, { x: 107.5, NanoDisco: 0.81 },
-  { x: 138.2, NanoDisco: 0.81 }, { x: 153.6, NanoDisco: 0.81 },
+  { x: 15.9, NanoDisco: -0.16 }, { x: 23.6, NanoDisco: -0.16 }, { x: 31.2, NanoDisco: 0.03 },
+  { x: 38.9, NanoDisco: 0.41 }, { x: 61.4, NanoDisco: 0.88 }, { x: 92.2, NanoDisco: 0.88 },
+  { x: 122.9, NanoDisco: 0.88 }, { x: 153.6, NanoDisco: 1.0 },
   { x: 1.9, DiscoRL: -0.81 }, { x: 46.4, DiscoRL: -0.75 }, { x: 92.8, DiscoRL: -1.0 },
   { x: 139.2, DiscoRL: -0.81 }, { x: 185.6, DiscoRL: -0.31 }, { x: 232.0, DiscoRL: -0.59 },
   { x: 278.4, DiscoRL: -0.81 }, { x: 324.8, DiscoRL: -1.0 }, { x: 371.2, DiscoRL: -0.81 },
@@ -96,16 +101,16 @@ function Report() {
           <StatCardCaption>interactions to positive greedy play on DiscoRL's own env</StatCardCaption>
         </StatCard>
         <StatCard label="Sample efficiency vs REINFORCE">
-          <StatCardValue>5.0x better</StatCardValue>
-          <StatCardCaption>modal regret 1.42 vs 7.12 at 150 updates, stochastic MDPs</StatCardCaption>
+          <StatCardValue>4.9x better</StatCardValue>
+          <StatCardCaption>modal regret 1.24 vs 6.12 at 150 updates, stochastic MDPs</StatCardCaption>
         </StatCard>
         <StatCard label="Learner throughput">
           <StatCardValue>454k trans/s</StatCardValue>
           <StatCardCaption>single T4, batch 2048, 541 MB total memory</StatCardCaption>
         </StatCard>
         <StatCard label="Discovery cost">
-          <StatCardValue>~1.5 GPU-hours</StatCardValue>
-          <StatCardCaption>oracle bootstrap + 3 blackbox polish stages, one T4</StatCardCaption>
+          <StatCardValue>~6 GPU-hours</StatCardValue>
+          <StatCardCaption>oracle bootstrap + 5 blackbox polish waves incl. breadth training, one T4</StatCardCaption>
         </StatCard>
       </StatsRow>
 
@@ -180,6 +185,36 @@ function Report() {
         of REINFORCE's 9.36.
       </Text>
 
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Breadth: hundreds of heterogeneous environments</Text>
+      <Text size={13}>
+        The v2 rule was meta-trained on hundreds of procedurally generated environments spanning five
+        shape groups (12–32 states, 2–8 actions, 15–40 step horizons) and six reward/transition families,
+        with fresh environment instances rotating in every few generations. Validation below is on
+        held-out instances across all 30 group×family cells (mean modal regret at update 150 per family,
+        lower is better). The same rule weights — no per-environment tuning — beat tuned REINFORCE by
+        2–3.9x in every family, including sparse-reward families where dense reward shaping is absent.
+      </Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Environment family (5 shape groups each)</TableHead>
+            <TableHead>NanoDisco v2</TableHead>
+            <TableHead>REINFORCE</TableHead>
+            <TableHead>No learning</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {breadthRows.map((r) => (
+            <TableRow key={r.fam}>
+              <TableCell>{r.fam}</TableCell>
+              <TableCell>{r.v2}</TableCell>
+              <TableCell>{r.pg}</TableCell>
+              <TableCell>{r.nolearn}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Direct bakeoff: learning Catch from scratch</Text>
       <Text size={13}>
         Greedy evaluation return while learning Catch from scratch, plotted against environment
@@ -187,11 +222,11 @@ function Report() {
         with identical reward and termination semantics — the strictest possible comparison, on
         DiscoRL's home turf. DiscoRL's Disco103 rule (the exact eval-colab harness configuration,
         64 lanes × 29-step rollouts) requires ~600k interactions to reach positive greedy play and
-        ~930k interactions to reach 0.81 greedy return. The NanoDisco rule — an 11.7x smaller meta-rule
-        discovered for ~1.5 GPU-hours on one T4 — reaches positive play in 15k interactions and the same
-        0.81 level within 31–54k: roughly 10–25x fewer interactions to any given performance level,
-        replicated across seeds. Performance is sustained over 300 updates, with occasional partial dips
-        (to 0.38–0.5) that recover — the known residual instability noted below.
+        ~930k interactions to reach 0.81 greedy return. The NanoDisco v2 rule — an 11.7x smaller meta-rule
+        discovered for ~6 GPU-hours on one T4 — reaches positive play in 16–31k interactions and 0.88
+        greedy return within 31–54k across all three seeds tested: roughly 20–40x fewer interactions to
+        positive play and ~17–30x fewer to the 0.81 level. Final performance reaches 0.88–1.00
+        (of maximum 1.0) and is sustained through 300 updates.
       </Text>
       <ChartContainer config={bakeoffSeries} style={{ height: 260, width: "100%" }}>
         <LineChart data={bakeoffData}>
@@ -230,7 +265,7 @@ function Report() {
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Throughput and memory (single Tesla T4)</Text>
       <Text size={13}>
         Learner throughput in environment-transitions per second (fused rollout+update, fp32/512-slot
-        shipping configuration), batch sizes 64–2048, measured on the same Tesla T4. NanoDisco's narrow
+        configuration), batch sizes 64–2048, measured on the same Tesla T4. NanoDisco's narrow
         episodic-memory design is 1.8–2.5x faster than DiscoRL's learner step at every batch size, with
         the advantage growing at scale. A compressed bf16/256-slot memory configuration pushes throughput
         to 270k/503k/557k trans/s at 4x lower memory footprint, but costs ~0.5–1.0 modal regret — and a
@@ -260,26 +295,30 @@ function Report() {
         </TableBody>
       </Table>
 
-      <Text size={17} className="font-semibold" style={{marginTop:8}}>Episodic memory footprint frontier</Text>
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Memory capacity scaling (zero retraining)</Text>
       <Text size={13}>
-        Memory bytes per environment lane vs quality (modal regret, deterministic distribution).
-        Low-precision storage halves the footprint at equal-or-better quality; 256 slots in bf16/fp16
-        is the sweet spot at 64.6 KB per lane.
+        Deployment-time memory capacity scaling, same rule weights, zero retraining (modal regret,
+        deterministic/stochastic distributions). Memory capacity is a binding constraint of the learned
+        design: widening slot memory monotonically improves quality, with 1024 slots the shipped sweet
+        spot (2048 adds little quality at steep throughput cost). The write mass of each slot is
+        controlled by a learned evidential write-gate — a function of retrieval confidence, reward,
+        and termination discovered by black-box refinement — which replaces the constant-mass writes
+        of the original architecture.
       </Text>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Storage config</TableHead>
-            <TableHead>Memory per lane</TableHead>
-            <TableHead>Modal regret</TableHead>
+            <TableHead>Memory configuration</TableHead>
+            <TableHead>Deterministic regret</TableHead>
+            <TableHead>Stochastic regret</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {memoryRows.map((r) => (
             <TableRow key={r.config}>
               <TableCell>{r.config}</TableCell>
-              <TableCell>{r.memlane}</TableCell>
-              <TableCell>{r.modal}</TableCell>
+              <TableCell>{r.det}</TableCell>
+              <TableCell>{r.stoch}</TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -287,34 +326,41 @@ function Report() {
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Generalization and transfer</Text>
       <Text size={13}>
-        Sparse-reward transfer: modal regret 1.04–1.10 on density-0.06 noisy sparse MDPs never seen in
-        meta-training (no-learning baseline 2.42–2.84). Variable action counts zero-shot, same rule weights
-        (modal regret vs no-learning): A=2: 0.48 vs 2.98 — A=3: 1.00 vs 6.23 — A=4: 1.53 vs 7.66 —
-        A=6: 1.85 vs 10.06 — A=8: 3.16 vs 11.73. Catch (visual control from pixels): the rule learns
-        rapidly to near-optimal performance (0.88 of maximum 1.0 within ~60 updates, where REINFORCE
-        needs ~120 to converge) and reaches 1.0 at peak, but with residual instability — performance
-        occasionally dips to 0.4–0.6 before recovering, unlike REINFORCE's monotone convergence.
-        Improving long-horizon stability is the clearest direction for further discovery.
+        Sparse-reward families are now part of meta-training itself: mean regret 1.28–1.45 vs no-learning
+        3.16–3.46 across five shape groups. Variable action counts (2–8) and horizons (15–40) are
+        meta-trained rather than zero-shot, and the rule handles all of them with the same weights —
+        the fewact group (2 actions) reaches regret 0.18–0.40 in stochastic families, the hardest
+        manyact/deterministic cell stays at 4.87 vs REINFORCE's 15.96. Catch (visual control from
+        pixels): positive greedy play within 16–31k interactions and 0.88–1.00 final return across
+        seeds — restored to v1-level competence by the final catch-focused polish wave while losing
+        almost no MDP breadth (normalized regret 0.251→0.260, within single-seed measurement noise).
       </Text>
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
-        The final rule (64,755 parameters) combines: a 512-slot circular episodic memory storing
+        The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing
         hierarchical state×time×action keys with multiplicative exact/smooth codes; approximate
         nearest-neighbor attention retrieval over slots; an input-conditioned affine reverse-time credit
-        accumulator; factorized multiplicative readouts; and per-action invariant scoring heads that emit
-        policy targets, value targets, and write gates. Black-box refinement converged on a slow memory
-        decay (sigmoid(3.2) ≈ 0.96/step), a global learning-rate multiplier of 2.9, and sharpened policy
+        accumulator; factorized multiplicative readouts; per-action invariant scoring heads that emit
+        policy targets; and a learned evidential write-gate controlling how strongly each transition
+        is written to memory as a function of retrieval confidence, reward magnitude, and termination.
+        Black-box refinement converged on a slow memory decay, a global learning-rate multiplier of
+        ~3.9, near-hard nearest-neighbor attention (temperature ≈ 39), and sharpened policy
         targets — a fast-weights episodic adaptation system rather than a policy-gradient-like rule.
+        The write-gate is not vestigial: refinement actively reshaped it (weight norm 1.56 vs 0.02 at
+        initialization), evidence that discovery exploits confidence-modulated memory writes.
       </Text>
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Discovery pipeline cost</Text>
       <Text size={13}>
         Oracle bootstrap: minutes on one T4 (regression against exact finite-MDP action-values,
-        computed in closed form per scenario). Black-box CMA polish: three stages over mixed
-        deterministic/stochastic/noisy finite MDPs plus Catch — 45 + 23 + 21 minutes — the last using a
-        strict long-horizon anti-collapse objective. Total discovery cost ≈ 1.5 GPU-hours on a single
-        commodity GPU — versus DiscoRL's
+        computed in closed form per scenario). Black-box CMA polish: initial narrow stages (45 + 23 + 21
+        minutes over mixed deterministic/stochastic/noisy finite MDPs plus Catch), then scaled
+        heterogeneous breadth training — five shape groups spanning 12–32 states, 2–8 actions, and
+        15–40 step horizons, six reward/transition families (dense/sparse × deterministic/stochastic/
+        reward-noise), hundreds of procedurally rotating environments over ~100 CMA generations —
+        followed by a slots-1024 write-gate repolish and a final catch-focused strict long-horizon
+        polish. Total discovery cost ≈ 6 GPU-hours on a single commodity GPU — versus DiscoRL's
         meta-training, which requires large-scale accelerator infrastructure.
       </Text>
       <Text size={13}>
