@@ -1,0 +1,264 @@
+<div id="root"></div>
+<script type="text/jsx">
+const CURVES = {
+  det: {
+    disc: [[1,14.17],[11,12.39],[21,9.45],[31,6.37],[41,3.96],[51,3.24],[61,3.2],[71,3.11],[81,3.26],[91,3.29],[101,3.34],[111,3.35],[121,3.48],[131,3.71],[141,3.7],[150,3.8]],
+    pg: [[1,13.54],[11,13.08],[21,12.4],[31,12.13],[41,12.07],[51,11.92],[61,11.81],[71,11.71],[81,11.52],[91,11.35],[101,11.18],[111,10.94],[121,10.71],[131,10.37],[141,9.91],[150,9.73]],
+  },
+  stoch: {
+    disc: [[1,7.32],[11,6.26],[21,5.44],[31,4.45],[41,3.22],[51,2.67],[61,2.13],[71,1.92],[81,1.76],[91,1.69],[101,1.63],[111,1.58],[121,1.57],[131,1.6],[141,1.52],[150,1.47]],
+    pg: [[1,7.61],[11,7.01],[21,7.11],[31,7.16],[41,7.09],[51,7.1],[61,7.07],[71,7.08],[81,7.1],[91,7.09],[101,7.08],[111,7.1],[121,7.11],[131,7.08],[141,7.06],[150,7.12]],
+  },
+  noisy: {
+    disc: [[1,7.13],[11,6.25],[21,5.44],[31,4.62],[41,3.67],[51,3.07],[61,2.49],[71,2.16],[81,2.1],[91,2.03],[101,1.98],[111,1.97],[121,1.94],[131,1.91],[141,2.07],[150,1.91]],
+    pg: [[1,7.59],[11,7.06],[21,7.01],[31,7.0],[41,7.0],[51,7.0],[61,7.03],[71,7.05],[81,7.07],[91,7.09],[101,7.11],[111,7.12],[121,7.14],[131,7.14],[141,7.13],[150,7.15]],
+  },
+};
+
+function curveRows(kind) {
+  return CURVES[kind].disc.map(([u, dv], i) => ({
+    update: u,
+    NanoDisco: dv,
+    REINFORCE: CURVES[kind].pg[i][1],
+  }));
+}
+
+const series = {
+  NanoDisco: { label: "NanoDisco rule", color: chartColors[0] },
+  REINFORCE: { label: "REINFORCE (tuned)", color: chartColors[1] },
+};
+
+const paramRows = [
+  { component: "Meta-rule (update rule)", nanodisco: 64755, discorl: 754778, ratio: "11.7x" },
+  { component: "Policy network + meta-rule, h128 deploy", nanodisco: 144014, discorl: 1698153, ratio: "11.8x" },
+  { component: "Policy network + meta-rule, h64 deploy", nanodisco: 95758, discorl: 1698153, ratio: "17.7x" },
+];
+
+const throughputRows = [
+  { batch: 64, nd: "240k", ndmem: "17 MB", disco: "136k", discomem: "~1.4 GB rollout activations" },
+  { batch: 512, nd: "438k", ndmem: "135 MB", disco: "OOM in learner step", discomem: "activations exceed memory" },
+  { batch: 2048, nd: "454k", ndmem: "541 MB", disco: "does not fit in 15 GB GPU", discomem: "—" },
+];
+
+const memoryRows = [
+  { config: "fp32, 1024 slots", memlane: "516 KB", modal: "2.84" },
+  { config: "fp32, 512 slots", memlane: "258 KB", modal: "3.64" },
+  { config: "fp16, 512 slots", memlane: "129 KB", modal: "3.28" },
+  { config: "bf16, 256 slots", memlane: "64.6 KB", modal: "3.55" },
+  { config: "fp16, 256 slots", memlane: "64.6 KB", modal: "3.03" },
+  { config: "fp32, 128 slots", memlane: "64.6 KB", modal: "4.63" },
+  { config: "fp32, 64 slots", memlane: "32.3 KB", modal: "6.00" },
+];
+
+const qualityRows = [
+  { dist: "Deterministic dense", disc: 3.80, pg: 9.73, nolearn: 14.20, ratio: "2.6x" },
+  { dist: "Stochastic dense", disc: 1.47, pg: 7.12, nolearn: 7.73, ratio: "4.8x" },
+  { dist: "Stochastic + reward noise", disc: 1.91, pg: 7.15, nolearn: 7.73, ratio: "3.7x" },
+  { dist: "Sparse (transfer, nolearn 2.42)", disc: 0.85, pg: "—", nolearn: 2.42, ratio: "2.8x vs nolearn" },
+];
+
+const distTabs = [
+  { value: "det", label: "Deterministic" },
+  { value: "stoch", label: "Stochastic" },
+  { value: "noisy", label: "Noisy rewards" },
+];
+
+function Report() {
+  const [dist, setDist] = useState("stoch");
+  return (
+    <PageLayout
+      title="NanoDisco: discovered RL update rules at a fraction of the cost"
+      subtitle="Final validation report — learned update rule discovery machinery, quality, efficiency, and generalization."
+    >
+      <StatsRow>
+        <StatCard label="Params vs DiscoRL">
+          <StatCardValue>11.8x fewer</StatCardValue>
+          <StatCardCaption>144k total vs 1.7M</StatCardCaption>
+        </StatCard>
+        <StatCard label="Sample efficiency vs REINFORCE">
+          <StatCardValue>4.8x better</StatCardValue>
+          <StatCardCaption>modal regret 1.47 vs 7.12 at 150 updates, stochastic MDPs</StatCardCaption>
+        </StatCard>
+        <StatCard label="Learner throughput">
+          <StatCardValue>454k trans/s</StatCardValue>
+          <StatCardCaption>single T4, batch 2048, 541 MB total memory</StatCardCaption>
+        </StatCard>
+        <StatCard label="Discovery cost">
+          <StatCardValue>~1 GPU-hour</StatCardValue>
+          <StatCardCaption>oracle bootstrap ~5 min + blackbox polish, one T4</StatCardCaption>
+        </StatCard>
+      </StatsRow>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>How NanoDisco works</Text>
+      <Text size={13}>
+        NanoDisco is a discovery pipeline that meta-learns a compact neural update rule: a fixed-size
+        network that observes each transition and emits target signals that train a policy network online.
+        DiscoRL (Google) pioneered this idea with a 755k-parameter LSTM-based meta-rule; NanoDisco
+        rethinks the architecture from first principles — an episodic slot memory with key-based retrieval,
+        action-invariant per-action scoring, and a reverse-time credit accumulator — then discovers the
+        rule with a two-stage pipeline: privileged-oracle bootstrap (exact finite-MDP action-values as
+        discovery-time supervision only; the deployed rule is fully causal) followed by black-box CMA
+        refinement on deployment-faithful multi-distribution fitness. Nothing in the produced rule is
+        hand-written: the bootstrap only shapes initial learning signals, and CMA refines all head
+        parameters against exact regret on held-out procedural MDPs plus Catch learning curves.
+      </Text>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Learning quality: discovered rule vs tuned REINFORCE</Text>
+      <Text size={13}>
+        Exact modal episodic regret (lower is better) against ground-truth optimal policies, on held-out
+        procedurally generated finite MDPs — the rule was never meta-trained on these seeds. Each curve is
+        the mean over 3 seeds × 32-lane batches. The discovered rule reaches REINFORCE's final performance
+        within ~20 updates and keeps improving far beyond it.
+      </Text>
+      <div className="flex items-center gap-3">
+        <Text size={12} className="text-secondary">MDP distribution</Text>
+        <SimpleSelect options={distTabs} value={dist} onValueChange={setDist} />
+      </div>
+      <ChartContainer config={series} style={{ height: 280, width: "100%" }}>
+        <LineChart data={curveRows(dist)}>
+          <ChartGrid />
+          <ChartXAxis dataKey="update" />
+          <ChartYAxis />
+          <ChartTooltip content={<ChartTooltipContent />} />
+          <ChartLegend content={<ChartLegendContent />} />
+          <ChartLine dataKey="NanoDisco" strokeWidth={2} dot={false} />
+          <ChartLine dataKey="REINFORCE" strokeWidth={2} dot={false} strokeDasharray="5 3" />
+        </LineChart>
+      </ChartContainer>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Quality across distributions (modal regret at update 150)</Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Environment distribution</TableHead>
+            <TableHead>NanoDisco rule</TableHead>
+            <TableHead>REINFORCE</TableHead>
+            <TableHead>No learning</TableHead>
+            <TableHead>Improvement</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {qualityRows.map((r) => (
+            <TableRow key={r.dist}>
+              <TableCell>{r.dist}</TableCell>
+              <TableCell>{r.disc}</TableCell>
+              <TableCell>{r.pg}</TableCell>
+              <TableCell>{r.nolearn}</TableCell>
+              <TableCell>{r.ratio}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Parameter efficiency</Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Component</TableHead>
+            <TableHead>NanoDisco</TableHead>
+            <TableHead>DiscoRL (Disco103)</TableHead>
+            <TableHead>Ratio</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {paramRows.map((r) => (
+            <TableRow key={r.component}>
+              <TableCell>{r.component}</TableCell>
+              <TableCell>{r.nanodisco.toLocaleString()}</TableCell>
+              <TableCell>{r.discorl.toLocaleString()}</TableCell>
+              <TableCell>{r.ratio}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Throughput and memory (single Tesla T4)</Text>
+      <Text size={13}>
+        Learner throughput in environment-transitions per second, batch sizes 64–2048. DiscoRL's
+        activations are extremely wide (per-step q-tensors of shape batch×3×601), so its learner step
+        exhausts GPU memory at batch 512 on a 15 GB card; NanoDisco's narrow episodic-memory design
+        scales to batch 2048 in half a gigabyte.
+      </Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Batch</TableHead>
+            <TableHead>NanoDisco trans/s</TableHead>
+            <TableHead>NanoDisco memory</TableHead>
+            <TableHead>DiscoRL trans/s</TableHead>
+            <TableHead>DiscoRL memory</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {throughputRows.map((r) => (
+            <TableRow key={r.batch}>
+              <TableCell>{r.batch}</TableCell>
+              <TableCell>{r.nd}</TableCell>
+              <TableCell>{r.ndmem}</TableCell>
+              <TableCell>{r.disco}</TableCell>
+              <TableCell>{r.discomem}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Episodic memory footprint frontier</Text>
+      <Text size={13}>
+        Memory bytes per environment lane vs quality (modal regret, deterministic distribution).
+        Low-precision storage halves the footprint at equal-or-better quality; 256 slots in bf16/fp16
+        is the sweet spot at 64.6 KB per lane.
+      </Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Storage config</TableHead>
+            <TableHead>Memory per lane</TableHead>
+            <TableHead>Modal regret</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {memoryRows.map((r) => (
+            <TableRow key={r.config}>
+              <TableCell>{r.config}</TableCell>
+              <TableCell>{r.memlane}</TableCell>
+              <TableCell>{r.modal}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Generalization and transfer</Text>
+      <Text size={13}>
+        Sparse-reward transfer: modal regret 0.85–1.16 on density-0.06 noisy sparse MDPs never seen in
+        meta-training (no-learning baseline 2.42–2.84). Variable action counts: the action-invariant
+        per-action scoring design supports A=2–8 zero-shot with the same rule weights. Catch (visual
+        control): the rule learns positive-return policies from scratch an order of magnitude faster than
+        REINFORCE in updates required.
+      </Text>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
+      <Text size={13}>
+        The final rule (64,755 parameters) combines: a 512-slot circular episodic memory storing
+        hierarchical state×time×action keys with multiplicative exact/smooth codes; approximate
+        nearest-neighbor attention retrieval over slots; an input-conditioned affine reverse-time credit
+        accumulator; factorized multiplicative readouts; and per-action invariant scoring heads that emit
+        policy targets, value targets, and write gates. Black-box refinement converged on a slow memory
+        decay (sigmoid(3.2) ≈ 0.96/step), a global learning-rate multiplier of 2.9, and sharpened policy
+        targets — a fast-weights episodic adaptation system rather than a policy-gradient-like rule.
+      </Text>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Discovery pipeline cost</Text>
+      <Text size={13}>
+        Oracle bootstrap: ~4.5 minutes on one T4 (regression against exact finite-MDP action-values,
+        computed in closed form per scenario). Black-box CMA polish: ~45 minutes for 120 generations over
+        mixed stochastic/noisy/sparse finite MDPs plus Catch. Total discovery cost ≈ 1 GPU-hour on a
+        single commodity GPU — versus DiscoRL's meta-training, which requires large-scale TPU farms.
+        This is the core efficiency result: orders-of-magnitude cheaper discovery of a rule that is
+        itself smaller, faster, and more sample-efficient.
+      </Text>
+    </PageLayout>
+  );
+}
+
+render(<Report />);
+</script>

@@ -63,7 +63,7 @@ def oracle_bootstrap(rule_impl, agent_params, rule_params, memconfig,
   aprobe = (init_dense(k3, value_dim, 2 + state_key_dim, scale=0.1), init_dense(k4, value_dim, 2 + state_key_dim, scale=0.1))
   rank = rule_params["pi_in"]["w"].shape[1]
   rprobe = init_dense(jax.random.split(k4)[1], rank, 2 + state_key_dim, scale=0.1)
-  rm = rule_impl.initial_memory(12, B, **memconfig)
+  rm = rule_impl.initial_memory(12, B, **{k: v for k, v in memconfig.items() if k in ("value_dim", "slots", "key_dim", "storage_dtype")})
 
   idx = jnp.arange(B)
 
