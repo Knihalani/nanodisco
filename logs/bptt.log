@@ -1,0 +1,9 @@
+baseline final fitness -0.0819  eval 15s
+it0 loss 0.0819 gnorm 4508.544 valfit -0.0926 t57
+it5 loss 0.1109 gnorm 10186.577 valfit -0.0894 t63
+it10 loss 0.0859 gnorm 4677.579 valfit -0.0824 t69
+it15 loss 0.1149 gnorm 9775.814 valfit -0.0768 t75
+it20 loss 0.0750 gnorm 2312.985 valfit -0.0736 t81
+it25 loss 0.1052 gnorm 80943.938 valfit -0.0841 t87
+it29 loss 0.0848 gnorm 77547.953 valfit -0.0932 t92
+RESULT baseline -0.0819 final hist [-0.0819, -0.0926, -0.0894, -0.0824, -0.0768, -0.0736, -0.0841, -0.0932]

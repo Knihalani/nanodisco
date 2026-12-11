@@ -425,6 +425,79 @@ function Report() {
         instability is shared by both systems on these envs).
       </Text>
 
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Improvement program round 2: seven attacks on cost and quality</Text>
+      <Text size={13}>
+        After the pixel benchmark, seven systematic improvements were implemented and evaluated.
+        Two produced validated gains, one validated an existing design choice, two were informative
+        negative results, and two are machinery validated awaiting quality evidence.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Persistent compile cache (shipped):</b> XLA recompiles every (batch, horizon, obs) shape in
+        every process — minutes of dead time per benchmark configuration. Enabling the persistent
+        compilation cache makes compilation a one-time-per-shape cost shared across all runs on the
+        machine (nanodisco/compilecache.py).
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Vectorized multi-instance discovery (validated):</b> fitness evaluation was already
+        double-vmapped (population × scenario instances); measured throughput: 270 full 150-update
+        learning-curve evaluations in 9.5 minutes on one T4 (~0.5 evals/s sustained), the data-rate
+        that makes black-box discovery economical at all.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Top-k sparse retrieval — negative result with a key insight (tested, rejected):</b>
+        attention temperature ~39 makes retrieval near-argmax, so restricting the weighted read to
+        top-k slots looked like a free 50x. Two independent failures: (1) XLA's top_k sort costs more
+        than the saved value-GEMM at slots≤1024 — throughput dropped 362k→235k trans/s; (2) hard
+        nearest-neighbor retrieval (k=1) badly degrades quality (stoch regret 2.72 vs 1.22, det 3.41
+        vs 2.86). The second failure is the scientifically important one: the softmax mixture over
+        many slots is exactly where the rule performs evidence integration across noisy experiences.
+        Retrieval sparsification is a dead end — and the oracle-gap attack should target richer
+        evidence mixing, not cheaper retrieval.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Learned fitness surrogates — negative result, informative (tested, rejected):</b> the plan
+        was to predict a candidate's final quality from the first fraction of its learning curve,
+        cutting discovery cost 10-100x. A 256-candidate dataset (perturbations of the shipped rule,
+        full strict-fitness curves, 2 group/family cells) was collected and ridge/MLP surrogates
+        trained. Result: even 48% of the curve barely predicts final quality (Spearman rho ≈ 0.2-0.3);
+        only near-complete curves predict well (rho 0.93 at 96% — trivially). Root cause: the strict
+        anti-collapse fitness specifically punishes late collapse, and late collapse is intrinsically
+        unpredictable from early curve data — the informative variance lives in exactly the part of
+        the curve you have not observed yet. Surrogate acceleration of this fitness is a dead end in
+        this regime.  A further analysis of the surrogate dataset
+        explains the discovery economics: rank correlation of candidate fitness across two independent
+        environment cells is only 0.21 — evaluation noise and environment-specificity dominate
+        individual candidate differences at CMA perturbation scale, which is exactly why black-box
+        fitness must average over many scenarios per evaluation and why per-candidate surrogate
+        ranking cannot work at this noise level.
+
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Hybrid differentiable discovery — machinery validated, utility unproven:</b> exact
+        gradients flow through truncated backprop-through-time over the unrolled inner loop at ~3s
+        per step versus ~76s per CMA generation — a ~25x cost advantage per update. Naive refinement
+        is unstable (gradient norms 4k-80k across only 2 scenarios; noise dominates). The cost
+        economics are compelling but the variance problem requires either many more scenarios per
+        gradient or careful meta-optimization; documented as promising-but-unproven, harness in
+        bench/bptt_refine.py.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Iterative-inference readout (machinery shipped, validation pending):</b> informed by the
+        top-k insight, the rule now supports iterative query refinement — after the first retrieval,
+        a learned module feeds the retrieved statistics back into the query and re-reads memory, so
+        later rounds retrieve with knowledge of what memory contains. Implemented as an optional
+        compile-time-rounds module with zero-init weights (bit-identical behavior until discovery
+        shapes it; zero cost when disabled).
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Adversarial curriculum generation (validation wave running):</b> the fixed environment
+        rotation is replaced with failure-directed weighting: per-group validation fitness of the
+        current rule is EMA-tracked each generation, and selection pressure concentrates on groups
+        where the rule is weakest (tempered softmax with a uniform floor — pure adversarial weighting
+        collapses degenerately onto a single group, destroying breadth pressure; the floor was a
+        necessary fix found in smoke testing). ADVWAVE_RESULT
+      </Text>
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
         The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing

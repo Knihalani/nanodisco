@@ -74,12 +74,21 @@ def run(rp, memconfig, gname="base16", fam="stoch", K=150, TB=5, steps=30, lr=0.
     lg = jax.jit(jax.value_and_grad(loss_fn))
     cur = rp
     hist = [base_final]
+    # proper Adam meta-optimizer: rule-param gradients are structurally
+    # ill-scaled (they compound over 150 inner updates), fixed-lr steps are noise.
+    m = jax.tree.map(jnp.zeros_like, cur)
+    v = jax.tree.map(jnp.zeros_like, cur)
+    b1, b2, eps = 0.9, 0.999, 1e-8
     for it in range(steps):
         l, gr = lg(cur)
-        # clip and step
+        # global-norm clip for stability, then Adam scaling
         gnorm = jnp.sqrt(sum(jnp.sum(jnp.square(x)) for x in jax.tree.leaves(gr)))
-        scale = jnp.minimum(1.0, 1.0 / (gnorm + 1e-9))
-        cur = jax.tree.map(lambda p_, g_: p_ + lr * scale * g_, cur, gr)
+        clip = jnp.minimum(1.0, 10.0 / (gnorm + 1e-9))
+        gr = jax.tree.map(lambda g_: g_ * clip, gr)
+        m = jax.tree.map(lambda m_, g_: b1 * m_ + (1 - b1) * g_, m, gr)
+        v = jax.tree.map(lambda v_, g_: b2 * v_ + (1 - b2) * g_ ** 2, v, gr)
+        t = it + 1
+        cur = jax.tree.map(lambda p_, m_, v_: p_ + lr * (m_ / (1 - b1 ** t)) / (jnp.sqrt(v_ / (1 - b2 ** t)) + eps), cur, m, v)
         if it % 5 == 0 or it == steps - 1:
             fv = float(jax.jit(eval_finalfit)(cur))
             hist.append(fv)

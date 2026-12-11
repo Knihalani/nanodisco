@@ -30,7 +30,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       rotate_every=3, y_cost=0.0, z_cost=0.0, include_catch=False,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                       time_limit=None, out_path=None, log=True, seed=0,
-                      adversarial=False, adv_eta=4.0):
+                      adversarial=False, adv_eta=1.0):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -226,9 +226,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       adv_ema = valfits.copy(); adv_initialized = True
     else:
       adv_ema = 0.7 * adv_ema + 0.3 * valfits
-    # weak groups (low fitness -> more negative) get weight
+    # weak groups (low fitness -> more negative) get weight, but tempered:
+    # the failure mode of pure adversarial weighting is collapse onto a single
+    # weakest group, which destroys breadth pressure everywhere else.  Floor at
+    # a fraction of uniform so every group keeps meaningful selection weight.
     z = adv_ema - np.mean(adv_ema)
     w = np.exp(-adv_eta * z / (np.std(adv_ema) + 1e-6))
+    w = w / np.sum(w)
+    floor = 0.5 / nterms
+    w = floor + (1.0 - floor * nterms) * w
     return w / np.sum(w)
 
   def combine(per_group, w):

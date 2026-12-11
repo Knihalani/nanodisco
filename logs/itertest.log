@@ -1,0 +1,20 @@
+E1211 17:01:06.534379   23128 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.75GiB (1876951040 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1211 17:01:22.474069   23176 cuda_timer.cc:88] Delay kernel timed out: measured time has sub-optimal accuracy. There may be a missing warmup execution, please investigate in Nsight Systems.
+baseline final fitness -0.0807  eval 20s
+Traceback (most recent call last):
+  File "/tmp/iter_test.py", line 24, in <module>
+    cur, base, hist = br.run(rp, memconfig, K=60, TB=2, B=12, steps=40, lr=0.05, log=True)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/bench/bptt_refine.py", line 84, in run
+    fv = float(jax.jit(eval_finalfit)(cur))
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/array.py", line 300, in __float__
+    return self._value.__float__()
+           ^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/profiler.py", line 420, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/array.py", line 623, in _value
+    npy_value, did_copy = self._single_device_array_to_np_array_did_copy()
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+jax.errors.JaxRuntimeError: RESOURCE_EXHAUSTED: [0] Failed to get module function input_reduce_fusion_40: CUDA_ERROR_OUT_OF_MEMORY: out of memory [executable_name='jit_eval_finalfit']
