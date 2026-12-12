@@ -1,0 +1,9 @@
+v3artifact k150 det 1.99 [1.71, 1.66, 2.6]
+v3artifact k150 stoch 0.95 [0.86, 1.12, 0.87]
+v3artifact k150 noisy 1.19 [1.27, 1.2, 1.1]
+v3artifact k300 det 2.03 [1.7, 2.04, 2.35]
+v3artifact k300 stoch 0.72 [0.67, 0.73, 0.76]
+v3artifact k300 noisy 0.81 [0.82, 0.83, 0.77]
+v3artifact catch seed 0 {'seed': 0, 'final': 1.0, 'first_positive': 15872, 'max': 1.0}
+v3artifact catch seed 1 {'seed': 1, 'final': 0.875, 'first_positive': 15872, 'max': 0.875}
+VALIDATION COMPLETE v3artifact 101 s

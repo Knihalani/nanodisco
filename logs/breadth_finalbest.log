@@ -1,0 +1,35 @@
+base16     det          nano  2.45 | pg 11.50 | nolearn 17.38
+base16     stoch        nano  0.88 | pg  5.44 | nolearn  7.86
+base16     noisy        nano  1.19 | pg  5.96 | nolearn  7.22
+base16     sparse       nano  0.70 | pg  2.05 | nolearn  2.82
+base16     sparse_noisy nano  1.01 | pg  2.51 | nolearn  2.58
+base16     det_dense    nano  5.22 | pg 13.63 | nolearn 24.92
+chainlike  det          nano  5.08 | pg 20.56 | nolearn 23.76
+chainlike  stoch        nano  2.12 | pg 10.41 | nolearn 10.28
+chainlike  noisy        nano  2.41 | pg 10.11 | nolearn 10.71
+chainlike  sparse       nano  1.51 | pg  3.28 | nolearn  3.65
+chainlike  sparse_noisy nano  2.17 | pg  3.76 | nolearn  3.63
+chainlike  det_dense    nano  6.21 | pg 21.28 | nolearn 34.81
+fewact     det          nano  1.20 | pg  2.75 | nolearn  5.38
+fewact     stoch        nano  0.31 | pg  2.29 | nolearn  3.81
+fewact     noisy        nano  0.36 | pg  2.16 | nolearn  2.85
+fewact     sparse       nano  0.15 | pg  0.61 | nolearn  1.23
+fewact     sparse_noisy nano  0.34 | pg  0.48 | nolearn  0.93
+fewact     det_dense    nano  1.95 | pg  4.28 | nolearn 11.53
+manyact    det          nano  4.02 | pg 16.03 | nolearn 21.01
+manyact    stoch        nano  1.75 | pg 11.07 | nolearn 12.76
+manyact    noisy        nano  1.75 | pg 11.01 | nolearn 12.86
+manyact    sparse       nano  1.57 | pg  4.69 | nolearn  5.17
+manyact    sparse_noisy nano  1.52 | pg  4.16 | nolearn  4.41
+manyact    det_dense    nano  3.76 | pg 23.70 | nolearn 26.20
+biglong    det          nano  6.00 | pg 28.12 | nolearn 31.32
+biglong    stoch        nano  2.65 | pg 11.13 | nolearn 12.85
+biglong    noisy        nano  4.26 | pg 12.85 | nolearn 13.74
+biglong    sparse       nano  2.35 | pg  4.53 | nolearn  4.41
+biglong    sparse_noisy nano  2.38 | pg  4.22 | nolearn  4.24
+biglong    det_dense    nano 11.71 | pg 32.02 | nolearn 46.49
+
+normalised regret (fraction of no-learning scale): nano 0.250 pg 0.790
+raw means: nano 2.63 pg 9.55
+nano beats pg in 30/30 group-family cells
+total 1654s

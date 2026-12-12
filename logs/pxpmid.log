@@ -1,0 +1,19 @@
+DONE Breakout-MinAtar seed0: final 0.0452 wall 20s
+DONE Breakout-MinAtar seed1: final 0.0775 wall 13s
+DONE Breakout-MinAtar seed2: final 0.0000 wall 9s
+DONE Asterix-MinAtar seed0: final 0.0040 wall 97s
+DONE Asterix-MinAtar seed1: final 0.0052 wall 187s
+DONE Asterix-MinAtar seed2: final 0.0057 wall 182s
+DONE Freeway-MinAtar seed0: final 0.0092 wall 54s
+DONE Freeway-MinAtar seed1: final 0.0000 wall 62s
+DONE Freeway-MinAtar seed2: final 0.0000 wall 56s
+DONE SpaceInvaders-MinAtar seed0: final 0.0000 wall 17s
+DONE SpaceInvaders-MinAtar seed1: final 0.0000 wall 13s
+DONE SpaceInvaders-MinAtar seed2: final 0.0000 wall 12s
+DONE DeepSea-bsuite seed0: final -0.0008 wall 12s
+DONE DeepSea-bsuite seed1: final -0.0003 wall 10s
+DONE DeepSea-bsuite seed2: final -0.0008 wall 10s
+DONE MemoryChain-bsuite seed0: final 0.0073 wall 12s
+DONE MemoryChain-bsuite seed1: final 0.1650 wall 12s
+DONE MemoryChain-bsuite seed2: final 0.1650 wall 12s
+pixel rebench complete pmid

@@ -1,0 +1,9 @@
+finalbest k150 det 2.29 [2.14, 1.87, 2.85]
+finalbest k150 stoch 1.07 [1.02, 1.03, 1.15]
+finalbest k150 noisy 1.21 [1.21, 1.23, 1.2]
+finalbest k300 det 2.28 [2.1, 1.95, 2.78]
+finalbest k300 stoch 0.8 [0.8, 0.74, 0.85]
+finalbest k300 noisy 0.91 [0.91, 0.93, 0.91]
+finalbest catch seed 0 {'seed': 0, 'final': 0.875, 'first_positive': 15872, 'max': 0.875}
+finalbest catch seed 1 {'seed': 1, 'final': 0.875, 'first_positive': 31232, 'max': 1.0}
+VALIDATION COMPLETE finalbest 84 s
