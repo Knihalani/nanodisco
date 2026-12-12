@@ -9,6 +9,7 @@ _cc.enable()
 import jax.numpy as jnp
 from nanodisco import rule_episodic
 rule_episodic.ITER_READS = 2
+rule_episodic.KEY_EMA = True
 from nanodisco.envgroups import GROUP_CONFIGS, HIGHDIM_GROUPS
 from nanodisco.discovery.blackbox_groups import cma_refine_groups
 

@@ -6,7 +6,10 @@ import nanodisco.compilecache as _cc
 _cc.enable()
 from nanodisco import rule_episodic
 rule_episodic.KEY_EMA = True
-rule_episodic.ITER_READS = 2  # no-op unless rule has qrefine
+import pickle as _pk
+_art0 = _pk.load(open(sys.argv[1] if len(sys.argv) > 1 else "artifacts/nanodisco_rule_v4.pkl", "rb"))
+_has_qr = "qrefine" in _art0.get("rule", {}) and bool((_art0["rule"]["qrefine"]["w"] != 0).any())
+rule_episodic.ITER_READS = 2 if _has_qr else 1
 from nanodisco_pixel_bench import run_bench
 
 artifact = sys.argv[1] if len(sys.argv) > 1 else "artifacts/nanodisco_rule_v4.pkl"

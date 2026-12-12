@@ -1,0 +1,4 @@
+nanodisco_rule_v3_adv.pkl EMA=False Freeway-MinAtar: live 0.96 cos mean 0.1878 max 1.0000
+nanodisco_rule_v4_keyema20.pkl EMA=True Freeway-MinAtar: live 0.96 cos mean 0.0033 max 0.9999
+nanodisco_rule_v4_keyema20.pkl EMA=False Freeway-MinAtar: live 0.96 cos mean 0.1870 max 1.0000
+DIAG DONE
