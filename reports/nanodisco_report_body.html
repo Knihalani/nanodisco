@@ -229,8 +229,8 @@ function Report() {
 
       <Text size={13}>
         Long-horizon stability (300 updates, double the training horizon): no collapse and no drift —
-        stochastic distributions keep improving well past update 150 (stoch 1.24→0.83, noisy 1.47→1.05),
-        and even deterministic regret holds flat (2.28→2.34). The strict anti-collapse selection
+        stochastic distributions keep improving well past update 150 (stoch 0.95→0.72, noisy 1.19→0.81),
+        and even deterministic regret holds flat (1.99→2.03). The strict anti-collapse selection
         pressure applied during discovery (late-checkpoint minimum weighted into fitness) eliminated
         the instability that affected earlier iterations.
       </Text>
@@ -596,7 +596,11 @@ function Report() {
         seed) — the mixture dilution is pure cost. The interpretation: catch competence in the
         adversarial artifact is inherited from the v2 lineage and already near the achievable
         frontier for this architecture, so catch-mixture pressure has no gradient to exploit while
-        diluting MDP pressure. Shipping decision: the pure-adversarial artifact is the final v3 rule.
+        diluting MDP pressure. A final continuation adversarial wave (pure-MDP mixture, more compute) improved
+        deterministic regression further (K150 det 1.67, K300 1.74) but regressed catch onset to
+        23.5–38.9k — the same trade-off once more, not a strict win, rejected. Shipping decision: the
+        pure-adversarial artifact is the final v3 rule, and the MDP/catch competence trade-off at the
+        current architecture's frontier is the clearest open problem for the next round.
         Pixel-env zero-shot transfer also moved:
         MemoryChain-bsuite jumped from -0.002 to 0.112 mean final reward-rate (Disco103 manages 0.0025
         on the same budget — a memory task where the episodic-memory architecture now legitimately
