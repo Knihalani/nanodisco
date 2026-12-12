@@ -4,3 +4,9 @@ initial -0.6592076271772385
    advw [0.081 0.081 0.078 0.084 0.082 0.081 0.081 0.434]
 1 center -0.6569 eliteval -0.6613 trainmax -0.9309 meanfit -1.0157 sigma 0.0779 best -0.6569 elapsed 943.6
    advw [0.081 0.081 0.078 0.084 0.081 0.081 0.081 0.434]
+2 center -0.6725 eliteval -0.6572 trainmax -0.9012 meanfit -0.9885 sigma 0.077 best -0.6569 elapsed 1278.9
+   advw [0.081 0.081 0.078 0.084 0.081 0.081 0.081 0.434]
+5 center -0.6524 eliteval -0.6639 trainmax -0.9486 meanfit -1.0198 sigma 0.0747 best -0.6524 elapsed 2285.1
+   advw [0.081 0.081 0.077 0.084 0.081 0.081 0.081 0.434]
+10 center -0.6719 eliteval -0.6513 trainmax -0.8842 meanfit -0.97 sigma 0.0717 best -0.6494 elapsed 3961.2
+   advw [0.081 0.081 0.077 0.084 0.082 0.081 0.081 0.434]
