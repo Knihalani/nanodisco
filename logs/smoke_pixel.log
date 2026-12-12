@@ -1,0 +1,5 @@
+compile groups cma dim 266 pop 4 groups 1 scen/group 1
+initial -0.9350302219390869
+0 center -0.867 eliteval -0.867 trainmax -0.8988 meanfit -0.9139 sigma 0.0792 best -0.867 elapsed 117.4
+   advw [0.31 0.69]
+PIXEL SMOKE OK 127.92987418174744

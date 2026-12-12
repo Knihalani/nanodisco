@@ -31,7 +31,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                       time_limit=None, out_path=None, log=True, seed=0,
                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
-                      core_subspace_dim=0, core_scale=0.3):
+                      core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -220,6 +220,63 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
     catch_val_inputs = make_catch_inputs(7777)
 
+
+  pixel_fns = {}
+  pixel_inputs_fn = {}
+  if pixel_envs:
+    from nanodisco import pixelenvs
+    # Per-env reference constants: random-policy and stretch-target reward rates,
+    # used only to put pixel fitness on a regret-comparable scale so adversarial
+    # weighting treats these terms fairly.  Ranking within a generation is
+    # scale-invariant; the constants only affect cross-term weighting.
+    PIXREF = {"Freeway-MinAtar": (0.0001, 0.02), "Breakout-MinAtar": (0.040, 0.10),
+              "Asterix-MinAtar": (0.010, 0.02), "SpaceInvaders-MinAtar": (0.073, 0.20)}
+    for pname in pixel_envs:
+      penv = pixelenvs.make_env(pname, batch, 20)
+      PA = penv["num_actions"]
+      podim = penv["obs_dim"]
+      pap = compact_agent.init_params(jax.random.PRNGKey(400 + seed + len(pname)), podim, PA,
+                                      hidden=64, latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3)
+      prm = rule_impl.initial_memory(12, batch, **memconfig)
+      peval_env = pixelenvs.make_env(pname, batch, 20)
+      r0, rt = PIXREF.get(pname, (0.0, 0.05))
+
+      def make_pixel_one(penv=penv, pap=pap, prm=prm, PA=PA, peval_env=peval_env, r0=r0, rt=rt):
+        def pixel_one(headv, init_carryobs, rngs):
+          rp = with_head(headv)
+          carry, obs = init_carryobs
+          h0 = compact_agent.initial_state(batch, 64)
+          os0 = Adam.init(pap)
+
+          def env_step(rng, state, action):
+            return penv["step"](rng, state, action)
+
+          probe = pixelenvs.make_probe_eval(peval_env, 64, PA, chunk_steps=200, greedy=True)
+
+          def validation_fn(p):
+            return probe(p)
+          finals, vals = meta_train.scan_online_inner_updates_adam_curve(
+              pap, os0, rp, prm, env_step, carry, obs, h0, rngs, PA, 64, 1e-2,
+              validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+              rule_impl=rule_impl, validation_stride=10)
+          late = vals[-6:]
+          finite = jnp.isfinite(late)
+          latemin = jnp.min(jnp.where(finite, late, 0.0))
+          rawrate = 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-15:]) + 0.40 * latemin
+          return (rawrate - r0) / (rt - r0) - 1.0
+        return pixel_one
+      one = make_pixel_one()
+
+      def pixel_popfitness(headvs, init_carryobs, rngs, one=one):
+        return jax.vmap(lambda hh: one(hh, init_carryobs, rngs))(headvs)
+      pixel_fns[pname] = (jax.jit(pixel_popfitness), jax.jit(one))
+
+      def make_pin(sd, penv=penv):
+        keys = jax.random.split(jax.random.PRNGKey(sd), 1)[0]
+        carry, obs = penv["reset"](jax.random.PRNGKey(sd + 1))
+        return (carry, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (pixel_inner_steps, 20))
+      pixel_inputs_fn[pname] = make_pin
+
   group_fns = dict(group_fns)
 
   def make_rngs(sd, T):
@@ -248,26 +305,38 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     rngs = jax.random.split(jax.random.PRNGKey(888 + gi), (scen_per_group, K, T))
     val_envs[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
 
-  nterms = len(groups) + (1 if include_catch else 0)
+  pixel_val_inputs = {pn: pixel_inputs_fn[pn](7777 + 31 * i) for i, pn in enumerate(pixel_envs)} if pixel_envs else None
+
+  def gen_pixel_inputs(gen):
+    rotate = gen // rotate_every
+    return {pn: pixel_inputs_fn[pn](6000 + rotate * 17 + 31 * i) for i, pn in enumerate(pixel_envs)} if pixel_envs else None
+
+  nterms = len(groups) + (1 if include_catch else 0) + len(pixel_envs)
 
   group_names = [g["name"] for g in groups]
 
-  def popfitness_by_group(headvs, envs, catch_inputs=None):
+  def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None):
     out = []
     for g in groups:
       popfit, _, T = group_fns[g["name"]]
       out.append(np.array(popfit(headvs, *envs[g["name"]])))
     if include_catch and catch_inputs is not None:
       out.append(np.array(catch_fns[0](headvs, *catch_inputs)))
+    if pixel_envs and pixel_inputs is not None:
+      for pname in pixel_envs:
+        out.append(np.array(pixel_fns[pname][0](headvs, *pixel_inputs[pname])))
     return np.stack(out, axis=0)  # (nterms, pop)
 
-  def fitness_by_group(headv, envs, catch_inputs=None):
+  def fitness_by_group(headv, envs, catch_inputs=None, pixel_inputs=None):
     out = []
     for g in groups:
       _, fit, T = group_fns[g["name"]]
       out.append(float(fit(headv, *envs[g["name"]])))
     if include_catch and catch_inputs is not None:
       out.append(float(catch_fns[1](headv, *catch_inputs)))
+    if pixel_envs and pixel_inputs is not None:
+      for pname in pixel_envs:
+        out.append(float(pixel_fns[pname][1](headv, *pixel_inputs[pname])))
     return np.array(out)
 
   adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
@@ -296,14 +365,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     # per_group: (nterms, pop) or (nterms,)
     return np.sum(per_group * w.reshape((-1,) + (1,) * (per_group.ndim - 1)), axis=0)
 
-  def full_popfitness(headvs, envs, catch_inputs=None, w=None):
-    pg = popfitness_by_group(headvs, envs, catch_inputs)
+  def full_popfitness(headvs, envs, catch_inputs=None, w=None, pixel_inputs=None):
+    pg = popfitness_by_group(headvs, envs, catch_inputs, pixel_inputs)
     if w is None:
       w = np.full(nterms, 1.0 / nterms)
     return jnp.array(combine(pg, w), dtype=jnp.float32)
 
-  def full_fitness(headv, envs, catch_inputs=None, w=None):
-    fg = fitness_by_group(headv, envs, catch_inputs)
+  def full_fitness(headv, envs, catch_inputs=None, w=None, pixel_inputs=None):
+    fg = fitness_by_group(headv, envs, catch_inputs, pixel_inputs)
     if w is None:
       w = np.full(nterms, 1.0 / nterms)
     return float(combine(fg, w)), fg
@@ -322,7 +391,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   if log:
     print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
           "scen/group", scen_per_group, flush=True)
-    initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)
+    initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
     print("initial", initv, flush=True)
     if adversarial:
       adv_ema = init_fg.copy(); adv_initialized = True
@@ -340,8 +409,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
     x = mean + sigma * y
     gen_envs = build_gen_envs(gen)
-    w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)) if adversarial else None
-    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w))
+    w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
+    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
     order = np.argsort(fits)[::-1]; sel = order[:mu]
     yw = np.sum(weights[:, None] * y[sel], axis=0)
     mean = mean + sigma * yw
@@ -352,9 +421,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     artmp = y[sel]
     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
-    center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)
+    center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
     hist.append(center)
-    elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None)
+    elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
     if elite > best:
       best = elite; bestmean = x[order[0]].copy()
     if center > best:
