@@ -1,3 +1,19 @@
 Breakout-MinAtar seed0: final 0.0000 peak 0.0433
 Breakout-MinAtar seed1: final 0.0325 peak 0.0452
 Breakout-MinAtar seed2: final 0.0325 peak 0.0433
+Asterix-MinAtar seed0: final 0.0055 peak 0.0071
+Asterix-MinAtar seed1: final 0.0071 peak 0.0079
+Asterix-MinAtar seed2: final 0.0065 peak 0.0098
+Freeway-MinAtar seed0: final 0.0078 peak 0.0094
+Freeway-MinAtar seed1: final 0.0000 peak 0.0000
+Freeway-MinAtar seed2: final 0.0000 peak 0.0000
+SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.0000
+SpaceInvaders-MinAtar seed1: final 0.0000 peak 0.1650
+SpaceInvaders-MinAtar seed2: final 0.0000 peak 0.0000
+DeepSea-bsuite seed0: final -0.0006 peak -0.0006
+DeepSea-bsuite seed1: final -0.0005 peak -0.0003
+DeepSea-bsuite seed2: final -0.0005 peak -0.0003
+MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
+MemoryChain-bsuite seed1: final -0.0073 peak 0.1650
+MemoryChain-bsuite seed2: final -0.0073 peak -0.0073
+PIXEL V4 DONE

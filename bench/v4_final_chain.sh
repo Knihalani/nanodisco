@@ -23,3 +23,6 @@ echo "=== pixel bench done"
 $PY bench/throughput_bench.py artifacts/nanodisco_rule_v4.pkl --iterreads > logs/tput_v4.log 2>&1
 echo "=== throughput done"
 echo CHAIN DONE
+# 6. assemble comparison table
+$PY bench/assemble_round4.py > logs/assemble_round4.log 2>&1
+cat logs/assemble_round4.log

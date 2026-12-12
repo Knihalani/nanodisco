@@ -1,0 +1,7 @@
+steps 40: perf 0.0073 keycos 0.0551 live 0.78
+steps 120: perf 0.0073 keycos 0.0854 live 1.00
+steps 200: perf 0.0073 keycos 0.0875 live 1.00
+steps 280: perf 0.0073 keycos 0.0932 live 1.00
+steps 400: perf 0.0073 keycos 0.0928 live 1.00
+best at 40 (0.007), worst at 40 (0.007)
+COLLAPSE DIAG DONE

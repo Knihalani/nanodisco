@@ -810,6 +810,22 @@ function Report() {
         covers all slots uniformly). Validation probes measure the bare policy without memory
         policy-bias, which is the deployment-meaningful quantity.
       </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Hole 5 root-caused — the pixel instability is a target-teaching failure, not memory
+        corruption:</b> dense-probe diagnosis of the MemoryChain learn-then-collapse pattern shows
+        the policy oscillates between optimal (0.165) and actively anti-optimal (-0.007) within
+        ~1300 interactions — sudden sign-flip collapses, not gradual decay — before settling into
+        permanent anti-performance. Controlled exclusions: memory keys remain orthogonal throughout
+        (pairwise cosine 0.09 at collapse, unchanged), so the centered-key fix holds and retrieval
+        is not the failure; doubling memory slots does not help (unlike catch, where interference
+        was the mechanism). The signature — collapse timing tracking the moment the policy reaches
+        optimum, with repeated overshoot cycles — indicates the rule keeps emitting full-strength
+        policy targets past saturation: there is no confidence-attenuated stopping mechanism in
+        target formation, so distillation overshoots and sign-flips the policy it just built. This
+        is precisely the inference-quality axis the iterative readout attacks; if re-reading does
+        not close it, the specified architectural fix is confidence/consistency-attenuated target
+        magnitudes, shaped through discovery.
+      </Text>
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
         The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing

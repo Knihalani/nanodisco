@@ -1,0 +1,8 @@
+steps 8: perf -0.0073 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+steps 16: perf -0.0073 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+steps 24: perf 0.1650 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+steps 32: perf 0.0073 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+steps 48: perf 0.0073 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+steps 64: perf 0.0073 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+steps 96: perf 0.0073 | no slot_value; keys clock,key_mean,ptr,slot_key,slot_mass,slot_val,vec
+CONTRAST DIAG DONE

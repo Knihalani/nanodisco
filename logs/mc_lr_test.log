@@ -1,0 +1,4 @@
+lr 0.01 curve(8step): [0.007, None, None, None, None, None, None, None, -0.007, None, None, None, None, None, None, None, -0.007, None, None, None, None, None, None, None, 0.165, None, None, None, None, None]
+lr 0.005 curve(8step): [0.007, None, None, None, None, None, None, None, 0.165, None, None, None, None, None, None, None, -0.007, None, None, None, None, None, None, None, 0.007, None, None, None, None, None]
+lr 0.002 curve(8step): [0.007, None, None, None, None, None, None, None, 0.165, None, None, None, None, None, None, None, -0.007, None, None, None, None, None, None, None, 0.165, None, None, None, None, None]
+LR TEST DONE
