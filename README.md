@@ -10,14 +10,24 @@ discovery-time supervision, and the refinement pressure.
 
 ## Results summary (Tesla T4, single GPU)
 
-| Metric | NanoDisco | DiscoRL (Disco103) |
+| Metric | NanoDisco v4 | DiscoRL (Disco103) |
 |---|---|---|
-| Meta-rule parameters | 64,755 | 754,778 |
+| Meta-rule parameters | 64,792 | 754,778 |
 | Total deployment parameters (rule + policy) | 144k | 1.70M |
-| Learner throughput (batch 2048) | 454k transitions/s | does not fit in 15 GB |
-| Episodic memory footprint | 64.6 KB/lane (bf16) | n/a (parametric only) |
-| Discovery cost | ~1.5 GPU-hours | large-scale TPU meta-training |
-| Modal regret, heldout stochastic MDPs @150 updates (6 seeds) | 1.45 | REINFORCE baseline: 6.73 |
+| Learner throughput (batch 64/512) | 245k/482k transitions/s | ~90–176k transitions/s |
+| Catch: interactions to positive play | 15,872 | ~600,000 |
+| Catch: sustained greedy return | 0.88–1.0 | 0.81 |
+| Exact regret, heldout stochastic MDPs @150 updates | 0.88 | REINFORCE baseline: 6.27 |
+| Regret, concentrated high-dimensional inputs | 0.68–2.69 | n/a (see report) |
+| MemoryChain-bsuite zero-shot (never trained on pixels) | ~25x DiscoRL | 0.0025 |
+| Pixel-env training wall time (250k interactions) | 6–55 seconds | 44+ minutes |
+| Discovery cost | ~10 GPU-hours, one T4 | large-scale TPU meta-training |
+
+The shipped artifact is `artifacts/nanodisco_rule_v4.pkl`: the KEY_EMA
+centered-key rule from the round-4 hole-fix program.  See
+`reports/nanodisco_report.html` for the full interactive report including
+per-environment benchmark curves against the real Disco103 weights, exact-regret
+validation, negative results, and the hole-by-hole improvement program.
 
 ## Layout
 
@@ -47,7 +57,7 @@ result.
 import jax, jax.numpy as jnp
 from nanodisco.deploy import load_artifact, make_inner_trainer
 
-art = load_artifact("artifacts/nanodisco_rule_v1.pkl")
+art = load_artifact("artifacts/nanodisco_rule_v4.pkl")
 trainer = make_inner_trainer(
     art, env_step, num_actions=4,
     memory_overrides={"slots": 256, "storage_dtype": jnp.bfloat16},
