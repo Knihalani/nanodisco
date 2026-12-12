@@ -12,7 +12,7 @@ src = sys.argv[1] if len(sys.argv) > 1 else "checkpoints/iterread_wave.pkl"
 outp = sys.argv[2] if len(sys.argv) > 2 else "artifacts/nanodisco_rule_v4.pkl"
 ck = pickle.load(open(src, "rb"))
 rp = ck.get("best_rule", ck.get("rule"))
-KC = 2
+KC = 0  # rule-side KEY_EMA supersedes agent-side centering
 agents = {
     "default": compact_agent.init_params(jax.random.PRNGKey(100), 17, 4, hidden=64, latent=8, rank=8,
                                          torso=(48,), key_dim=32, key_mode=3, key_center=KC),

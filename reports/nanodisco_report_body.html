@@ -748,6 +748,52 @@ function Report() {
         bounding the solution space: keys must be concentration-resistant, not merely better-sourced
         or scalar-centered.
       </Text>
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Improvement program round 4: deep hole-fixes</Text>
+      <Text size={13}>
+        <b>Hole 1 quantified in a controlled experiment (key measure-concentration):</b> identical
+        MDPs differing only in observation geometry — v3 exact regret degrades 1.6–3.4x on
+        concentrated inputs: deterministic 4.17 vs 1.94, stochastic 3.27 vs 0.92, noisy 1.80 vs
+        1.15 (3 seeds each, held-out instances). This isolates the pixel-weakness mechanism with
+        nothing game-specific: the cost is in the input statistics, not the environment.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Deep fix implemented — rule-side EMA key centering:</b> a per-instance running mean of
+        write keys is maintained inside the memory state; write and query keys are centered by it
+        and renormalized. Mechanism validation in actual deployment: cross-state key cosine drops
+        from 0.898 (collapsed) to -0.061, with 30% residual signal norm — systematic state-dependent
+        structure, not noise. Design advantages over the batch-statistics variant tested in round 3:
+        exact per-instance statistics rather than batch coupling, correct at batch 1, no agent-side
+        surgery. Bonus: zero-shot on standard geometry it slightly improves deterministic regret
+        (1.78 vs 1.94) — centering increases orthogonality even for healthy inputs.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Important negative-result insight — the mechanism is necessary but not sufficient
+        zero-shot:</b> v3 with centered keys and no retraining shows mixed-to-worse quality
+        off-distribution (hidim det 5.59 with high variance; catch onset degrades 15.9k→23.5k;
+        MemoryChain/Breakout peaks improve but instability remains). The rule's retrieval
+        temperature, write gating, and target formation were co-adapted to concentrated keys;
+        restoring discrimination without re-adapting the rest destabilizes exactly the weakest
+        deployments. The fix must be trained through — discovery with procedurally generated
+        concentrated-observation environments in the mixture (fresh random embeddings per
+        instance, nothing game-specific). ROUND4_WAVE_RESULT
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Hole 2 machinery — iterative-inference readout, with honest cost accounting:</b>
+        random-subspace CMA makes the full qrefine module black-box-searchable (48 coefficients
+        through a fixed random projection; z=0 is exactly behavior-neutral, verified). Measured
+        cost: ITER_READS=2 roughly halves deployment throughput (90k vs 204k trans/s batch-64
+        under contention) — the readout deepens inference but the step is retrieval-dominated, so
+        iterative readout only ships if the quality-per-compute trade is decisive.
+        ROUND4_ITERREAD_RESULT
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Audit outcomes — holes checked and cleared:</b> recurrent hidden state correctly resets
+        at episode boundaries (no cross-episode leakage); discovery fitness already uses common
+        random numbers across candidates within a generation (evaluation noise partly controlled);
+        the circular memory pointer advancing steps+1 instead of steps is benign (coprime stride
+        covers all slots uniformly). Validation probes measure the bare policy without memory
+        policy-bias, which is the deployment-meaningful quantity.
+      </Text>
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
         The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing

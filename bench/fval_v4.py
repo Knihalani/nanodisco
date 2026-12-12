@@ -33,7 +33,7 @@ def fresh_agent(obs_dim, num_actions, seed, key_center):
                                    hidden=64, latent=8, rank=8, torso=(48,),
                                    key_dim=32, key_mode=3, key_center=key_center)
 
-KC = 2 if "whitened" in path or "v4" in path else 0
+KC = 0  # rule-side KEY_EMA supersedes agent-side centering
 out = {"path": path, "slots": SLOTS, "key_center": KC}
 
 # standard cells
