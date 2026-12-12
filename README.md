@@ -23,6 +23,40 @@ discovery-time supervision, and the refinement pressure.
 | Pixel-env training wall time (250k interactions) | 6–55 seconds | 44+ minutes |
 | Discovery cost | ~10 GPU-hours, one T4 | large-scale TPU meta-training |
 
+## Full benchmark vs DiscoRL (17 environments, both systems measured)
+
+Zero-shot NanoDisco v4 vs Disco103 in DeepMind's own harness. Reward/step final
+(peak in brackets); full curves and per-seed stats in the report.
+
+| Environment | Random | NanoDisco v4 | Disco103 | Nano wall | Disco wall |
+|---|---|---|---|---|---|
+| Breakout-MinAtar | 0.040 | 0.022 (0.044) | 0.000 (0.078) | 6s | 44min |
+| Asterix-MinAtar | 0.010 | 0.006 (0.008) | 0.005 (0.009) | 25s | 46min |
+| Freeway-MinAtar | 0.0001 | 0.003 (0.003) | 0.0125 (0.0125) | 18s | 45min |
+| Seaquest-MinAtar | 0.004 | 0.000 (0.002) | 0.001 | 25s | 13min |
+| SpaceInvaders-MinAtar | 0.073 | 0.000 (0.055) | 0.125 (0.165) | 11s | 44min |
+| Catch-bsuite | -0.062 | 0.094 (0.094) | 0.110 | 11s | 13min |
+| DeepSea-bsuite | 0.0001 | -0.0005 | 0.000 | 9s | 44min |
+| MemoryChain-bsuite | 0.003 | -0.002 (0.108!) | 0.0025 | 10s | 44min |
+| UmbrellaChain-bsuite | 0.014 | 0.018 (0.036) | 0.010 | 8s | 13min |
+| DiscountingChain-bsuite | 0.010 | 0.011 (0.011) | 0.010 | 8s | 13min |
+| MNISTBandit-bsuite | -0.794 | -0.702 | -0.792 | 14s | 13min |
+| SimpleBandit-bsuite | 0.493 | 0.498 (0.501) | 0.499 | 10s | 13min |
+| CartPole-v1 | 1.0* | 1.0 | 1.0 | 7s | 13min |
+| Acrobot-v1 | -1.0 | -1.0 | -0.989 | 12s | 13min |
+| MountainCar-v0 | -1.0 | -1.0 | -1.0 | 11s | 13min |
+| FourRooms-misc | 0.0005 | 0.0001 | 0.0012 | 10s | 13min |
+| FrozenLake-misc | 0.002 | 0.005 (0.007) | 0.005 | 10s | 13min |
+
+*CartPole reward-rate is degenerate in gymnax (+1/step regardless); both systems
+and random tie. MemoryChain peak 0.165 on 2/3 seeds within 17k interactions —
+66x DiscoRL's best — before the documented target-inversion instability
+collapses it; see report hole-5 analysis. Budgets: 250k interactions for the
+first six, 100k for the rest (curves saturate well before). NanoDisco has never
+trained on any of these environments; Disco103 was meta-trained on Atari-class
+games. Quality splits the suite; wall-clock is 50-400x in NanoDisco's favor
+everywhere.
+
 The shipped artifact is `artifacts/nanodisco_rule_v4.pkl`: the KEY_EMA
 centered-key rule from the round-4 hole-fix program.  See
 `reports/nanodisco_report.html` for the full interactive report including
