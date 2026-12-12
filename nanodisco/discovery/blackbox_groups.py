@@ -30,7 +30,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       rotate_every=3, y_cost=0.0, z_cost=0.0, include_catch=False,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                       time_limit=None, out_path=None, log=True, seed=0,
-                      adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0):
+                      adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
+                      core_subspace_dim=0, core_scale=0.3):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -64,6 +65,36 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     def qrecon(z):
       w = jnp.reshape(P @ z, (in_dim, out_dim))
       return {"w": w, "b": jnp.zeros((out_dim,), dtype=jnp.float32)}
+  # Optional random-subspace search over the CORE rule substrate.  The
+  # bootstrap trains the substrate for statistic exposure, not regret — the
+  # oracle-gap evidence says end-to-end fitness shaping of the bulk weights is
+  # the largest unexplored direction.  Same random-subspace trick as qrefine:
+  # z=0 reproduces the bootstrap substrate exactly; perturbations are scaled
+  # per-leaf by the leaf's init std so exploration is scale-calibrated.
+  core_recon = None
+  if core_subspace_dim > 0:
+    managed = set(HEAD_KEYS) | {"pi_in_scale", "key_in_scale", "qrefine"}
+    core_keys = [k for k in base_rule if k not in managed]
+    core_dict = {k: base_rule[k] for k in core_keys}
+    core_flat0, core_unflat = ravel_pytree(core_dict)
+    ncore = int(core_flat0.size)
+    prngc = np.random.default_rng(seed + 4217)
+    Pc = prngc.normal(0.0, 1.0, size=(ncore, core_subspace_dim)).astype(np.float32)
+    Pc /= np.sqrt(core_subspace_dim)
+    # per-leaf scaling: rows belonging to each leaf scaled by that leaf's std
+    ofs = 0
+    for leaf in jax.tree.leaves(core_dict):
+      n = int(np.prod(leaf.shape))
+      lstd = float(np.std(np.array(leaf))) + 1e-8
+      Pc[ofs:ofs + n] *= (core_scale * lstd)
+      ofs += n
+    assert ofs == ncore, (ofs, ncore)
+    Pc = jnp.array(Pc)
+    core_flat0j = jnp.array(core_flat0, dtype=jnp.float32)
+    init_heads["core_z"] = jnp.zeros((core_subspace_dim,), dtype=jnp.float32)
+
+    def core_recon(z):
+      return core_unflat(core_flat0j + Pc @ z)
   flat0, unflat = ravel_pytree(init_heads)
   D = int(flat0.size)
 
@@ -76,6 +107,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     extra = {}
     if qrecon is not None:
       extra["qrefine"] = qrecon(hd.pop("qrefine_z"))
+    if core_recon is not None:
+      extra = extra | core_recon(hd.pop("core_z"))
     return base_rule | hd | extra | {
       "pi_in_scale": expand_pi_scale(pg),
       "key_in_scale": jnp.concatenate([jnp.full((key_scale_width,), kg[i], dtype=jnp.float32) for i in range(key_scale_groups)])}
