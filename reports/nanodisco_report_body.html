@@ -184,6 +184,40 @@ function Report() {
         </StatCard>
       </StatsRow>
 
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>v4 update — round-4 hole-fix program (shipped artifact: nanodisco_rule_v4.pkl)</Text>
+      <Text size={13}>
+        The most recent artifact iteration attacked the system's structural holes directly rather than
+        tuning performance. Validated results (held-out instances, 3 seeds per cell; regret lower is better):
+      </Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Validation axis</TableHead>
+            <TableHead>v3</TableHead>
+            <TableHead>v4 (KEY_EMA centered keys)</TableHead>
+            <TableHead>Change</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow><TableCell>hidim stochastic regret</TableCell><TableCell>3.27</TableCell><TableCell>0.68</TableCell><TableCell>4.8x better</TableCell></TableRow>
+          <TableRow><TableCell>hidim noisy</TableCell><TableCell>1.80</TableCell><TableCell>0.90</TableCell><TableCell>2.0x better</TableCell></TableRow>
+          <TableRow><TableCell>hidim deterministic</TableCell><TableCell>4.17</TableCell><TableCell>2.69</TableCell><TableCell>1.55x better</TableCell></TableRow>
+          <TableRow><TableCell>standard stochastic K150</TableCell><TableCell>0.96</TableCell><TableCell>0.88</TableCell><TableCell>better</TableCell></TableRow>
+          <TableRow><TableCell>standard det/noisy (all axes)</TableCell><TableCell>—</TableCell><TableCell>parity</TableCell><TableCell>no cost</TableCell></TableRow>
+          <TableRow><TableCell>throughput batch 64/512</TableCell><TableCell>204k/363k</TableCell><TableCell>245k/482k trans/s</TableCell><TableCell>faster</TableCell></TableRow>
+          <TableRow><TableCell>catch onset</TableCell><TableCell>16k interactions</TableCell><TableCell>54–62k</TableCell><TableCell>slower — repaired in round 5</TableCell></TableRow>
+        </TableBody>
+      </Table>
+      <Text size={13} style={{marginTop:4}}>
+        Mechanism: memory keys measure-concentrate on high-dimensional sparse inputs (cosine 0.71–0.92),
+        crippling retrieval discrimination — the root cause of the pixel weakness. The fix is rule-side
+        per-instance EMA key centering trained through discovery on procedurally generated concentrated
+        observations (nothing game-specific). On real pixel deployment key cosine drops 0.188→0.003;
+        zero-shot pixel transfer improves measurably (Freeway probe 2.6x) despite never training on any
+        pixel environment. See the round-4 section below for the full hole-by-hole account including
+        honest negative results.
+      </Text>
+
       <Text size={17} className="font-semibold" style={{marginTop:8}}>How NanoDisco works</Text>
       <Text size={13}>
         NanoDisco is a discovery pipeline that meta-learns a compact neural update rule: a fixed-size
