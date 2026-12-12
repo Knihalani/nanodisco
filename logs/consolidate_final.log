@@ -1,0 +1,18 @@
+Acrobot-v1                   rnd -1.0000 nano -1.0000 peak -0.9999 disco -0.9887499809265137
+Asterix-MinAtar              rnd +0.0100 nano +0.0064 peak +0.0083 disco 0.004999999888241291
+Breakout-MinAtar             rnd +0.0400 nano +0.0216 peak +0.0439 disco 0.0
+CartPole-v1                  rnd +1.0000 nano +1.0000 peak +1.0000 disco 1.0
+Catch-bsuite                 rnd -0.0620 nano +0.0938 peak +0.0938 disco 0.10999999940395355
+DeepSea-bsuite               rnd +0.0001 nano -0.0005 peak -0.0004 disco 0.0
+DiscountingChain-bsuite      rnd +0.0102 nano +0.0107 peak +0.0110 disco 0.009999999776482582
+FourRooms-misc               rnd +0.0005 nano +0.0001 peak +0.0001 disco 0.0012499999720603228
+Freeway-MinAtar              rnd +0.0001 nano +0.0026 peak +0.0031 disco 0.01249999925494194
+FrozenLake-misc              rnd +0.0019 nano +0.0054 peak +0.0069 disco 0.004999999888241291
+MNISTBandit-bsuite           rnd -0.7944 nano -0.7021 peak -0.6987 disco -0.7924999594688416
+MemoryChain-bsuite           rnd +0.0028 nano -0.0024 peak +0.1076 disco 0.0024999999441206455
+MountainCar-v0               rnd -1.0000 nano -1.0000 peak -1.0000 disco -1.0
+Seaquest-MinAtar             rnd +0.0036 nano +0.0000 peak +0.0015 disco 0.0012499999720603228
+SimpleBandit-bsuite          rnd +0.4934 nano +0.4984 peak +0.5008 disco 0.49887487292289734
+SpaceInvaders-MinAtar        rnd +0.0730 nano +0.0000 peak +0.0550 disco 0.125
+UmbrellaChain-bsuite         rnd +0.0141 nano +0.0176 peak +0.0357 disco 0.009999999776482582
+CONSOLIDATED 17

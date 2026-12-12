@@ -2,3 +2,4 @@ step 1/1725 interactions 58 meanrew -0.966 greedy -1.0000 elapsed 5s
 step 500/1725 interactions 29000 meanrew -1.000 greedy -1.0000 elapsed 228s
 step 1000/1725 interactions 58000 meanrew -1.000 greedy -0.9925 elapsed 448s
 step 1500/1725 interactions 87000 meanrew -1.000 greedy -0.9887 elapsed 669s
+DONE Acrobot-v1: wall 794s throughput 131/s

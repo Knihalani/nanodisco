@@ -2,3 +2,4 @@ step 1/1725 interactions 58 meanrew 0.000 greedy 0.0000 elapsed 4s
 step 500/1725 interactions 29000 meanrew 0.000 greedy 0.0000 elapsed 227s
 step 1000/1725 interactions 58000 meanrew 0.000 greedy 0.0012 elapsed 447s
 step 1500/1725 interactions 87000 meanrew 0.000 greedy 0.0012 elapsed 668s
+DONE FourRooms-misc: wall 794s throughput 131/s
