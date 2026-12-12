@@ -677,8 +677,9 @@ function Report() {
         permanently over-weights catch), a fair test was run in round 3: a 50-generation wave seeded
         from the v3 artifact with catch in a uniform (non-adversarial) mixture. Mixture fitness
         improved (-0.698→-0.663) but full validation shows the same trade-off: K150 det improves
-        (1.72 vs 1.97) yet K300 det regresses (2.01 vs 1.80), stochastic/noisy wash, and catch
-        degrades on both seeds (onset 23.5k/38.9k vs 15.9k/15.9k; seed-0 final collapses to 0.25).
+        (1.72 vs 1.99) yet K300 stochastic/noisy regress (0.81/0.94 vs 0.72/0.81) with K300 det
+        flat (2.01 vs 2.03), and catch degrades on both seeds (onset 23.5k/38.9k vs 15.9k/15.9k;
+        seed-0 final collapses to 0.25).
         Rejected. The trade-off is now confirmed under both weighting schemes — it is a genuine
         frontier of the current architecture, not an artifact of mixture weighting.
         Pixel-env zero-shot transfer also moved:
@@ -698,9 +699,10 @@ function Report() {
         <b>Memory capacity is the instability fix — the biggest weak-point win of this round:</b>
         widening slot memory 1024→2048 (a runtime configuration change, same weights, zero
         retraining) does three things at once. (1) Finite-MDP quality improves at essentially
-        every horizon in full 3-seed validation: deterministic K150 1.75 vs 1.97, K300 1.70 vs
-        1.80; stochastic K300 0.66 vs 0.83, K600 0.50 vs 0.64; noisy K150 1.07 vs 1.19,
-        K300 0.80 vs 0.85 — with K150 stochastic a wash (0.98 vs 0.95). (2) Long-horizon drift is
+        every horizon in full 3-seed validation against the shipped-artifact slots-1024 baseline:
+        deterministic K150 1.75 vs 1.99, K300 1.70 vs 2.03; stochastic K300 0.66 vs 0.72,
+        K600 0.50 vs 0.64; noisy K150 1.07 vs 1.19 — with K150 stochastic (0.98 vs 0.95) and
+        K300 noisy (0.80 vs 0.81) washes. (2) Long-horizon drift is
         halved or eliminated (K600 det 1.83 vs 2.08). (3) Most strikingly, the extended-Catch
         instability is largely fixed: past 500k interactions, mean greedy return rises to
         0.89–0.96 (from 0.62–0.82) and the collapse dips shallow from 0.25–0.28 to 0.38–0.69,
