@@ -672,6 +672,15 @@ function Report() {
         23.5–38.9k — the same trade-off once more, not a strict win, rejected. Shipping decision: the
         pure-adversarial artifact is the final v3 rule, and the MDP/catch competence trade-off at the
         current architecture's frontier is the clearest open problem for the next round.
+        <b>Round-3 confirmation — uniform-mixture joint wave, also negative:</b> because the adversarial
+        weighting had a design flaw (z-scoring absolute fitness across differently-scaled groups
+        permanently over-weights catch), a fair test was run in round 3: a 50-generation wave seeded
+        from the v3 artifact with catch in a uniform (non-adversarial) mixture. Mixture fitness
+        improved (-0.698→-0.663) but full validation shows the same trade-off: K150 det improves
+        (1.72 vs 1.97) yet K300 det regresses (2.01 vs 1.80), stochastic/noisy wash, and catch
+        degrades on both seeds (onset 23.5k/38.9k vs 15.9k/15.9k; seed-0 final collapses to 0.25).
+        Rejected. The trade-off is now confirmed under both weighting schemes — it is a genuine
+        frontier of the current architecture, not an artifact of mixture weighting.
         Pixel-env zero-shot transfer also moved:
         MemoryChain-bsuite jumped from -0.002 to 0.112 mean final reward-rate (Disco103 manages 0.0025
         on the same budget — a memory task where the episodic-memory architecture now legitimately
@@ -701,9 +710,10 @@ function Report() {
         31k vs 16k interactions and K150 final 0.625 vs 0.875 (seed 0 unchanged) — so 1024 slots
         remains the better short-horizon configuration, while 2048 is strictly better for
         long-horizon deployment. The 1024-slot shipping point was a throughput-era choice;
-        quality-first deployments should now ship 2048. Measured throughput cost is modest
-        (~15–20% at batch 64 under contention; clean batch-512 numbers pending uncontended
-        measurement) — the quality trade is decisively worth it. Pixel-env impact of the wider
+        quality-first deployments should now ship 2048. Measured uncontended throughput cost:
+        batch 64 204k→172k trans/s (-16%), batch 512 363k→216k (-40%), batch 2048 359k→224k (-38%)
+        — real but still 1.2x faster than DiscoRL's best measured throughput even at 2048 slots,
+        and the quality trade is decisively worth it for long-horizon use. Pixel-env impact of the wider
         memory is neutral (Breakout identical, MemoryChain peak improves 0.043→0.083) — consistent
         with the key-collapse diagnosis: pixel memory is limited by key discrimination, not
         capacity.

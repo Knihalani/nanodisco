@@ -1,0 +1,4 @@
+memconfig 64/1024 dtype <class 'jax.numpy.float32'>
+B64: 204k transitions/s (compile 2s, step 189ms)
+B512: 363k transitions/s (compile 2s, step 846ms)
+B2048: 359k transitions/s (compile 8s, step 3424ms)

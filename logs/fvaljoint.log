@@ -1,0 +1,8 @@
+joint K150 det 1.72 [1.49, 1.48, 2.2]
+joint K150 stoch 1.02 [0.96, 1.05, 1.04]
+joint K150 noisy 1.18 [1.07, 1.28, 1.18]
+joint K300 det 2.01 [1.69, 2.26, 2.08]
+joint K300 stoch 0.81 [0.75, 0.81, 0.86]
+joint K300 noisy 0.94 [0.94, 0.9, 0.97]
+joint catch seed0: positive 23552 final 0.250
+joint catch seed1: positive 38912 final 0.875
