@@ -1,0 +1,8 @@
+Breakout-MinAtar key_center=False: final 0.0452 peak 0.0452
+Breakout-MinAtar key_center=True: final 0.0452 peak 0.0452
+MemoryChain-bsuite key_center=False: final 0.1650 peak 0.1650
+MemoryChain-bsuite key_center=True: final -0.0073 peak -0.0073
+SpaceInvaders-MinAtar key_center=False: final 0.0000 peak 0.0000
+SpaceInvaders-MinAtar key_center=True: final 0.0000 peak 0.0000
+Freeway-MinAtar key_center=False: final 0.0110 peak 0.0119
+Freeway-MinAtar key_center=True: final 0.0096 peak 0.0127

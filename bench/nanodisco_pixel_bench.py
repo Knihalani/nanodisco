@@ -13,13 +13,13 @@ from nanodisco.core import Adam
 
 
 def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=400,
-              batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs"):
+              batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs", key_center=False):
   art = pickle.load(open(artifact, "rb"))
   rp = art["rule"]; memconfig = art["memconfig"]
   env = pixelenvs.make_env(env_name, batch, horizon)
   obs_dim, A, hidden = env["obs_dim"], env["num_actions"], 64
   agent = compact_agent.init_params(jax.random.PRNGKey(500 + seed), obs_dim, A, hidden=hidden,
-                                    latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3, key_src=key_src)
+                                    latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3, key_src=key_src, key_center=key_center)
   mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
                                      value_dim=memconfig["value_dim"], slots=memconfig["slots"])
 

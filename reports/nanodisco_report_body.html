@@ -733,10 +733,18 @@ function Report() {
         a dominant shared component produces concentrated random projections, and torso features of
         mostly-zero frames cluster near a constant vector. Deployment quality mirrored the ambiguity
         (Breakout final 0.033 vs 0.023 with one fewer collapsed seed; Freeway and MemoryChain finals
-        unchanged or worse though MemoryChain peak rose 0.043→0.126). The correct fix is key-space
-        centering/whitening or learned orthogonalization — an architecture revision for the next
-        discovery round, now with a precise mechanistic specification: keys must be
-        concentration-resistant, not merely better-sourced.
+        unchanged or worse though MemoryChain peak rose 0.043→0.126). The cheap version of the
+        centering fix — per-example mean subtraction before the key projection — was implemented and
+        tested zero-shot in round 3: <b>negative result</b>. Breakout unchanged (0.045 both ways),
+        Freeway/SpaceInvaders a wash, and MemoryChain catastrophically worse (final 0.165→-0.007).
+        Per-example centering removes only the scalar intensity offset, not the shared structured
+        background component that drives concentration — and it actively destroys information in
+        small discrete observations. The correct fix is key-space
+        whitening with data-dependent statistics or learned orthogonalization — an architecture
+        revision requiring discovery-time retraining (keys must be trained through the modified
+        pathway), now with a precise mechanistic specification and two failed cheap variants
+        bounding the solution space: keys must be concentration-resistant, not merely better-sourced
+        or scalar-centered.
       </Text>
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
