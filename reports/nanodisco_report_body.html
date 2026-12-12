@@ -168,14 +168,14 @@ function Report() {
         </StatCard>
         <StatCard label="Catch sample efficiency vs DiscoRL">
           <StatCardValue>~38x fewer</StatCardValue>
-          <StatCardCaption>interactions to positive greedy play on DiscoRL's own env (15.9k vs 600k)</StatCardCaption>
+          <StatCardCaption>interactions to positive greedy play on DiscoRL's own env (15.9k vs 600k, v3 artifact; v4 trades onset for generality)</StatCardCaption>
         </StatCard>
         <StatCard label="Sample efficiency vs REINFORCE">
           <StatCardValue>6.6x better</StatCardValue>
           <StatCardCaption>modal regret 0.95 vs 6.27 at 150 updates, stochastic MDPs</StatCardCaption>
         </StatCard>
         <StatCard label="Learner throughput">
-          <StatCardValue>360k trans/s</StatCardValue>
+          <StatCardValue>482k trans/s</StatCardValue>
           <StatCardCaption>single T4, batch 512, slots-1024 shipping config</StatCardCaption>
         </StatCard>
         <StatCard label="Discovery cost">
@@ -205,7 +205,7 @@ function Report() {
           <TableRow><TableCell>standard stochastic K150</TableCell><TableCell>0.96</TableCell><TableCell>0.88</TableCell><TableCell>better</TableCell></TableRow>
           <TableRow><TableCell>standard det/noisy (all axes)</TableCell><TableCell>—</TableCell><TableCell>parity</TableCell><TableCell>no cost</TableCell></TableRow>
           <TableRow><TableCell>throughput batch 64/512</TableCell><TableCell>204k/363k</TableCell><TableCell>245k/482k trans/s</TableCell><TableCell>faster</TableCell></TableRow>
-          <TableRow><TableCell>catch onset</TableCell><TableCell>16k interactions</TableCell><TableCell>54–62k</TableCell><TableCell>slower — repaired in round 5</TableCell></TableRow>
+          <TableRow><TableCell>catch onset</TableCell><TableCell>16k interactions</TableCell><TableCell>54–62k</TableCell><TableCell>slower — mixture-exclusion artifact; round-5 repair unsuccessful, round-6 target</TableCell></TableRow>
         </TableBody>
       </Table>
       <Text size={13} style={{marginTop:4}}>
