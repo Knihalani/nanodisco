@@ -87,6 +87,7 @@ def initial_memory(memory: int = 24, batch_size: int | None = None,
       "slot_mass": jnp.zeros((batch_size, slots), dtype=storage_dtype),
       "ptr": jnp.zeros((batch_size,), dtype=jnp.int32),
         "clock": jnp.zeros((batch_size,), dtype=jnp.float32),
+      "key_mean": jnp.zeros((batch_size, key_dim), dtype=jnp.float32),
   }
 
 
@@ -118,6 +119,10 @@ ACCUM_WRITE = False
 # corroborating or contradicting evidence).  1 = single read (legacy behaviour,
 # zero overhead).  Compile-time constant.
 ITER_READS = 1
+
+# EMA key centering: subtract per-instance running mean keys inside the rule
+# (see write path).  Compile-time constant.
+KEY_EMA = False
 
 
 def batch_lookup(x, actions):
@@ -209,6 +214,18 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
   write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
   write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
+  # EMA-centered keys: subtract a per-instance running mean of past write keys
+  # (kept in the memory state) from both write and query keys, then renormalize.
+  # Random projections of inputs with a dominant shared component concentrate
+  # (measured pairwise cos 0.71-0.92 in pixel-like geometry vs 0.22 healthy);
+  # the shared component is constant per environment instance, so subtracting
+  # its running estimate re-spreads the discriminating directions.  Unlike
+  # batch-statistics centering this is exact per instance, works at batch 1,
+  # and adds no cross-lane coupling.
+  if KEY_EMA and "key_mean" in memory:
+    km = memory["key_mean"].astype(write_key.dtype)  # (B,K)
+    write_key_c = write_key - km[None, :, :]
+    write_key = write_key_c / (jnp.linalg.norm(write_key_c, axis=-1, keepdims=True) + 1e-3)
   decay = jax.nn.sigmoid(params["assoc_decay"])
 
   slot_key = memory["slot_key"]
@@ -224,6 +241,10 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
 
   query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
   query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+  if KEY_EMA and "key_mean" in memory:
+    kmq = memory["key_mean"].astype(query.dtype)  # (B,K)
+    query_c = query - kmq[None, :, None, :]
+    query = query_c / (jnp.linalg.norm(query_c, axis=-1, keepdims=True) + 1e-3)
   temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
   def retrieve(keys, vals, mass):
     # Low-precision storage also computes the attention GEMMs in low precision
@@ -427,8 +448,19 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   else:
     mem_in = jnp.mean(x, axis=0)
   new_vec = jnp.tanh(dense(mem_in, params["mem_in"]) + dense(vec_memory, params["mem_rec"]))
+  if KEY_EMA and "key_mean" in memory:
+    # rollout-time mean of this rollout's (uncentered) write keys per instance,
+    # EMA-smoothed: adapts to the environment's shared observation structure
+    # within the first few rollouts and drifts slowly thereafter.
+    raw_wk = jnp.tanh(jnp.einsum("...i,io->...o", batch_lookup(key_source, actions), key_w) + params["key_in"]["b"])
+    raw_wk = raw_wk / (jnp.linalg.norm(raw_wk, axis=-1, keepdims=True) + 1e-3)
+    rollout_mean = jnp.mean(raw_wk, axis=0)  # (B,K) mean over rollout time
+    new_key_mean = 0.9 * memory["key_mean"].astype(jnp.float32) + 0.1 * rollout_mean.astype(jnp.float32)
+  else:
+    new_key_mean = memory.get("key_mean", jnp.zeros((write_key.shape[1], write_key.shape[-1]), dtype=jnp.float32))
   new_memory = {"vec": new_vec, "slot_key": new_slot_key, "slot_val": new_slot_val,
-                "slot_mass": new_slot_mass, "ptr": new_ptr, "clock": clock + 1.0}
+                "slot_mass": new_slot_mass, "ptr": new_ptr, "clock": clock + 1.0,
+                "key_mean": new_key_mean}
   return out, new_memory
 
 

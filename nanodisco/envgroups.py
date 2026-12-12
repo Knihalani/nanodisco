@@ -26,13 +26,26 @@ GROUP_CONFIGS = (
     {"name": "biglong", "num_states": 32, "num_actions": 4, "horizon": 40},
 )
 
+# High-dimensional concentrated-observation groups: same underlying MDP families,
+# but observations carry a dominant shared background component in a wide space —
+# the input geometry of pixel/structured environments, which collapses naive
+# random-projection memory keys.  Training through these groups forces discovery
+# to learn memory usage that survives concentration, generically: embeddings are
+# freshly random per instance, so nothing can overfit to a particular game.
+HIGHDIM_GROUPS = (
+    {"name": "hidim", "num_states": 16, "num_actions": 4, "horizon": 20,
+     "obs_dim": 160, "embed_mode": "concentrated"},
+    {"name": "hidimlong", "num_states": 24, "num_actions": 4, "horizon": 30,
+     "obs_dim": 160, "embed_mode": "concentrated"},
+)
+
 FAMILIES = ("det", "stoch", "noisy", "sparse", "sparse_noisy", "det_dense")
 
 
-def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=16):
+def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=16, embed_mode="unit"):
   if family == "det":
     e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
-                  obs_dim=obs_dim, seed=seed)
+                  obs_dim=obs_dim, seed=seed, embed_mode=embed_mode)
     tr = np.array(e["transition"])
     oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
     for b in range(batch):
@@ -43,7 +56,7 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
     e["transition_probs"] = jnp.array(oh)
   elif family == "det_dense":
     e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
-                  obs_dim=obs_dim, seed=seed, reward_density=0.7)
+                  obs_dim=obs_dim, seed=seed, reward_density=0.7, embed_mode=embed_mode)
     tr = np.array(e["transition"])
     oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
     for b in range(batch):
@@ -55,15 +68,15 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
   elif family == "stoch":
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
-                             concentration=2.0, reward_noise=0.0)
+                             concentration=2.0, reward_noise=0.0, embed_mode=embed_mode)
   elif family == "noisy":
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
-                             concentration=2.0, reward_noise=0.3)
+                             concentration=2.0, reward_noise=0.3, embed_mode=embed_mode)
   elif family == "sparse":
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
-                             concentration=1.0, reward_noise=0.15, reward_density=0.06)
+                             concentration=1.0, reward_noise=0.15, reward_density=0.06, embed_mode=embed_mode)
   else:  # sparse_noisy
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
@@ -77,7 +90,8 @@ def make_group_batch(seed, group_cfg, scen, batch, families=FAMILIES, obs_dim=16
   for i in range(scen):
     family = families[i % len(families)]
     e = make_one_env(family, int(seed + 1000 * i), batch, group_cfg["num_states"],
-                     group_cfg["num_actions"], group_cfg["horizon"], obs_dim)
+                     group_cfg["num_actions"], group_cfg["horizon"],
+                     group_cfg.get("obs_dim", obs_dim), group_cfg.get("embed_mode", "unit"))
     env_list.append(e)
   arrays = {"transition_probs": jnp.stack([e["transition_probs"] for e in env_list]),
             "reward": jnp.stack([e["reward"] for e in env_list]),
@@ -92,6 +106,7 @@ def make_group_batch(seed, group_cfg, scen, batch, families=FAMILIES, obs_dim=16
 
 
 def init_agent_for_group(group_cfg, seed=0, hidden=64, obs_dim=17):
-  return compact_agent.init_params(jax.random.PRNGKey(seed), obs_dim, group_cfg["num_actions"],
+  odim = group_cfg.get("obs_dim", obs_dim - 1) + 1
+  return compact_agent.init_params(jax.random.PRNGKey(seed), odim, group_cfg["num_actions"],
                                    hidden=hidden, latent=8, rank=8, torso=(48,),
-                                   key_dim=32, key_mode=3)
+                                   key_dim=32, key_mode=3, key_center=0)

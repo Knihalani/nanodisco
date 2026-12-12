@@ -30,7 +30,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       rotate_every=3, y_cost=0.0, z_cost=0.0, include_catch=False,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                       time_limit=None, out_path=None, log=True, seed=0,
-                      adversarial=False, adv_eta=1.0):
+                      adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -45,6 +45,25 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule}
   init_heads["pi_scale_group"] = jnp.ones((len(pi_scale_pieces),), dtype=jnp.float32)
   init_heads["key_scale_group"] = jnp.ones((key_scale_groups,), dtype=jnp.float32)
+  # Optional random-subspace search over the iterative-refinement readout
+  # module.  Full qrefine is far too high-dimensional for black-box search
+  # (thousands of params), so CMA explores a small coefficient vector z and
+  # the dense weights are reconstructed through a fixed random projection --
+  # standard random-subspace black-box optimization.  z=0 reproduces the
+  # zero-init (single-read-equivalent) baseline exactly.
+  qrecon = None
+  if qrefine_subspace_dim > 0 and "qrefine" in base_rule:
+    qw = base_rule["qrefine"]["w"]
+    in_dim, out_dim = int(qw.shape[0]), int(qw.shape[1])
+    prng = np.random.default_rng(seed + 9182)
+    P = prng.normal(0.0, 1.0, size=(in_dim * out_dim, qrefine_subspace_dim)).astype(np.float32)
+    P /= np.sqrt(qrefine_subspace_dim)
+    P = jnp.array(P)
+    init_heads["qrefine_z"] = jnp.zeros((qrefine_subspace_dim,), dtype=jnp.float32)
+
+    def qrecon(z):
+      w = jnp.reshape(P @ z, (in_dim, out_dim))
+      return {"w": w, "b": jnp.zeros((out_dim,), dtype=jnp.float32)}
   flat0, unflat = ravel_pytree(init_heads)
   D = int(flat0.size)
 
@@ -54,7 +73,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   def with_head(v):
     hd = unflat(jnp.array(v, dtype=jnp.float32))
     pg = hd.pop("pi_scale_group"); kg = hd.pop("key_scale_group")
-    return base_rule | hd | {
+    extra = {}
+    if qrecon is not None:
+      extra["qrefine"] = qrecon(hd.pop("qrefine_z"))
+    return base_rule | hd | extra | {
       "pi_in_scale": expand_pi_scale(pg),
       "key_in_scale": jnp.concatenate([jnp.full((key_scale_width,), kg[i], dtype=jnp.float32) for i in range(key_scale_groups)])}
 

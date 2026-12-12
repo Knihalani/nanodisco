@@ -73,6 +73,9 @@ if __name__ == "__main__":
     dtype = getattr(jnp, sys.argv[sys.argv.index("--dtype") + 1])
   d = pickle.load(open(art, "rb"))
   rp, agent = d["rule"], d["agents"]["default"]
+  if "--iterreads" in sys.argv and "qrefine" not in rp:
+    rp = dict(rp)
+    rp["qrefine"] = {"w": jnp.zeros((129, 64), dtype=jnp.float32), "b": jnp.zeros((64,), dtype=jnp.float32)}
   memconfig = dict(d.get("memconfig", {"value_dim": 64, "slots": 512}))
   memconfig["slots"] = slots
   memconfig["storage_dtype"] = dtype

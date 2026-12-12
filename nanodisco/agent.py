@@ -52,7 +52,7 @@ def init_params(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: i
       "time_code": (jax.random.normal(keys[8], (time_bins, key_dim), dtype=jnp.float32) if key_mode in (2, 3) else jnp.zeros((1, key_dim), dtype=jnp.float32)),
       "key_gate": (jnp.ones((2,), dtype=jnp.float32) if key_mode == 3 else jnp.zeros((1,), dtype=jnp.float32)),
       "key_src": (jnp.ones((2,), dtype=jnp.float32) if key_src == "torso" else jnp.zeros((1,), dtype=jnp.float32)),
-      "key_center": (jnp.ones((2,), dtype=jnp.float32) if key_center else jnp.zeros((1,), dtype=jnp.float32)),
+      "key_center": jnp.zeros((1 + (1 if key_center == 1 or key_center is True else 2 if key_center == 2 else 0),), dtype=jnp.float32),
   }
   if key_mode in (2, 3):
     out["time_code"] = out["time_code"] / (jnp.linalg.norm(out["time_code"], axis=-1, keepdims=True) + 1e-6)
@@ -87,8 +87,11 @@ def forward(params, state, obs, num_actions: int):
     # static shape of time_code as the mode marker instead.  v2 always has >1 rows.
     if params.get("time_code", jnp.zeros((1, 1), dtype=jnp.float32)).shape[0] > 1:
       key_in = x if params.get("key_src", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1 else obs
-      if params.get("key_center", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1:
+      kcmode = params.get("key_center", jnp.zeros((1,), dtype=jnp.float32)).shape[0]
+      if kcmode == 2:
         key_in = key_in - jnp.mean(key_in, axis=-1, keepdims=True)
+      elif kcmode == 3 and key_in.shape[0] > 1:
+        key_in = key_in - jnp.mean(key_in, axis=0, keepdims=True)
       base_key = dense(key_in, params["key_obs"])
       base_key = base_key / (jnp.linalg.norm(base_key, axis=-1, keepdims=True) + 1e-3)
       phase = jnp.clip(obs[:, -1], 0.0, 1.0)

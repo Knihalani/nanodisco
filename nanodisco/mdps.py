@@ -14,9 +14,32 @@ import jax
 import jax.numpy as jnp
 
 
+def make_embed(rng, batch_size, num_states, obs_dim, embed_mode="unit"):
+  """Observation embeddings.  `unit`: per-state unit Gaussian vectors (nearly
+  orthogonal, easy key discrimination).  `concentrated`: dominant shared
+  background component plus small per-state codes in a high-dimensional space,
+  mimicking the input geometry of pixel/structured observations where pairwise
+  cosine similarity concentrates — the regime that collapses naive random-
+  projection memory keys.  Random per instance, so training over rotating
+  instances cannot overfit to any particular embedding structure."""
+  if embed_mode == "concentrated":
+    # Shared background component common across the whole batch (shape (1,1,D)):
+    # mirrors deployment on pixel/structured envs, where parallel copies of one
+    # environment share frame/background statistics — so batch statistics can
+    # cancel it, and discovery learns memory usage under exactly the geometry
+    # where naive keys concentrate.  Per-instance unique codes keep the MDPs
+    # themselves heterogeneous.
+    shared = rng.normal(0.0, 1.0, size=(1, 1, obs_dim)).astype(np.float32) * 1.5
+    unique = rng.normal(0.0, 1.0, size=(batch_size, num_states, obs_dim)).astype(np.float32) * 0.7
+    return np.broadcast_to(shared, (batch_size, 1, obs_dim)) + unique
+  embed = rng.normal(0.0, 1.0, size=(batch_size, num_states, obs_dim)).astype(np.float32)
+  embed /= np.linalg.norm(embed, axis=-1, keepdims=True) + 1e-6
+  return embed
+
+
 def init(batch_size: int, num_states: int = 16, num_actions: int = 4,
          horizon: int = 20, obs_dim: int = 24, seed: int = 0,
-         reward_density: float = 0.25):
+         reward_density: float = 0.25, embed_mode: str = "unit"):
   rng = np.random.default_rng(seed)
   # Deterministic random transitions.  A mixture of permutation-like edges and
   # random shortcuts creates nontrivial long-horizon credit assignment while
@@ -32,8 +55,7 @@ def init(batch_size: int, num_states: int = 16, num_actions: int = 4,
   sparse = (rng.random((batch_size, num_states, num_actions)) < reward_density).astype(np.float32)
   reward = sparse * rng.normal(0.0, 1.0, size=(batch_size, num_states, num_actions)).astype(np.float32)
   reward += 0.02 * rng.normal(0.0, 1.0, size=(batch_size, num_states, num_actions)).astype(np.float32)
-  embed = rng.normal(0.0, 1.0, size=(batch_size, num_states, obs_dim)).astype(np.float32)
-  embed /= np.linalg.norm(embed, axis=-1, keepdims=True) + 1e-6
+  embed = make_embed(rng, batch_size, num_states, obs_dim, embed_mode)
   return {
       "batch_size": batch_size,
       "num_states": num_states,
@@ -50,6 +72,7 @@ def init(batch_size: int, num_states: int = 16, num_actions: int = 4,
 
 def init_stochastic(batch_size: int, num_states: int = 16, num_actions: int = 4,
                     horizon: int = 20, obs_dim: int = 24, seed: int = 0,
+                    embed_mode: str = "unit",
                     reward_density: float = 0.25, concentration: float = 2.0,
                     reward_noise: float = 0.0):
   """Finite MDPs with stochastic transitions and optional noisy rewards.
@@ -64,8 +87,7 @@ def init_stochastic(batch_size: int, num_states: int = 16, num_actions: int = 4,
   sparse = (rng.random((batch_size, num_states, num_actions)) < reward_density).astype(np.float32)
   reward = sparse * rng.normal(0.0, 1.0, size=(batch_size, num_states, num_actions)).astype(np.float32)
   reward += 0.02 * rng.normal(0.0, 1.0, size=(batch_size, num_states, num_actions)).astype(np.float32)
-  embed = rng.normal(0.0, 1.0, size=(batch_size, num_states, obs_dim)).astype(np.float32)
-  embed /= np.linalg.norm(embed, axis=-1, keepdims=True) + 1e-6
+  embed = make_embed(rng, batch_size, num_states, obs_dim, embed_mode)
   return {
       "batch_size": batch_size,
       "num_states": num_states,

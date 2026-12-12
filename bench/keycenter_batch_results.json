@@ -1,0 +1,34 @@
+{
+ "Breakout-MinAtar_kc0": {
+  "final": 0.045234374701976776,
+  "peak": 0.045234374701976776
+ },
+ "Breakout-MinAtar_kc2": {
+  "final": 0.0,
+  "peak": 0.07750000059604645
+ },
+ "MemoryChain-bsuite_kc0": {
+  "final": 0.16499999165534973,
+  "peak": 0.16499999165534973
+ },
+ "MemoryChain-bsuite_kc2": {
+  "final": -0.0073437499813735485,
+  "peak": 0.16499999165534973
+ },
+ "SpaceInvaders-MinAtar_kc0": {
+  "final": 0.0,
+  "peak": 0.0
+ },
+ "SpaceInvaders-MinAtar_kc2": {
+  "final": 0.0,
+  "peak": 0.16499999165534973
+ },
+ "Freeway-MinAtar_kc0": {
+  "final": 0.010957031045109034,
+  "peak": 0.011874999850988388
+ },
+ "Freeway-MinAtar_kc2": {
+  "final": 0.010371093638241291,
+  "peak": 0.011171874590218067
+ }
+}
