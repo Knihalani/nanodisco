@@ -800,7 +800,26 @@ function Report() {
         cost: ITER_READS=2 roughly halves deployment throughput (90k vs 204k trans/s batch-64
         under contention) — the readout deepens inference but the step is retrieval-dominated, so
         iterative readout only ships if the quality-per-compute trade is decisive.
-        ROUND4_ITERREAD_RESULT
+        The shaping wave ran flat for 5 generations (best frozen at its initial value) and was
+        killed in favor of the higher-priority attack below — refinement cannot repair a
+        foundation that was never end-to-end trained. The question is deferred, not closed:
+        the machinery remains in the artifact and the cost-benefit test is defined.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Hole ZERO discovered — the largest hole of all:</b> auditing what discovery has
+        actually shaped reveals that of the rule's 64,792 parameters, black-box search has only
+        ever optimized <b>242</b> — the output heads (pi_out, pi_gain, lr_scale, pi_mem,
+        assoc_temp/decay, write_gate). The remaining 99.6% — memory modulation and recurrence,
+        key and value formation, the multiplicative mixing substrate — was trained only for a
+        proxy objective at bootstrap (linear exposure of future statistics) and has never been
+        shaped end-to-end for actual learning quality. The oracle-ceiling measurement quantifies
+        what this costs: on a held-out deterministic MDP the oracle behavior-cloning ceiling of
+        the inner loop is regret 0.68 while the rule achieves 2.10 — a 3x gap that head-polish
+        structurally cannot close, because the evidence integration happens in the frozen
+        substrate. The attack generalizes the random-subspace machinery built for qrefine: CMA
+        explores a 64-coefficient vector reconstructed through a fixed random projection into
+        the full 64,550-dimensional core weight space, scale-calibrated per leaf, with z=0
+        reproducing the bootstrap substrate exactly. ROUND4_CORESUB_RESULT
       </Text>
       <Text size={13} style={{marginTop:4}}>
         <b>Audit outcomes — holes checked and cleared:</b> recurrent hidden state correctly resets

@@ -20,8 +20,11 @@ import jax
 import jax.numpy as jnp
 
 sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+import nanodisco.compilecache as _cc
+_cc.enable()
 from nanodisco import mdps, agent as compact_agent, meta_train, rule_episodic
 from nanodisco.core import Adam
+rule_episodic.KEY_EMA = True
 from nanodisco.mdp_validate import modal_returns
 from nanodisco.discovery.evaluate import make_env
 
@@ -133,12 +136,13 @@ def rule_run_tracked(rp, mem, agent, env, qtab, vtab, inner_steps=150, lr=1e-2, 
 
 if __name__ == "__main__":
   seed = int(sys.argv[1]) if len(sys.argv) > 1 else 50001
-  d = pickle.load(open("artifacts/nanodisco_rule_v1.pkl", "rb"))
+  art_path = sys.argv[2] if len(sys.argv) > 2 else "artifacts/nanodisco_rule_v1.pkl"
+  d = pickle.load(open(art_path, "rb"))
   rp, agent = d["rule"], d["agents"]["default"]
   env = make_env("det", seed)
   qtab, vtab = mdps.q_tables(env, gamma=0.99)
   mem = rule_episodic.initial_memory(memory=12, batch_size=env["batch_size"], key_dim=64,
-                                     value_dim=64, slots=512)
+                                     value_dim=64, slots=d.get("memconfig", {}).get("slots", 512))
   t0 = time.time()
   print("oracle-BC ceiling run...", flush=True)
   bc = oracle_bc_run(agent, env, qtab, vtab)
