@@ -873,7 +873,26 @@ function Report() {
         standard-geometry parity.
       </Text>
       <Text size={13} style={{marginTop:4}}>
-        <b>Round 5 — pixel-inclusive discovery:</b> ROUND5_RESULT
+        <b>Round 5 — pixel-inclusive discovery, informative negative:</b> with holes 1 and 4 closed,
+        the round-5 wave trained the KEY_EMA rule on a mixture including gymnax MinAtar pixel games
+        in the loop (Freeway + Breakout training, Asterix + SpaceInvaders held out for anti-overfitting
+        validation), alongside the full standard and high-dimensional procedural mixtures and catch.
+        The wave converged normally (fitness −0.70→−0.68 over 16 generations, adversarial weights
+        spreading across catch 0.20 and the pixel terms 0.11/0.20) — but the resulting artifact does
+        not dominate the round-4 artifact on any axis: held-out exact regret is parity-or-slightly-worse
+        (hidim stoch 0.90 vs 0.68, det 3.09 vs 2.69, noisy 0.84 vs 0.90; standard geometry parity),
+        catch finals mixed (0.75/0.63 vs 0.83/0.34), and — critically — pixel performance did not improve
+        even on the games it trained on (Freeway 0.0076/0.0 across seeds vs 0.0078 before; Breakout
+        one seed learning to 0.045, one collapsing; SpaceInvaders collapsing; MemoryChain 0.007 vs
+        0.165 peak before). The mechanism is now precisely constrained: hole-5 target inversion caps
+        the achievable fitness of any rule on pixel games — a rule that learns-then-collapses scores
+        poorly no matter how memory keys are formed, so discovery cannot climb past the instability
+        ceiling, and the instability itself lives in the never-trained substrate (hole zero). Pixel
+        quality is therefore gated on substrate shaping, not on pixel exposure in the mixture. The
+        round-5 artifact is discarded; the shipped artifact remains the round-4 KEY_EMA wave output.
+        Round-6 priority is unambiguous and queued: core-substrate discovery at gentle scale (0.1)
+        with adversarial-weight caps, which attacks holes zero and five simultaneously — the two
+        mechanisms now proven to bound everything else.
       </Text>
       <Text size={13} style={{marginTop:4}}>
         <b>Audit outcomes — holes checked and cleared:</b> recurrent hidden state correctly resets
