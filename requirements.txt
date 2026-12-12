@@ -1,0 +1,6 @@
+jax[cuda12]
+numpy
+gymnax
+dm-haiku
+optax
+distrax
