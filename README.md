@@ -15,11 +15,11 @@ discovery-time supervision, and the refinement pressure.
 | Meta-rule parameters | 64,792 | 754,778 |
 | Total deployment parameters (rule + policy) | 144k | 1.70M |
 | Learner throughput (batch 64/512) | 245k/482k transitions/s | ~90–176k transitions/s |
-| Catch: interactions to positive play | 15,872 | ~600,000 |
+| Catch: interactions to positive play | 15,872 (v3 artifact); 54–62k for v4, see report | ~600,000 |
 | Catch: sustained greedy return | 0.88–1.0 | 0.81 |
 | Exact regret, heldout stochastic MDPs @150 updates | 0.88 | REINFORCE baseline: 6.27 |
 | Regret, concentrated high-dimensional inputs | 0.68–2.69 | n/a (see report) |
-| MemoryChain-bsuite zero-shot (never trained on pixels) | ~25x DiscoRL | 0.0025 |
+| MemoryChain-bsuite zero-shot (never trained on pixels) | ~25x DiscoRL (v3); v4 peaks higher but unstable, see report | 0.0025 |
 | Pixel-env training wall time (250k interactions) | 6–55 seconds | 44+ minutes |
 | Discovery cost | ~10 GPU-hours, one T4 | large-scale TPU meta-training |
 
