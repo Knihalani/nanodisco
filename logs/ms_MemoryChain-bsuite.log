@@ -1,0 +1,9 @@
+MemoryChain-bsuite seed 0: final 0.1650 wall 15.1s tput 16907
+MemoryChain-bsuite seed 1: final 0.0073 wall 11.3s tput 22596
+MemoryChain-bsuite seed 2: final -0.0073 wall 7.8s tput 32968
+MemoryChain-bsuite seed 3: final 0.0073 wall 10.6s tput 24174
+MemoryChain-bsuite seed 4: final 0.1650 wall 5.7s tput 44816
+MemoryChain-bsuite seed 5: final 0.1650 wall 10.4s tput 24503
+MemoryChain-bsuite seed 6: final 0.0073 wall 8.3s tput 30894
+MemoryChain-bsuite seed 7: final -0.0073 wall 10.8s tput 23719
+DONE MemoryChain-bsuite

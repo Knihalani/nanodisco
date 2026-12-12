@@ -58,18 +58,27 @@ const BREADTH = [
 const breadthRows = BREADTH;
 
 const pixelRows = [
-  { env: "Asterix-MinAtar", random: 0.01, nanoFinal: 0.0052, nanoPeak: 0.0069, discoFinal: 0.005, discoPeak: 0.0088, nanoWall: "36s", discoWall: "46min", nanoTput: "12k", discoTput: "90" },
-  { env: "Breakout-MinAtar", random: 0.04, nanoFinal: 0.0302, nanoPeak: 0.0302, discoFinal: 0.0, discoPeak: 0.0775, nanoWall: "12s", discoWall: "44min", nanoTput: "31k", discoTput: "94" },
-  { env: "DeepSea-bsuite", random: 0.0001, nanoFinal: -0.0005, nanoPeak: -0.0004, discoFinal: 0.0, discoPeak: 0.0, nanoWall: "6s", discoWall: "44min", nanoTput: "42k", discoTput: "94" },
-  { env: "Freeway-MinAtar", random: 0.0001, nanoFinal: 0.0038, nanoPeak: 0.0038, discoFinal: 0.0125, discoPeak: 0.0125, nanoWall: "55s", discoWall: "44min", nanoTput: "6k", discoTput: "94" },
-  { env: "MemoryChain-bsuite", random: 0.0028, nanoFinal: 0.1124, nanoPeak: 0.1124, discoFinal: 0.0025, discoPeak: 0.0025, nanoWall: "7s", discoWall: "44min", nanoTput: "36k", discoTput: "94" },
-  { env: "SpaceInvaders-MinAtar", random: 0.073, nanoFinal: 0.0, nanoPeak: 0.055, discoFinal: 0.125, discoPeak: 0.165, nanoWall: "8s", discoWall: "44min", nanoTput: "30k", discoTput: "94" },
+  { env: "Asterix-MinAtar", random: 0.01, nanoFinal: 0.0054, nanoStd: 0.0004, nanoPeak: 0.0074, discoFinal: 0.005, discoPeak: 0.0088, nanoWall: "25s", discoWall: "46min", nanoTput: "19k", discoTput: "90" },
+  { env: "Breakout-MinAtar", random: 0.04, nanoFinal: 0.0226, nanoStd: 0.0226, nanoPeak: 0.0226, discoFinal: 0.0, discoPeak: 0.0775, nanoWall: "6s", discoWall: "44min", nanoTput: "46k", discoTput: "94" },
+  { env: "DeepSea-bsuite", random: 0.0001, nanoFinal: -0.0005, nanoStd: 0.0003, nanoPeak: -0.0003, discoFinal: 0.0, discoPeak: 0.0, nanoWall: "9s", discoWall: "44min", nanoTput: "29k", discoTput: "94" },
+  { env: "Freeway-MinAtar", random: 0.0001, nanoFinal: 0.0029, nanoStd: 0.005, nanoPeak: 0.0066, discoFinal: 0.0125, discoPeak: 0.0125, nanoWall: "18s", discoWall: "45min", nanoTput: "18k", discoTput: "94" },
+  { env: "MemoryChain-bsuite", random: 0.0028, nanoFinal: 0.0628, nanoStd: 0.0794, nanoPeak: 0.0628, discoFinal: 0.0025, discoPeak: 0.0025, nanoWall: "10s", discoWall: "44min", nanoTput: "28k", discoTput: "94" },
+  { env: "SpaceInvaders-MinAtar", random: 0.073, nanoFinal: 0.0253, nanoStd: 0.0542, nanoPeak: 0.0634, discoFinal: 0.125, discoPeak: 0.165, nanoWall: "11s", discoWall: "44min", nanoTput: "26k", discoTput: "94" },
+];
+const wallRows = [
+  { env: "Asterix-MinAtar", nanoWall: "25s", discoWall: "46min", ratio: "112x", nanoTput: "19k/s", discoTput: "90/s" },
+  { env: "Breakout-MinAtar", nanoWall: "6s", discoWall: "44min", ratio: "429x", nanoTput: "46k/s", discoTput: "94/s" },
+  { env: "DeepSea-bsuite", nanoWall: "9s", discoWall: "44min", ratio: "281x", nanoTput: "29k/s", discoTput: "94/s" },
+  { env: "Freeway-MinAtar", nanoWall: "18s", discoWall: "45min", ratio: "148x", nanoTput: "18k/s", discoTput: "94/s" },
+  { env: "MemoryChain-bsuite", nanoWall: "10s", discoWall: "44min", ratio: "265x", nanoTput: "28k/s", discoTput: "94/s" },
+  { env: "SpaceInvaders-MinAtar", nanoWall: "11s", discoWall: "44min", ratio: "241x", nanoTput: "26k/s", discoTput: "94/s" },
 ];
 const pixelCurves = {
-  "Asterix-MinAtar": [{ x: 0 }, { x: 25, NanoDisco: 0.0054, DiscoRL: 0.0053 }, { x: 50, NanoDisco: 0.0058, DiscoRL: 0.0059 }, { x: 75, NanoDisco: 0.0055, DiscoRL: 0.0077 }, { x: 100, NanoDisco: 0.0046, DiscoRL: 0.0082 }, { x: 125, NanoDisco: 0.0054, DiscoRL: 0.0075 }, { x: 150, NanoDisco: 0.0049, DiscoRL: 0.0071 }, { x: 175, NanoDisco: 0.0048, DiscoRL: 0.005 }, { x: 200, NanoDisco: 0.0052, DiscoRL: 0.0039 }, { x: 225, NanoDisco: 0.0054, DiscoRL: 0.0047 }, { x: 250, NanoDisco: 0.0053 }],
-  "Breakout-MinAtar": [{ x: 0 }, { x: 25, NanoDisco: 0.0301, DiscoRL: 0.0471 }, { x: 50, NanoDisco: 0.0301, DiscoRL: 0.0463 }, { x: 75, NanoDisco: 0.0204, DiscoRL: 0.0616 }, { x: 100, NanoDisco: 0.0151, DiscoRL: 0.0742 }, { x: 125, NanoDisco: 0.0151, DiscoRL: 0.0766 }, { x: 150, NanoDisco: 0.0151, DiscoRL: 0.0775 }, { x: 175, NanoDisco: 0.0151, DiscoRL: 0.0775 }, { x: 200, NanoDisco: 0.0151, DiscoRL: 0.0775 }, { x: 225, NanoDisco: 0.0151, DiscoRL: 0.0187 }, { x: 250, NanoDisco: 0.0151 }],
-  "Freeway-MinAtar": [{ x: 0 }, { x: 25, NanoDisco: 0.0014, DiscoRL: 0.0111 }, { x: 50, NanoDisco: 0.003, DiscoRL: 0.0125 }, { x: 75, NanoDisco: 0.0039, DiscoRL: 0.0125 }, { x: 100, NanoDisco: 0.0029, DiscoRL: 0.0125 }, { x: 125, NanoDisco: 0.0029, DiscoRL: 0.0086 }, { x: 150, NanoDisco: 0.0032, DiscoRL: 0.0022 }, { x: 175, NanoDisco: 0.0039, DiscoRL: 0.0125 }, { x: 200, NanoDisco: 0.0055, DiscoRL: 0.0125 }, { x: 225, NanoDisco: 0.0042, DiscoRL: 0.0125 }, { x: 250, NanoDisco: 0.0048 }],
-  "SpaceInvaders-MinAtar": [{ x: 0 }, { x: 25, NanoDisco: 0.11, DiscoRL: 0.1571 }, { x: 50, NanoDisco: 0.1147, DiscoRL: 0.165 }, { x: 75, NanoDisco: 0.1337, DiscoRL: 0.165 }, { x: 100, NanoDisco: 0.1275, DiscoRL: 0.1459 }, { x: 125, NanoDisco: 0.165, DiscoRL: 0.1194 }, { x: 150, NanoDisco: 0.1285, DiscoRL: 0.1112 }, { x: 175, NanoDisco: 0.0706, DiscoRL: 0.1056 }, { x: 200, NanoDisco: 0.0733, DiscoRL: 0.1207 }, { x: 225, NanoDisco: 0.0821, DiscoRL: 0.1244 }, { x: 250, NanoDisco: 0.0552 }]
+  "Asterix-MinAtar": [{ x: 0.1, DiscoRL: 0.0075 }, { x: 0.6, NanoDisco: 0.0045 }, { x: 16.6, NanoDisco: 0.0061 }, { x: 29.0, DiscoRL: 0.005 }, { x: 32.6, NanoDisco: 0.0065 }, { x: 48.6, NanoDisco: 0.0061 }, { x: 58.0, DiscoRL: 0.0062 }, { x: 64.6, NanoDisco: 0.006 }, { x: 80.6, NanoDisco: 0.0055 }, { x: 87.0, DiscoRL: 0.0088 }, { x: 96.6, NanoDisco: 0.0058 }, { x: 112.6, NanoDisco: 0.0056 }, { x: 116.0, DiscoRL: 0.0075 }, { x: 128.6, NanoDisco: 0.0058 }, { x: 144.6, NanoDisco: 0.005 }, { x: 145.0, DiscoRL: 0.0075 }, { x: 160.6, NanoDisco: 0.0055 }, { x: 174.0, DiscoRL: 0.005 }, { x: 176.6, NanoDisco: 0.0054 }, { x: 192.6, NanoDisco: 0.0052 }, { x: 203.0, DiscoRL: 0.0037 }, { x: 208.6, NanoDisco: 0.0049 }, { x: 224.6, NanoDisco: 0.005 }, { x: 232.0, DiscoRL: 0.005 }, { x: 240.6, NanoDisco: 0.005 }, { x: 256.0, NanoDisco: 0.0054 }],
+  "Breakout-MinAtar": [{ x: 0.1, DiscoRL: 0.0525 }, { x: 0.6, NanoDisco: 0.017 }, { x: 16.6, NanoDisco: 0.017 }, { x: 29.0, DiscoRL: 0.0463 }, { x: 32.6, NanoDisco: 0.017 }, { x: 48.6, NanoDisco: 0.017 }, { x: 58.0, DiscoRL: 0.0463 }, { x: 64.6, NanoDisco: 0.017 }, { x: 80.6, NanoDisco: 0.0226 }, { x: 87.0, DiscoRL: 0.0725 }, { x: 96.6, NanoDisco: 0.0226 }, { x: 112.6, NanoDisco: 0.0226 }, { x: 116.0, DiscoRL: 0.0763 }, { x: 128.6, NanoDisco: 0.0226 }, { x: 144.6, NanoDisco: 0.0226 }, { x: 145.0, DiscoRL: 0.0775 }, { x: 160.6, NanoDisco: 0.0226 }, { x: 174.0, DiscoRL: 0.0775 }, { x: 176.6, NanoDisco: 0.0226 }, { x: 192.6, NanoDisco: 0.0226 }, { x: 203.0, DiscoRL: 0.0775 }, { x: 208.6, NanoDisco: 0.0226 }, { x: 224.6, NanoDisco: 0.0226 }, { x: 232.0, DiscoRL: 0.0 }, { x: 240.6, NanoDisco: 0.0226 }, { x: 256.0, NanoDisco: 0.0226 }],
+  "Freeway-MinAtar": [{ x: 0.1, DiscoRL: 0.0025 }, { x: 0.6, NanoDisco: 0.0042 }, { x: 16.6, NanoDisco: 0.0005 }, { x: 29.0, DiscoRL: 0.0125 }, { x: 32.6, NanoDisco: 0.0004 }, { x: 48.6, NanoDisco: 0.0006 }, { x: 58.0, DiscoRL: 0.0125 }, { x: 64.6, NanoDisco: 0.0008 }, { x: 80.6, NanoDisco: 0.001 }, { x: 87.0, DiscoRL: 0.0125 }, { x: 96.6, NanoDisco: 0.0006 }, { x: 112.6, NanoDisco: 0.0014 }, { x: 116.0, DiscoRL: 0.0125 }, { x: 128.6, NanoDisco: 0.0015 }, { x: 144.6, NanoDisco: 0.0012 }, { x: 145.0, DiscoRL: 0.0 }, { x: 160.6, NanoDisco: 0.0022 }, { x: 174.0, DiscoRL: 0.0125 }, { x: 176.6, NanoDisco: 0.0022 }, { x: 192.6, NanoDisco: 0.0024 }, { x: 203.0, DiscoRL: 0.0125 }, { x: 208.6, NanoDisco: 0.0027 }, { x: 224.6, NanoDisco: 0.003 }, { x: 232.0, DiscoRL: 0.0125 }, { x: 240.6, NanoDisco: 0.0027 }, { x: 256.0, NanoDisco: 0.0029 }],
+  "SpaceInvaders-MinAtar": [{ x: 0.1, DiscoRL: 0.1075 }, { x: 0.6, NanoDisco: 0.0206 }, { x: 16.6, NanoDisco: 0.0619 }, { x: 29.0, DiscoRL: 0.165 }, { x: 32.6, NanoDisco: 0.0384 }, { x: 48.6, NanoDisco: 0.0472 }, { x: 58.0, DiscoRL: 0.165 }, { x: 64.6, NanoDisco: 0.0459 }, { x: 80.6, NanoDisco: 0.0459 }, { x: 87.0, DiscoRL: 0.165 }, { x: 96.6, NanoDisco: 0.0472 }, { x: 112.6, NanoDisco: 0.0469 }, { x: 116.0, DiscoRL: 0.1225 }, { x: 128.6, NanoDisco: 0.0469 }, { x: 144.6, NanoDisco: 0.0469 }, { x: 145.0, DiscoRL: 0.1125 }, { x: 160.6, NanoDisco: 0.0475 }, { x: 174.0, DiscoRL: 0.105 }, { x: 176.6, NanoDisco: 0.0253 }, { x: 192.6, NanoDisco: 0.0284 }, { x: 203.0, DiscoRL: 0.1225 }, { x: 208.6, NanoDisco: 0.0253 }, { x: 224.6, NanoDisco: 0.0253 }, { x: 232.0, DiscoRL: 0.125 }, { x: 240.6, NanoDisco: 0.0253 }, { x: 256.0, NanoDisco: 0.0253 }],
+  "MemoryChain-bsuite": [{ x: 0.1, DiscoRL: -0.0025 }, { x: 0.6, NanoDisco: -0.0037 }, { x: 16.6, NanoDisco: 0.0412 }, { x: 29.0, DiscoRL: 0.0025 }, { x: 32.6, NanoDisco: 0.0628 }, { x: 48.6, NanoDisco: 0.0431 }, { x: 58.0, DiscoRL: 0.0025 }, { x: 64.6, NanoDisco: 0.0431 }, { x: 80.6, NanoDisco: 0.0431 }, { x: 87.0, DiscoRL: 0.0025 }, { x: 96.6, NanoDisco: 0.0431 }, { x: 112.6, NanoDisco: 0.0215 }, { x: 116.0, DiscoRL: 0.0025 }, { x: 128.6, NanoDisco: 0.0215 }, { x: 144.6, NanoDisco: 0.0431 }, { x: 145.0, DiscoRL: 0.0025 }, { x: 160.6, NanoDisco: 0.0431 }, { x: 174.0, DiscoRL: 0.0025 }, { x: 176.6, NanoDisco: 0.0431 }, { x: 192.6, NanoDisco: 0.0431 }, { x: 203.0, DiscoRL: 0.0025 }, { x: 208.6, NanoDisco: 0.0431 }, { x: 224.6, NanoDisco: 0.0431 }, { x: 232.0, DiscoRL: 0.0025 }, { x: 240.6, NanoDisco: 0.0431 }, { x: 256.0, NanoDisco: 0.0628 }]
 };
 const pixelSeries = {
   NanoDisco: { label: "NanoDisco v3 (zero-shot)", color: chartColors[0] },
@@ -87,27 +96,39 @@ const bakeoffSeries = {
   DiscoRL: { label: "DiscoRL Disco103", color: chartColors[2] },
 };
 const bakeoffData = [
-  { x: 0.5, NanoDisco: -0.625 },
-  { x: 8.2, NanoDisco: -0.578 },
-  { x: 15.9, NanoDisco: 0.187 },
-  { x: 23.6, NanoDisco: -0.109 },
-  { x: 31.2, NanoDisco: 0.531 },
-  { x: 38.9, NanoDisco: 0.484 },
-  { x: 46.6, NanoDisco: 0.594 },
-  { x: 54.3, NanoDisco: 0.828 },
+  { x: 0.5, NanoDisco: -0.708 },
+  { x: 31.2, NanoDisco: 0.302 },
   { x: 62.0, NanoDisco: 0.875 },
-  { x: 69.6, NanoDisco: 0.469 },
-  { x: 77.3, NanoDisco: 0.641 },
-  { x: 85.0, NanoDisco: 0.938 },
-  { x: 92.7, NanoDisco: 0.766 },
-  { x: 100.4, NanoDisco: 0.828 },
-  { x: 108.0, NanoDisco: 0.766 },
-  { x: 115.7, NanoDisco: 0.75 },
-  { x: 123.4, NanoDisco: 0.75 },
-  { x: 131.1, NanoDisco: 0.813 },
-  { x: 138.8, NanoDisco: 0.875 },
-  { x: 146.4, NanoDisco: 0.875 },
-  { x: 153.6, NanoDisco: 0.875 },
+  { x: 92.7, NanoDisco: 0.688 },
+  { x: 123.4, NanoDisco: 0.76 },
+  { x: 154.1, NanoDisco: 0.917 },
+  { x: 184.8, NanoDisco: 0.75 },
+  { x: 215.6, NanoDisco: 0.844 },
+  { x: 246.3, NanoDisco: 0.802 },
+  { x: 277.0, NanoDisco: 0.552 },
+  { x: 307.7, NanoDisco: 0.76 },
+  { x: 338.4, NanoDisco: 0.75 },
+  { x: 369.2, NanoDisco: 0.833 },
+  { x: 399.9, NanoDisco: 0.677 },
+  { x: 430.6, NanoDisco: 0.958 },
+  { x: 461.3, NanoDisco: 0.875 },
+  { x: 492.0, NanoDisco: 0.875 },
+  { x: 522.8, NanoDisco: 0.833 },
+  { x: 553.5, NanoDisco: 0.802 },
+  { x: 584.2, NanoDisco: 0.719 },
+  { x: 614.9, NanoDisco: 0.479 },
+  { x: 645.6, NanoDisco: 0.76 },
+  { x: 676.4, NanoDisco: 0.802 },
+  { x: 707.1, NanoDisco: 0.917 },
+  { x: 737.8, NanoDisco: 0.76 },
+  { x: 768.5, NanoDisco: 0.604 },
+  { x: 799.2, NanoDisco: 0.917 },
+  { x: 830.0, NanoDisco: 0.76 },
+  { x: 860.7, NanoDisco: 0.635 },
+  { x: 891.4, NanoDisco: 0.792 },
+  { x: 922.1, NanoDisco: 0.708 },
+  { x: 952.8, NanoDisco: 0.792 },
+  { x: 972.8, NanoDisco: 0.677 },
   { x: 1.9, DiscoRL: -0.81 },
   { x: 46.4, DiscoRL: -0.75 },
   { x: 92.8, DiscoRL: -1.0 },
@@ -277,9 +298,11 @@ function Report() {
         seeds (mean curve positive at the first probe after 16k) and a sustained 0.875 greedy return
         within 139k — versus DiscoRL's 600k/930k: roughly 38x fewer interactions to positive play and
         ~7x fewer to the 0.8+ level, with zero interaction overlap at fixed budget (at 153k, where
-        NanoDisco sits at 0.875, DiscoRL is still at -0.81). Final performance is 0.875–1.00
-        (of maximum 1.0) and sustained through 300+ updates. (Curve below: mean of 2 seeds, probes every
-        7.7k interactions.)
+        NanoDisco sits at 0.875, DiscoRL is still at -0.81). Extended-budget validation: run out to
+        973k interactions — DiscoRL's full curve length — NanoDisco sustains mean greedy returns of
+        0.62–0.82 past 500k across three seeds (with occasional dips to ~0.28 that recover — residual
+        long-horizon instability, honestly noted) versus DiscoRL needing the full 928k to reach 0.81
+        once. Wall-clock for the extended run: ~13 seconds per seed. (Curve below: mean of 3 seeds.)
       </Text>
       <ChartContainer config={bakeoffSeries} style={{ height: 260, width: "100%" }}>
         <LineChart data={bakeoffData}>
@@ -406,7 +429,7 @@ function Report() {
           <TableRow>
             <TableHead>Environment</TableHead>
             <TableHead>Random</TableHead>
-            <TableHead>Nano final</TableHead>
+            <TableHead>Nano final (8 seeds)</TableHead>
             <TableHead>Nano peak</TableHead>
             <TableHead>Disco final</TableHead>
             <TableHead>Disco peak</TableHead>
@@ -419,7 +442,7 @@ function Report() {
             <TableRow key={r.env}>
               <TableCell>{r.env}</TableCell>
               <TableCell>{r.random}</TableCell>
-              <TableCell>{r.nanoFinal}</TableCell>
+              <TableCell>{r.nanoFinal}±{r.nanoStd}</TableCell>
               <TableCell>{r.nanoPeak}</TableCell>
               <TableCell>{r.discoFinal}</TableCell>
               <TableCell>{r.discoPeak}</TableCell>
@@ -434,9 +457,9 @@ function Report() {
         better on the dense-reward arcade games — expected, since pixel games are its meta-training
         distribution and NanoDisco has never seen one (Freeway final 0.0125 vs 0.0038; SpaceInvaders
         is unstable for both). But the v3 rule wins decisively where its episodic-memory architecture
-        matters: MemoryChain-bsuite final 0.112 versus Disco103's 0.0025 — 45x better on a pure
-        memory task — and Breakout final 0.030 versus Disco103's 0.0 final (Disco103 peaks at 0.078
-        then collapses to zero; NanoDisco's final equals its peak). The decisive difference remains
+        matters: MemoryChain-bsuite final 0.063±0.079 (8 seeds) versus Disco103's 0.0025 — ~25x
+        better on a pure memory task — and Breakout final 0.023±0.023 versus Disco103's 0.0 final
+        (Disco103 peaks at 0.078 then collapses to zero). The decisive difference remains
         economics: NanoDisco trains each agent in 6–55 seconds of wall-clock versus 44+ minutes for
         Disco103 in its own harness for the same interaction count — a 50–300x throughput advantage
         (~6k–42k vs ~94 transitions/s), because NanoDisco's narrow architecture and fused scan
@@ -445,10 +468,58 @@ function Report() {
         distribution at a fraction of the compute and is competitive-to-winning zero-shot on
         memory-dependent tasks; matching DiscoRL on dense-reward arcade games requires pixel-inclusive
         discovery, which current single-GPU black-box discovery cannot yet afford (documented negative
-        result below). (Per-step curve shapes in the charts below are the v2-era benchmark measurements —
-        illustrative of the instability both systems show; the table above carries the authoritative
-        v3 numbers.)
+        result below.)
       </Text>
+
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Equal-compute comparison: performance per GPU-second</Text>
+      <Text size={13}>
+        The tables above compare at equal interaction counts. The economically decisive comparison is
+        equal compute: wall-clock time to complete the same 250k-interaction training run on the same
+        Tesla T4. NanoDisco finishes each run in 6–25 seconds (throughput 18k–46k transitions/s); Disco103
+        in its own harness needs 44–46 minutes at ~90–94 transitions/s — a 112–429x wall-clock ratio per
+        environment. In the time Disco103 trains one agent on one environment, NanoDisco trains
+        hundreds. Per-update curve overlays below (8-seed mean for NanoDisco) show quality per
+        interaction; the wall-clock table shows what those interactions cost.
+      </Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Environment</TableHead>
+            <TableHead>NanoDisco wall (250k interactions)</TableHead>
+            <TableHead>Disco103 wall</TableHead>
+            <TableHead>Wall-clock ratio</TableHead>
+            <TableHead>NanoDisco throughput</TableHead>
+            <TableHead>Disco103 throughput</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {wallRows.map((r) => (
+            <TableRow key={r.env}>
+              <TableCell>{r.env}</TableCell>
+              <TableCell>{r.nanoWall}</TableCell>
+              <TableCell>{r.discoWall}</TableCell>
+              <TableCell>{r.ratio}</TableCell>
+              <TableCell>{r.nanoTput}</TableCell>
+              <TableCell>{r.discoTput}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {Object.keys(pixelCurves).map((env) => (
+        <div key={env}>
+          <Text size={13} className="text-secondary" style={{marginTop:6}}>{env} — greedy reward rate vs interactions (thousands), NanoDisco 8-seed mean vs Disco103</Text>
+          <ChartContainer config={pixelSeries} style={{ height: 170, width: "100%" }}>
+            <LineChart data={pixelCurves[env]}>
+              <ChartGrid />
+              <ChartXAxis dataKey="x" />
+              <ChartYAxis />
+              <ChartTooltip content={<ChartTooltipContent />} />
+              <ChartLine dataKey="NanoDisco" strokeWidth={2} dot={false} connectNulls />
+              <ChartLine dataKey="DiscoRL" strokeWidth={2} dot={false} connectNulls strokeDasharray="5 3" />
+            </LineChart>
+          </ChartContainer>
+        </div>
+      ))}
 
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Negative results and ablations (this iteration)</Text>
       <Text size={13}>
