@@ -359,6 +359,18 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     w = w / np.sum(w)
     floor = 0.5 / nterms
     w = floor + (1.0 - floor * nterms) * w
+    # cap: no single term may dominate selection pressure.  Round-4 evidence:
+    # catch absorbed 43% of weight and substrate drift destroyed breadth.
+    cap = 2.0 / nterms
+    for _ in range(8):
+      over = w > cap
+      if not over.any():
+        break
+      excess = np.sum(w[over] - cap)
+      w[over] = cap
+      under = ~over
+      if under.any():
+        w[under] += excess * w[under] / np.sum(w[under])
     return w / np.sum(w)
 
   def combine(per_group, w):
