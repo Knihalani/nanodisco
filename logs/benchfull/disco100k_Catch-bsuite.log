@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew -0.034 greedy -0.1100 elapsed 6s
+step 500/1725 interactions 29000 meanrew 0.034 greedy -0.0325 elapsed 298s
+step 1000/1725 interactions 58000 meanrew 0.138 greedy 0.1100 elapsed 590s
+step 1500/1725 interactions 87000 meanrew 0.103 greedy 0.1100 elapsed 881s
+DONE Catch-bsuite: wall 1049s throughput 99/s

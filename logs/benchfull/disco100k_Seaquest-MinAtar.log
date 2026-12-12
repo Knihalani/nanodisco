@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew 0.000 greedy 0.0000 elapsed 19s
+step 500/1725 interactions 29000 meanrew 0.000 greedy 0.0000 elapsed 313s
+step 1000/1725 interactions 58000 meanrew 0.017 greedy 0.0012 elapsed 608s
+step 1500/1725 interactions 87000 meanrew 0.000 greedy 0.0012 elapsed 904s
+DONE Seaquest-MinAtar: wall 1062s throughput 98/s

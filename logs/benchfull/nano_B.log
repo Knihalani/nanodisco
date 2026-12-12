@@ -1,0 +1,16 @@
+CartPole-v1 seed0: final 1.0000 peak 1.0000 wall 11s
+CartPole-v1 seed1: final 1.0000 peak 1.0000 wall 4s
+CartPole-v1 seed2: final 1.0000 peak 1.0000 wall 5s
+Acrobot-v1 seed0: final -1.0000 peak -1.0000 wall 18s
+Acrobot-v1 seed1: final -1.0000 peak -1.0000 wall 10s
+Acrobot-v1 seed2: final -1.0000 peak -0.9996 wall 9s
+MountainCar-v0 seed0: final -1.0000 peak -1.0000 wall 17s
+MountainCar-v0 seed1: final -1.0000 peak -1.0000 wall 6s
+MountainCar-v0 seed2: final -1.0000 peak -1.0000 wall 9s
+FourRooms-misc seed0: final 0.0029 peak 0.0087 wall 13s
+FourRooms-misc seed1: final 0.0001 peak 0.0001 wall 7s
+FourRooms-misc seed2: final 0.0001 peak 0.0003 wall 7s
+FrozenLake-misc seed0: final 0.0009 peak 0.0045 wall 14s
+FrozenLake-misc seed1: final 0.0099 peak 0.0105 wall 9s
+FrozenLake-misc seed2: final 0.0042 peak 0.0059 wall 8s
+NANO SUITE DONE

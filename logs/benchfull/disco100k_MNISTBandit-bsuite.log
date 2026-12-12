@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew -0.828 greedy -0.8125 elapsed 11s
+step 500/1725 interactions 29000 meanrew -0.862 greedy -0.7975 elapsed 309s
+step 1000/1725 interactions 58000 meanrew -0.793 greedy -0.7925 elapsed 605s
+step 1500/1725 interactions 87000 meanrew -0.621 greedy -0.7925 elapsed 900s
+DONE MNISTBandit-bsuite: wall 1059s throughput 98/s

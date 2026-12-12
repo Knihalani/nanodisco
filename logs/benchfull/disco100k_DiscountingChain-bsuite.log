@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew 0.019 greedy 0.0100 elapsed 2s
+step 500/1725 interactions 29000 meanrew 0.000 greedy 0.0100 elapsed 297s
+step 1000/1725 interactions 58000 meanrew 0.000 greedy 0.0110 elapsed 589s
+step 1500/1725 interactions 87000 meanrew 0.000 greedy 0.0100 elapsed 881s
+DONE DiscountingChain-bsuite: wall 1047s throughput 99/s

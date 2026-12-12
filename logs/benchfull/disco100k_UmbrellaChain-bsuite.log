@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew -0.034 greedy -0.0375 elapsed 5s
+step 500/1725 interactions 29000 meanrew -0.138 greedy -0.0350 elapsed 300s
+step 1000/1725 interactions 58000 meanrew -0.069 greedy -0.0325 elapsed 591s
+step 1500/1725 interactions 87000 meanrew 0.069 greedy 0.0100 elapsed 883s
+DONE UmbrellaChain-bsuite: wall 1049s throughput 99/s

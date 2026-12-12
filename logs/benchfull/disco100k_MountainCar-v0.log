@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew -0.966 greedy -1.0000 elapsed 2s
+step 500/1725 interactions 29000 meanrew -1.000 greedy -1.0000 elapsed 226s
+step 1000/1725 interactions 58000 meanrew -1.000 greedy -1.0000 elapsed 446s
+step 1500/1725 interactions 87000 meanrew -1.000 greedy -1.0000 elapsed 666s
+DONE MountainCar-v0: wall 792s throughput 131/s

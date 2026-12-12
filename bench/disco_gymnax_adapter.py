@@ -21,6 +21,7 @@ class GymnaxDiscoEnv:
     obs, st = self._env.reset_env(rng, self._params)
     return {
         "state": st,
+        "obs": obs.reshape(-1).astype(jnp.float32),
         "reward": jnp.zeros((), dtype=jnp.float32),
         "terminal": jnp.zeros((), dtype=jnp.bool_),
     }
@@ -32,6 +33,7 @@ class GymnaxDiscoEnv:
     done = jnp.logical_or(terminated, truncated)
     return {
         "state": st,
+        "obs": obs.reshape(-1).astype(jnp.float32),
         "reward": reward.astype(jnp.float32),
         "terminal": done,
     }
@@ -44,11 +46,10 @@ class GymnaxDiscoEnv:
 
   def episode_reset(self, rng, state):
     obs, st = self._env.reset_env(rng, self._params)
-    return {"state": st, "reward": jnp.zeros((), dtype=jnp.float32), "terminal": jnp.zeros((), dtype=jnp.bool_)}
+    return {"state": st, "obs": obs.reshape(-1).astype(jnp.float32), "reward": jnp.zeros((), dtype=jnp.float32), "terminal": jnp.zeros((), dtype=jnp.bool_)}
 
   def render(self, state):
-    obs = self._env.get_obs(state["state"], self._params) if _has_obs_arg(self._env) else self._env.get_obs(state["state"])
-    return obs.reshape(-1).astype(jnp.float32)
+    return state["obs"]
 
 
 def _has_obs_arg(env):

@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew 0.000 greedy 0.0075 elapsed 4s
+step 500/1725 interactions 29000 meanrew 0.000 greedy 0.0000 elapsed 227s
+step 1000/1725 interactions 58000 meanrew 0.000 greedy 0.0050 elapsed 448s
+step 1500/1725 interactions 87000 meanrew 0.000 greedy 0.0050 elapsed 668s
+DONE FrozenLake-misc: wall 793s throughput 130/s

@@ -1,0 +1,19 @@
+Seaquest-MinAtar seed0: final 0.0000 peak 0.0003 wall 30s
+Seaquest-MinAtar seed1: final 0.0000 peak 0.0019 wall 21s
+Seaquest-MinAtar seed2: final 0.0004 peak 0.0024 wall 24s
+Catch-bsuite seed0: final 0.0979 peak 0.1100 wall 19s
+Catch-bsuite seed1: final 0.1100 peak 0.1100 wall 7s
+Catch-bsuite seed2: final 0.0614 peak 0.0614 wall 6s
+UmbrellaChain-bsuite seed0: final -0.0005 peak 0.0537 wall 14s
+UmbrellaChain-bsuite seed1: final 0.0537 peak 0.0537 wall 7s
+UmbrellaChain-bsuite seed2: final -0.0005 peak -0.0005 wall 6s
+DiscountingChain-bsuite seed0: final 0.0110 peak 0.0110 wall 12s
+DiscountingChain-bsuite seed1: final 0.0100 peak 0.0110 wall 7s
+DiscountingChain-bsuite seed2: final 0.0110 peak 0.0110 wall 6s
+MNISTBandit-bsuite seed0: final -0.6771 peak -0.6669 wall 24s
+MNISTBandit-bsuite seed1: final -0.6954 peak -0.6827 wall 9s
+MNISTBandit-bsuite seed2: final -0.6689 peak -0.6520 wall 8s
+SimpleBandit-bsuite seed0: final 0.4941 peak 0.5013 wall 15s
+SimpleBandit-bsuite seed1: final 0.5005 peak 0.5005 wall 7s
+SimpleBandit-bsuite seed2: final 0.5005 peak 0.5005 wall 7s
+NANO SUITE DONE

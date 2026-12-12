@@ -1,0 +1,5 @@
+step 1/1725 interactions 58 meanrew 0.531 greedy 0.5119 elapsed 3s
+step 500/1725 interactions 29000 meanrew 0.576 greedy 0.4992 elapsed 304s
+step 1000/1725 interactions 58000 meanrew 0.397 greedy 0.4989 elapsed 600s
+step 1500/1725 interactions 87000 meanrew 0.457 greedy 0.4989 elapsed 896s
+DONE SimpleBandit-bsuite: wall 1057s throughput 98/s

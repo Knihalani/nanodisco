@@ -1,0 +1,17 @@
+Traceback (most recent call last):
+  File "/home/ubuntu/repos/nanodisco/bench/run_disco103_one.py", line 11, in <module>
+    out = run_bench(name, num_steps=steps, log_every=500)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/bench/disco103_bench.py", line 104, in run_bench
+    env = get_gymnax_env(env_name, batch_size // replay_ratio)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/bench/disco103_bench.py", line 36, in get_gymnax_env
+    return bje.BatchedJittableEnvironment(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/disco_rl_upstream/disco_rl/environments/wrappers/batched_jittable_env.py", line 64, in __init__
+    obs = self._env.render(dummy_state)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/repos/nanodisco/bench/disco_gymnax_adapter.py", line 50, in render
+    obs = self._env.get_obs(state["state"], self._params) if _has_obs_arg(self._env) else self._env.get_obs(state["state"])
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: UmbrellaChain.get_obs() missing 1 required positional argument: 'params'

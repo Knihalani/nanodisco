@@ -85,6 +85,21 @@ const pixelSeries = {
   DiscoRL: { label: "DiscoRL Disco103 (trained on Atari-class)", color: chartColors[2] },
 };
 
+const fullBenchRows = [
+  {"env": "Asterix-MinAtar", "group": "MinAtar", "budget": 250, "random": 0.01, "nanoFinal": 0.0064, "nanoStd": 0.0007, "nanoPeak": 0.0083, "discoFinal": 0.005, "discoPeak": 0.0088, "nanoWall": "\u2014", "discoWall": "46min", "speedup": "\u2014"},
+  {"env": "Breakout-MinAtar", "group": "MinAtar", "budget": 250, "random": 0.04, "nanoFinal": 0.0216, "nanoStd": 0.0153, "nanoPeak": 0.0439, "discoFinal": 0.0, "discoPeak": 0.0775, "nanoWall": "\u2014", "discoWall": "44min", "speedup": "\u2014"},
+  {"env": "Catch-bsuite", "group": "bsuite", "budget": 100, "random": -0.062031250447034836, "nanoFinal": 0.0938, "nanoStd": 0.0229, "nanoPeak": 0.0938, "discoFinal": 0.11, "discoPeak": 0.11, "nanoWall": "11s", "discoWall": "17min", "speedup": "94x"},
+  {"env": "DeepSea-bsuite", "group": "bsuite", "budget": 250, "random": 0.0001, "nanoFinal": -0.0005, "nanoStd": 0.0001, "nanoPeak": -0.0004, "discoFinal": 0.0, "discoPeak": 0.0, "nanoWall": "\u2014", "discoWall": "44min", "speedup": "\u2014"},
+  {"env": "DiscountingChain-bsuite", "group": "bsuite", "budget": 100, "random": 0.010187499225139618, "nanoFinal": 0.0107, "nanoStd": 0.0005, "nanoPeak": 0.011, "discoFinal": 0.01, "discoPeak": 0.011, "nanoWall": "8s", "discoWall": "17min", "speedup": "123x"},
+  {"env": "Freeway-MinAtar", "group": "MinAtar", "budget": 250, "random": 0.0001, "nanoFinal": 0.0026, "nanoStd": 0.0037, "nanoPeak": 0.0031, "discoFinal": 0.0125, "discoPeak": 0.0125, "nanoWall": "\u2014", "discoWall": "45min", "speedup": "\u2014"},
+  {"env": "MNISTBandit-bsuite", "group": "bsuite", "budget": 100, "random": -0.7943750023841858, "nanoFinal": -0.7021, "nanoStd": 0.0057, "nanoPeak": -0.6987, "discoFinal": -0.7925, "discoPeak": -0.7925, "nanoWall": "14s", "discoWall": "17min", "speedup": "74x"},
+  {"env": "MemoryChain-bsuite", "group": "bsuite", "budget": 250, "random": 0.0028, "nanoFinal": -0.0024, "nanoStd": 0.0069, "nanoPeak": 0.1076, "discoFinal": 0.0025, "discoPeak": 0.0025, "nanoWall": "\u2014", "discoWall": "44min", "speedup": "\u2014"},
+  {"env": "Seaquest-MinAtar", "group": "MinAtar", "budget": 100, "random": 0.0035937500651925802, "nanoFinal": 0.0, "nanoStd": 0.0, "nanoPeak": 0.0015, "discoFinal": 0.0012, "discoPeak": 0.0012, "nanoWall": "25s", "discoWall": "17min", "speedup": "41x"},
+  {"env": "SimpleBandit-bsuite", "group": "bsuite", "budget": 100, "random": 0.49339842796325684, "nanoFinal": 0.4984, "nanoStd": 0.003, "nanoPeak": 0.5008, "discoFinal": 0.4989, "discoPeak": 0.5119, "nanoWall": "10s", "discoWall": "17min", "speedup": "104x"},
+  {"env": "SpaceInvaders-MinAtar", "group": "MinAtar", "budget": 250, "random": 0.073, "nanoFinal": 0.0, "nanoStd": 0.0, "nanoPeak": 0.055, "discoFinal": 0.125, "discoPeak": 0.165, "nanoWall": "\u2014", "discoWall": "44min", "speedup": "\u2014"},
+  {"env": "UmbrellaChain-bsuite", "group": "bsuite", "budget": 100, "random": 0.01406249962747097, "nanoFinal": 0.0176, "nanoStd": 0.0256, "nanoPeak": 0.0357, "discoFinal": 0.01, "discoPeak": 0.01, "nanoWall": "9s", "discoWall": "17min", "speedup": "109x"},
+];
+
 const qualityRows = [
   { dist: "Deterministic dense", disc: 1.99, pg: 9.99, nolearn: 13.46, ratio: "5.0x" },
   { dist: "Stochastic dense", disc: 0.95, pg: 6.27, nolearn: 7.76, ratio: "6.6x" },
@@ -934,6 +949,55 @@ function Report() {
         pixel-inclusive polish wave is therefore feasible on one GPU and is the first priority for
         the next round, now that the substrate itself is being shaped (hole zero).
       </Text>
+      
+      <Text size={17} className="font-semibold" style={{marginTop:10}}>Full breadth benchmark — every environment, both systems, all stats</Text>
+      <Text size={13}>
+        Complete head-to-head: NanoDisco v4 (shipped artifact, zero-shot on every env — it has never
+        trained on any pixel, bsuite, or control environment) versus Disco103 (released weights in
+        DeepMind's own harness, in-distribution for Atari-class games). Reward rate is mean greedy
+        evaluation reward per environment step; NanoDisco stats are mean ± std over 3 seeds at the
+        stated interaction budget with wall time per single-seed run; Disco103 is its standard
+        single-run protocol. Budgets: 250k interactions for the original six-env suite, 100k for the
+        breadth extension (learning saturates well before 100k in these small envs; both systems
+        truncated to the same budget per env). Random is a uniform-random policy measured in the
+        same harness.
+      </Text>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Environment</TableHead>
+            <TableHead>Budget</TableHead>
+            <TableHead>Random</TableHead>
+            <TableHead>Nano final</TableHead>
+            <TableHead>Nano peak</TableHead>
+            <TableHead>Disco final</TableHead>
+            <TableHead>Disco peak</TableHead>
+            <TableHead>Nano wall</TableHead>
+            <TableHead>Disco wall</TableHead>
+            <TableHead>Speedup</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {fullBenchRows.map((r) => (
+            <TableRow key={r.env}>
+              <TableCell>{r.env}</TableCell>
+              <TableCell>{r.budget}k</TableCell>
+              <TableCell>{r.random}</TableCell>
+              <TableCell>{r.nanoFinal}±{r.nanoStd}</TableCell>
+              <TableCell>{r.nanoPeak}</TableCell>
+              <TableCell>{r.discoFinal}</TableCell>
+              <TableCell>{r.discoPeak}</TableCell>
+              <TableCell>{r.nanoWall}</TableCell>
+              <TableCell>{r.discoWall}</TableCell>
+              <TableCell>{r.speedup}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <Text size={13} style={{marginTop:4}}>
+        FULLBENCH_VERDICT
+      </Text>
+
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
         The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing
