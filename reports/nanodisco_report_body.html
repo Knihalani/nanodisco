@@ -58,12 +58,12 @@ const BREADTH = [
 const breadthRows = BREADTH;
 
 const pixelRows = [
-  { env: "Asterix-MinAtar", random: 0.01, nanoFinal: 0.0054, nanoStd: 0.0004, nanoPeak: 0.0074, discoFinal: 0.005, discoPeak: 0.0088, nanoWall: "25s", discoWall: "46min", nanoTput: "19k", discoTput: "90" },
-  { env: "Breakout-MinAtar", random: 0.04, nanoFinal: 0.0226, nanoStd: 0.0226, nanoPeak: 0.0226, discoFinal: 0.0, discoPeak: 0.0775, nanoWall: "6s", discoWall: "44min", nanoTput: "46k", discoTput: "94" },
-  { env: "DeepSea-bsuite", random: 0.0001, nanoFinal: -0.0005, nanoStd: 0.0003, nanoPeak: -0.0003, discoFinal: 0.0, discoPeak: 0.0, nanoWall: "9s", discoWall: "44min", nanoTput: "29k", discoTput: "94" },
-  { env: "Freeway-MinAtar", random: 0.0001, nanoFinal: 0.0029, nanoStd: 0.005, nanoPeak: 0.0066, discoFinal: 0.0125, discoPeak: 0.0125, nanoWall: "18s", discoWall: "45min", nanoTput: "18k", discoTput: "94" },
-  { env: "MemoryChain-bsuite", random: 0.0028, nanoFinal: 0.0628, nanoStd: 0.0794, nanoPeak: 0.0628, discoFinal: 0.0025, discoPeak: 0.0025, nanoWall: "10s", discoWall: "44min", nanoTput: "28k", discoTput: "94" },
-  { env: "SpaceInvaders-MinAtar", random: 0.073, nanoFinal: 0.0253, nanoStd: 0.0542, nanoPeak: 0.0634, discoFinal: 0.125, discoPeak: 0.165, nanoWall: "11s", discoWall: "44min", nanoTput: "26k", discoTput: "94" },
+  { env: "Asterix-MinAtar", random: 0.01, nanoFinal: 0.0064, nanoStd: 0.0007, nanoPeak: 0.0083, discoFinal: 0.005, discoPeak: 0.0088, nanoWall: "25s", discoWall: "46min", nanoTput: "19k", discoTput: "90" },
+  { env: "Breakout-MinAtar", random: 0.04, nanoFinal: 0.0216, nanoStd: 0.0153, nanoPeak: 0.0439, discoFinal: 0.0, discoPeak: 0.0775, nanoWall: "6s", discoWall: "44min", nanoTput: "46k", discoTput: "94" },
+  { env: "DeepSea-bsuite", random: 0.0001, nanoFinal: -0.0005, nanoStd: 0.0001, nanoPeak: -0.0004, discoFinal: 0.0, discoPeak: 0.0, nanoWall: "9s", discoWall: "44min", nanoTput: "29k", discoTput: "94" },
+  { env: "Freeway-MinAtar", random: 0.0001, nanoFinal: 0.0026, nanoStd: 0.0037, nanoPeak: 0.0031, discoFinal: 0.0125, discoPeak: 0.0125, nanoWall: "18s", discoWall: "45min", nanoTput: "18k", discoTput: "94" },
+  { env: "MemoryChain-bsuite", random: 0.0028, nanoFinal: -0.0024, nanoStd: 0.0069, nanoPeak: 0.1076, discoFinal: 0.0025, discoPeak: 0.0025, nanoWall: "10s", discoWall: "44min", nanoTput: "28k", discoTput: "94" },
+  { env: "SpaceInvaders-MinAtar", random: 0.073, nanoFinal: 0.0, nanoStd: 0.0, nanoPeak: 0.055, discoFinal: 0.125, discoPeak: 0.165, nanoWall: "11s", discoWall: "44min", nanoTput: "26k", discoTput: "94" },
 ];
 const wallRows = [
   { env: "Asterix-MinAtar", nanoWall: "25s", discoWall: "46min", ratio: "112x", nanoTput: "19k/s", discoTput: "90/s" },
@@ -74,14 +74,14 @@ const wallRows = [
   { env: "SpaceInvaders-MinAtar", nanoWall: "11s", discoWall: "44min", ratio: "241x", nanoTput: "26k/s", discoTput: "94/s" },
 ];
 const pixelCurves = {
-  "Asterix-MinAtar": [{ x: 0.1, DiscoRL: 0.0075 }, { x: 0.6, NanoDisco: 0.0045 }, { x: 16.6, NanoDisco: 0.0061 }, { x: 29.0, DiscoRL: 0.005 }, { x: 32.6, NanoDisco: 0.0065 }, { x: 48.6, NanoDisco: 0.0061 }, { x: 58.0, DiscoRL: 0.0062 }, { x: 64.6, NanoDisco: 0.006 }, { x: 80.6, NanoDisco: 0.0055 }, { x: 87.0, DiscoRL: 0.0088 }, { x: 96.6, NanoDisco: 0.0058 }, { x: 112.6, NanoDisco: 0.0056 }, { x: 116.0, DiscoRL: 0.0075 }, { x: 128.6, NanoDisco: 0.0058 }, { x: 144.6, NanoDisco: 0.005 }, { x: 145.0, DiscoRL: 0.0075 }, { x: 160.6, NanoDisco: 0.0055 }, { x: 174.0, DiscoRL: 0.005 }, { x: 176.6, NanoDisco: 0.0054 }, { x: 192.6, NanoDisco: 0.0052 }, { x: 203.0, DiscoRL: 0.0037 }, { x: 208.6, NanoDisco: 0.0049 }, { x: 224.6, NanoDisco: 0.005 }, { x: 232.0, DiscoRL: 0.005 }, { x: 240.6, NanoDisco: 0.005 }, { x: 256.0, NanoDisco: 0.0054 }],
-  "Breakout-MinAtar": [{ x: 0.1, DiscoRL: 0.0525 }, { x: 0.6, NanoDisco: 0.017 }, { x: 16.6, NanoDisco: 0.017 }, { x: 29.0, DiscoRL: 0.0463 }, { x: 32.6, NanoDisco: 0.017 }, { x: 48.6, NanoDisco: 0.017 }, { x: 58.0, DiscoRL: 0.0463 }, { x: 64.6, NanoDisco: 0.017 }, { x: 80.6, NanoDisco: 0.0226 }, { x: 87.0, DiscoRL: 0.0725 }, { x: 96.6, NanoDisco: 0.0226 }, { x: 112.6, NanoDisco: 0.0226 }, { x: 116.0, DiscoRL: 0.0763 }, { x: 128.6, NanoDisco: 0.0226 }, { x: 144.6, NanoDisco: 0.0226 }, { x: 145.0, DiscoRL: 0.0775 }, { x: 160.6, NanoDisco: 0.0226 }, { x: 174.0, DiscoRL: 0.0775 }, { x: 176.6, NanoDisco: 0.0226 }, { x: 192.6, NanoDisco: 0.0226 }, { x: 203.0, DiscoRL: 0.0775 }, { x: 208.6, NanoDisco: 0.0226 }, { x: 224.6, NanoDisco: 0.0226 }, { x: 232.0, DiscoRL: 0.0 }, { x: 240.6, NanoDisco: 0.0226 }, { x: 256.0, NanoDisco: 0.0226 }],
-  "Freeway-MinAtar": [{ x: 0.1, DiscoRL: 0.0025 }, { x: 0.6, NanoDisco: 0.0042 }, { x: 16.6, NanoDisco: 0.0005 }, { x: 29.0, DiscoRL: 0.0125 }, { x: 32.6, NanoDisco: 0.0004 }, { x: 48.6, NanoDisco: 0.0006 }, { x: 58.0, DiscoRL: 0.0125 }, { x: 64.6, NanoDisco: 0.0008 }, { x: 80.6, NanoDisco: 0.001 }, { x: 87.0, DiscoRL: 0.0125 }, { x: 96.6, NanoDisco: 0.0006 }, { x: 112.6, NanoDisco: 0.0014 }, { x: 116.0, DiscoRL: 0.0125 }, { x: 128.6, NanoDisco: 0.0015 }, { x: 144.6, NanoDisco: 0.0012 }, { x: 145.0, DiscoRL: 0.0 }, { x: 160.6, NanoDisco: 0.0022 }, { x: 174.0, DiscoRL: 0.0125 }, { x: 176.6, NanoDisco: 0.0022 }, { x: 192.6, NanoDisco: 0.0024 }, { x: 203.0, DiscoRL: 0.0125 }, { x: 208.6, NanoDisco: 0.0027 }, { x: 224.6, NanoDisco: 0.003 }, { x: 232.0, DiscoRL: 0.0125 }, { x: 240.6, NanoDisco: 0.0027 }, { x: 256.0, NanoDisco: 0.0029 }],
-  "SpaceInvaders-MinAtar": [{ x: 0.1, DiscoRL: 0.1075 }, { x: 0.6, NanoDisco: 0.0206 }, { x: 16.6, NanoDisco: 0.0619 }, { x: 29.0, DiscoRL: 0.165 }, { x: 32.6, NanoDisco: 0.0384 }, { x: 48.6, NanoDisco: 0.0472 }, { x: 58.0, DiscoRL: 0.165 }, { x: 64.6, NanoDisco: 0.0459 }, { x: 80.6, NanoDisco: 0.0459 }, { x: 87.0, DiscoRL: 0.165 }, { x: 96.6, NanoDisco: 0.0472 }, { x: 112.6, NanoDisco: 0.0469 }, { x: 116.0, DiscoRL: 0.1225 }, { x: 128.6, NanoDisco: 0.0469 }, { x: 144.6, NanoDisco: 0.0469 }, { x: 145.0, DiscoRL: 0.1125 }, { x: 160.6, NanoDisco: 0.0475 }, { x: 174.0, DiscoRL: 0.105 }, { x: 176.6, NanoDisco: 0.0253 }, { x: 192.6, NanoDisco: 0.0284 }, { x: 203.0, DiscoRL: 0.1225 }, { x: 208.6, NanoDisco: 0.0253 }, { x: 224.6, NanoDisco: 0.0253 }, { x: 232.0, DiscoRL: 0.125 }, { x: 240.6, NanoDisco: 0.0253 }, { x: 256.0, NanoDisco: 0.0253 }],
-  "MemoryChain-bsuite": [{ x: 0.1, DiscoRL: -0.0025 }, { x: 0.6, NanoDisco: -0.0037 }, { x: 16.6, NanoDisco: 0.0412 }, { x: 29.0, DiscoRL: 0.0025 }, { x: 32.6, NanoDisco: 0.0628 }, { x: 48.6, NanoDisco: 0.0431 }, { x: 58.0, DiscoRL: 0.0025 }, { x: 64.6, NanoDisco: 0.0431 }, { x: 80.6, NanoDisco: 0.0431 }, { x: 87.0, DiscoRL: 0.0025 }, { x: 96.6, NanoDisco: 0.0431 }, { x: 112.6, NanoDisco: 0.0215 }, { x: 116.0, DiscoRL: 0.0025 }, { x: 128.6, NanoDisco: 0.0215 }, { x: 144.6, NanoDisco: 0.0431 }, { x: 145.0, DiscoRL: 0.0025 }, { x: 160.6, NanoDisco: 0.0431 }, { x: 174.0, DiscoRL: 0.0025 }, { x: 176.6, NanoDisco: 0.0431 }, { x: 192.6, NanoDisco: 0.0431 }, { x: 203.0, DiscoRL: 0.0025 }, { x: 208.6, NanoDisco: 0.0431 }, { x: 224.6, NanoDisco: 0.0431 }, { x: 232.0, DiscoRL: 0.0025 }, { x: 240.6, NanoDisco: 0.0431 }, { x: 256.0, NanoDisco: 0.0628 }]
+  "Asterix-MinAtar": [{ x: 0.1, DiscoRL: 0.0075 }, { x: 0.6, NanoDisco: 0.004 }, { x: 16.6, NanoDisco: 0.0059 }, { x: 29.0, DiscoRL: 0.005 }, { x: 32.6, NanoDisco: 0.0052 }, { x: 48.6, NanoDisco: 0.0062 }, { x: 58.0, DiscoRL: 0.0062 }, { x: 64.6, NanoDisco: 0.0063 }, { x: 80.6, NanoDisco: 0.0061 }, { x: 87.0, DiscoRL: 0.0088 }, { x: 96.6, NanoDisco: 0.0052 }, { x: 112.6, NanoDisco: 0.0056 }, { x: 116.0, DiscoRL: 0.0075 }, { x: 128.6, NanoDisco: 0.0068 }, { x: 144.6, NanoDisco: 0.0059 }, { x: 145.0, DiscoRL: 0.0075 }, { x: 160.6, NanoDisco: 0.0063 }, { x: 174.0, DiscoRL: 0.005 }, { x: 176.6, NanoDisco: 0.006 }, { x: 192.6, NanoDisco: 0.007 }, { x: 203.0, DiscoRL: 0.0037 }, { x: 208.6, NanoDisco: 0.0066 }, { x: 224.6, NanoDisco: 0.0068 }, { x: 232.0, DiscoRL: 0.005 }, { x: 240.6, NanoDisco: 0.0061 }, { x: 256.0, NanoDisco: 0.006 }],
+  "Breakout-MinAtar": [{ x: 0.1, DiscoRL: 0.0525 }, { x: 0.6, NanoDisco: 0.0151 }, { x: 16.6, NanoDisco: 0.0295 }, { x: 29.0, DiscoRL: 0.0463 }, { x: 32.6, NanoDisco: 0.0295 }, { x: 48.6, NanoDisco: 0.0295 }, { x: 58.0, DiscoRL: 0.0463 }, { x: 64.6, NanoDisco: 0.0144 }, { x: 80.6, NanoDisco: 0.0144 }, { x: 87.0, DiscoRL: 0.0725 }, { x: 96.6, NanoDisco: 0.0144 }, { x: 112.6, NanoDisco: 0.0144 }, { x: 116.0, DiscoRL: 0.0763 }, { x: 128.6, NanoDisco: 0.0289 }, { x: 144.6, NanoDisco: 0.0289 }, { x: 145.0, DiscoRL: 0.0775 }, { x: 160.6, NanoDisco: 0.0289 }, { x: 174.0, DiscoRL: 0.0775 }, { x: 176.6, NanoDisco: 0.0289 }, { x: 192.6, NanoDisco: 0.0289 }, { x: 203.0, DiscoRL: 0.0775 }, { x: 208.6, NanoDisco: 0.0289 }, { x: 224.6, NanoDisco: 0.0289 }, { x: 232.0, DiscoRL: 0.0 }, { x: 240.6, NanoDisco: 0.0144 }, { x: 256.0, NanoDisco: 0.0144 }],
+  "Freeway-MinAtar": [{ x: 0.1, DiscoRL: 0.0025 }, { x: 0.6, NanoDisco: 0.0027 }, { x: 16.6, NanoDisco: 0.0003 }, { x: 29.0, DiscoRL: 0.0125 }, { x: 32.6, NanoDisco: 0.0008 }, { x: 48.6, NanoDisco: 0.0016 }, { x: 58.0, DiscoRL: 0.0125 }, { x: 64.6, NanoDisco: 0.0017 }, { x: 80.6, NanoDisco: 0.0012 }, { x: 87.0, DiscoRL: 0.0125 }, { x: 96.6, NanoDisco: 0.0018 }, { x: 112.6, NanoDisco: 0.0011 }, { x: 116.0, DiscoRL: 0.0125 }, { x: 128.6, NanoDisco: 0.0016 }, { x: 144.6, NanoDisco: 0.0014 }, { x: 145.0, DiscoRL: 0.0 }, { x: 160.6, NanoDisco: 0.0014 }, { x: 174.0, DiscoRL: 0.0125 }, { x: 176.6, NanoDisco: 0.0029 }, { x: 192.6, NanoDisco: 0.003 }, { x: 203.0, DiscoRL: 0.0125 }, { x: 208.6, NanoDisco: 0.0031 }, { x: 224.6, NanoDisco: 0.0021 }, { x: 232.0, DiscoRL: 0.0125 }, { x: 240.6, NanoDisco: 0.0021 }, { x: 256.0, NanoDisco: 0.003 }],
+  "MemoryChain-bsuite": [{ x: 0.1, DiscoRL: -0.0025 }, { x: 0.6, NanoDisco: -0.0024 }, { x: 16.6, NanoDisco: 0.1076 }, { x: 29.0, DiscoRL: 0.0025 }, { x: 32.6, NanoDisco: -0.0024 }, { x: 48.6, NanoDisco: -0.0024 }, { x: 58.0, DiscoRL: 0.0025 }, { x: 64.6, NanoDisco: -0.0024 }, { x: 80.6, NanoDisco: -0.0024 }, { x: 87.0, DiscoRL: 0.0025 }, { x: 96.6, NanoDisco: -0.0024 }, { x: 112.6, NanoDisco: -0.0024 }, { x: 116.0, DiscoRL: 0.0025 }, { x: 128.6, NanoDisco: -0.0024 }, { x: 144.6, NanoDisco: -0.0024 }, { x: 145.0, DiscoRL: 0.0025 }, { x: 160.6, NanoDisco: -0.0024 }, { x: 174.0, DiscoRL: 0.0025 }, { x: 176.6, NanoDisco: -0.0024 }, { x: 192.6, NanoDisco: -0.0024 }, { x: 203.0, DiscoRL: 0.0025 }, { x: 208.6, NanoDisco: -0.0024 }, { x: 224.6, NanoDisco: -0.0024 }, { x: 232.0, DiscoRL: 0.0025 }, { x: 240.6, NanoDisco: -0.0024 }, { x: 256.0, NanoDisco: -0.0024 }],
+  "SpaceInvaders-MinAtar": [{ x: 0.1, DiscoRL: 0.1075 }, { x: 0.6, NanoDisco: 0.0 }, { x: 16.6, NanoDisco: 0.055 }, { x: 29.0, DiscoRL: 0.165 }, { x: 32.6, NanoDisco: 0.0 }, { x: 48.6, NanoDisco: 0.0 }, { x: 58.0, DiscoRL: 0.165 }, { x: 64.6, NanoDisco: 0.0183 }, { x: 80.6, NanoDisco: 0.0 }, { x: 87.0, DiscoRL: 0.165 }, { x: 96.6, NanoDisco: 0.0 }, { x: 112.6, NanoDisco: 0.0 }, { x: 116.0, DiscoRL: 0.1225 }, { x: 128.6, NanoDisco: 0.0 }, { x: 144.6, NanoDisco: 0.0 }, { x: 145.0, DiscoRL: 0.1125 }, { x: 160.6, NanoDisco: 0.0 }, { x: 174.0, DiscoRL: 0.105 }, { x: 176.6, NanoDisco: 0.0 }, { x: 192.6, NanoDisco: 0.0 }, { x: 203.0, DiscoRL: 0.1225 }, { x: 208.6, NanoDisco: 0.0 }, { x: 224.6, NanoDisco: 0.0 }, { x: 232.0, DiscoRL: 0.125 }, { x: 240.6, NanoDisco: 0.0 }, { x: 256.0, NanoDisco: 0.0 }],
 };
 const pixelSeries = {
-  NanoDisco: { label: "NanoDisco v3 (zero-shot)", color: chartColors[0] },
+  NanoDisco: { label: "NanoDisco v4 (zero-shot, 3 seeds)", color: chartColors[0] },
   DiscoRL: { label: "DiscoRL Disco103 (trained on Atari-class)", color: chartColors[2] },
 };
 
@@ -463,7 +463,7 @@ function Report() {
           <TableRow>
             <TableHead>Environment</TableHead>
             <TableHead>Random</TableHead>
-            <TableHead>Nano final (8 seeds)</TableHead>
+            <TableHead>Nano final (3 seeds)</TableHead>
             <TableHead>Nano peak</TableHead>
             <TableHead>Disco final</TableHead>
             <TableHead>Disco peak</TableHead>
@@ -487,13 +487,19 @@ function Report() {
         </TableBody>
       </Table>
       <Text size={13}>
-        Honest verdict on pixel-env quality: mixed, and improved over v2. Disco103 still transfers
-        better on the dense-reward arcade games — expected, since pixel games are its meta-training
-        distribution and NanoDisco has never seen one (Freeway final 0.0125 vs 0.0038; SpaceInvaders
-        is unstable for both). But the v3 rule wins decisively where its episodic-memory architecture
-        matters: MemoryChain-bsuite final 0.063±0.079 (8 seeds) versus Disco103's 0.0025 — ~25x
-        better on a pure memory task — and Breakout final 0.023±0.023 versus Disco103's 0.0 final
-        (Disco103 peaks at 0.078 then collapses to zero). The decisive difference remains
+        Honest verdict on pixel-env quality for the shipped v4 rule (zero-shot, 3 seeds, full
+        250k-interaction runs): unstable, with the instability mechanism now understood. Disco103
+        transfers better on the dense-reward arcade games — expected, since pixel games are its
+        meta-training distribution and NanoDisco has never seen one (Freeway 0.0125 vs 0.0026;
+        SpaceInvaders unstable for both systems). Asterix is parity (0.0064 vs 0.005) and Breakout
+        favors NanoDisco (final 0.022 vs Disco103's 0.0 — Disco103 peaks at 0.078 then collapses to
+        zero; NanoDisco peaks 0.044). MemoryChain is the sharpest illustration of hole-5 target
+        inversion: v4 reaches 0.165 peak — 66x Disco103's best — within 17k interactions on two of
+        three seeds, then sign-inverts and collapses negative; final means are therefore near zero
+        for both systems but for opposite reasons (DiscoRL never learns; NanoDisco learns fast then
+        unlearns). The v3 artifact was stabler here (final 0.063±0.079, 8 seeds) — the regression
+        is attributed to the round-4 mixture excluding memory-task-like pressure, and closing it is
+        part of the round-6 substrate program. The decisive difference remains
         economics: NanoDisco trains each agent in 6–55 seconds of wall-clock versus 44+ minutes for
         Disco103 in its own harness for the same interaction count — a 50–300x throughput advantage
         (~6k–42k vs ~94 transitions/s), because NanoDisco's narrow architecture and fused scan
