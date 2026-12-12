@@ -3,11 +3,11 @@
 set -x
 cd /home/ubuntu/repos/nanodisco
 PY=/home/ubuntu/venvs/discorl/bin/python
-export XLA_PYTHON_CLIENT_MEM_FRACTION=0.7
+export XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
 CKPT=${1:-checkpoints/pixelsub_wave.pkl}
 # validate wave checkpoint (std + hidim + catch)
-timeout 1500 $PY bench/fval_v4.py $CKPT 1024 > logs/fval_pixelsub.log 2>&1
-echo "=== fval done"
+timeout 1500 $PY bench/fval_v4.py $CKPT 1024 > logs/fval_pixelsub.log 2>&1 &
+FVALPID=$!
 # pixel probe on wave output (the key question)
 timeout 1500 $PY - <<'PYEOF' > logs/pixel_pixelsub.log 2>&1
 import sys
@@ -25,7 +25,7 @@ art = {"rule": d.get("best_rule") or d["rule"], "memconfig": d["memconfig"]}
 pickle.dump(art, open("/tmp/pixelsub_art.pkl", "wb"))
 out = {}
 for env in ["Freeway-MinAtar", "Breakout-MinAtar", "Asterix-MinAtar", "SpaceInvaders-MinAtar", "MemoryChain-bsuite"]:
-    for seed in (0, 1):
+    for seed in ((0, 1) if env in ("Freeway-MinAtar", "Breakout-MinAtar") else (0,)):
         r = run_bench(env, artifact="/tmp/pixelsub_art.pkl", inner_steps=400, seed=seed)
         vals = [v for _, v, _ in r["curve_interactions_greedyreturn"]]
         out[f"{env}_{seed}"] = {"final": sum(vals[-4:]) / 4, "peak": max(vals)}
@@ -33,5 +33,6 @@ for env in ["Freeway-MinAtar", "Breakout-MinAtar", "Asterix-MinAtar", "SpaceInva
 json.dump(out, open("bench/pixel_pixelsub_probe.json", "w"))
 print("PIXELSUB PROBE DONE", flush=True)
 PYEOF
-echo "=== pixel probe done"
+wait $FVALPID
+echo "=== both done"
 echo ROUND5 CHAIN DONE

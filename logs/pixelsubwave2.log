@@ -1,2 +1,12 @@
 compile groups cma dim 258 pop 24 groups 7 scen/group 4
 initial -0.7010680049657821
+0 center -0.715 eliteval -0.7009 trainmax -0.8571 meanfit -0.9059 sigma 0.0787 best -0.7009 elapsed 360.0
+   advw [0.068 0.069 0.067 0.073 0.07  0.069 0.069 0.2   0.115 0.2  ]
+1 center -0.7154 eliteval -0.7008 trainmax -0.8535 meanfit -0.9007 sigma 0.0775 best -0.7008 elapsed 598.9
+   advw [0.069 0.07  0.068 0.073 0.071 0.07  0.07  0.2   0.115 0.194]
+2 center -0.7343 eliteval -0.7179 trainmax -0.8382 meanfit -0.8878 sigma 0.0765 best -0.7008 elapsed 837.5
+   advw [0.071 0.072 0.07  0.075 0.072 0.072 0.072 0.2   0.113 0.183]
+5 center -0.713 eliteval -0.707 trainmax -0.8576 meanfit -0.9021 sigma 0.0738 best -0.6984 elapsed 1554.2
+   advw [0.07  0.071 0.068 0.074 0.071 0.07  0.071 0.2   0.113 0.192]
+10 center -0.7027 eliteval -0.7016 trainmax -0.8589 meanfit -0.8894 sigma 0.0707 best -0.6834 elapsed 2748.7
+   advw [0.069 0.07  0.067 0.073 0.07  0.07  0.07  0.2   0.113 0.199]
