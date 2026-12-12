@@ -22,6 +22,32 @@ echo "=== pixel bench done"
 # 5. throughput with iterreads
 $PY bench/throughput_bench.py artifacts/nanodisco_rule_v4.pkl --iterreads > logs/tput_v4.log 2>&1
 echo "=== throughput done"
+# 7. catch extended (long-horizon stability)
+$PY - <<'PYEOF' > logs/catch_ext_v4.log 2>&1
+import sys
+sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+sys.path.insert(0, "/home/ubuntu/repos/nanodisco/bench")
+import nanodisco.compilecache as _cc
+_cc.enable()
+from nanodisco import rule_episodic
+rule_episodic.KEY_EMA = True
+import pickle, time, json
+import numpy as np
+from catch_nano_eval import run_catch
+d = pickle.load(open("artifacts/nanodisco_rule_v4.pkl", "rb"))
+rp = d["rule"]; agent = d["agents"]["catch"]; mc = d["memconfig"]
+for seed in (0, 1):
+    t0 = time.time()
+    vals, interactions = run_catch(rp, agent, mc, seed=seed, inner_steps=1900)
+    curve = [(int(i), float(v)) for v, i in zip(vals, interactions) if np.isfinite(v)]
+    finals = [v for _, v in curve[-5:]]
+    print(f"seed {seed}: final5mean {np.mean(finals):.3f} wall {time.time()-t0:.0f}s", flush=True)
+print("CATCH EXT V4 DONE", flush=True)
+PYEOF
+# 8. oracle-gap measure
+$PY bench/diagnose_inner.py 50001 artifacts/nanodisco_rule_v4.pkl > logs/oracle_v4.log 2>&1
+echo "=== oracle done"
+
 echo CHAIN DONE
 # 6. assemble comparison table
 $PY bench/assemble_round4.py > logs/assemble_round4.log 2>&1

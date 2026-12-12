@@ -10,3 +10,8 @@ initial -0.6592076271772385
    advw [0.081 0.081 0.077 0.084 0.081 0.081 0.081 0.434]
 10 center -0.6719 eliteval -0.6513 trainmax -0.8842 meanfit -0.97 sigma 0.0717 best -0.6494 elapsed 3961.2
    advw [0.081 0.081 0.077 0.084 0.082 0.081 0.081 0.434]
+20 center -0.6497 eliteval -0.6375 trainmax -0.9311 meanfit -0.9698 sigma 0.0678 best -0.6315 elapsed 7311.9
+   advw [0.081 0.081 0.077 0.085 0.082 0.08  0.081 0.433]
+30 center -0.6842 eliteval -0.6545 trainmax -0.8272 meanfit -0.9173 sigma 0.0656 best -0.6256 elapsed 10721.0
+   advw [0.081 0.081 0.077 0.085 0.082 0.08  0.081 0.433]
+CORESUB WAVE DONE -0.6256378851830959 seconds 11056.008894205093

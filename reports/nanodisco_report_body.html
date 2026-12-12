@@ -819,7 +819,24 @@ function Report() {
         substrate. The attack generalizes the random-subspace machinery built for qrefine: CMA
         explores a 64-coefficient vector reconstructed through a fixed random projection into
         the full 64,550-dimensional core weight space, scale-calibrated per leaf, with z=0
-        reproducing the bootstrap substrate exactly. ROUND4_CORESUB_RESULT
+        reproducing the bootstrap substrate exactly.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Round-1 result — informative negative:</b> the 30-generation core-substrate wave improved
+        training-mixture fitness twice as fast as any head-only wave (−0.659→−0.626), proving the
+        substrate direction carries real signal — but held-out validation diverged from training
+        fitness: exact regret regressed on nearly every axis (stoch 0.88→1.16, hidim stoch
+        0.68→1.33, catch onset 54k→100k+), worsening monotonically even as mixture fitness rose.
+        Mechanism analysis: adversarial weighting concentrated 43% of pressure on catch (the
+        weakest term), so substrate drift optimized catch-specific structure at breadth cost; and
+        scale-calibrated perturbations at 30% of leaf std are large enough to destabilize refined
+        structure faster than 64 random directions can rebuild it. This is not overfitting to
+        instances (rotation is procedural) but a pressure-allocation failure plus exploration-scale
+        failure. The substrate-shaping hypothesis itself is neither confirmed nor refuted — the
+        correct retest is gentler scale (≤0.1), explicit breadth floors, and possibly covariance
+        adaptation disabled — documented as the round-6 design. The round-4 shipped artifact is
+        therefore the KEY_EMA wave output, which dominates v3 on every high-dimensional axis at
+        standard-geometry parity.
       </Text>
       <Text size={13} style={{marginTop:4}}>
         <b>Audit outcomes — holes checked and cleared:</b> recurrent hidden state correctly resets
