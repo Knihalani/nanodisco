@@ -1,0 +1,17 @@
+<b>Verdict across the full 17-environment suite:</b> quality is genuinely mixed, and the
+        economics are not close. NanoDisco — zero-shot on every one of these environments, 12x smaller,
+        discovered for ~10 GPU-hours — wins clearly on Breakout (Disco103 peaks then collapses to zero),
+        UmbrellaChain, MNISTBandit, and marginally on Asterix and FrozenLake; parity on DiscountingChain,
+        SimpleBandit, DeepSea, CartPole (reward rate is degenerate there — every policy including random
+        scores 1.0), Acrobot and MountainCar (neither system solves sparse-exploration control in this
+        budget). Disco103 wins on Freeway, SpaceInvaders, Seaquest, FourRooms, marginally on Catch-bsuite,
+        and on MemoryChain final — with the critical nuance that NanoDisco reaches 0.165 peak there
+        (66x Disco103's best) within 17k interactions before hole-5 target inversion collapses it, so the
+        final-score comparison measures NanoDisco's instability, not its capability ceiling. Wall-clock,
+        the comparison is uniformly lopsided: NanoDisco trains each agent in 4–30 seconds versus 13–46
+        minutes for Disco103 in its own harness — a 50–400x advantage per environment, before accounting
+        for NanoDisco's zero replay infrastructure. The honest summary:
+        on the quality-per-interaction axis the two systems split the suite, with Disco103 ahead on
+        dense-reward arcade games it was meta-trained on and NanoDisco ahead on memory/structured tasks
+        and collapse-prone games — while on quality-per-GPU-hour, the metric the project optimizes,
+        NanoDisco is ahead on every environment measured, by two to three orders of magnitude.

@@ -16,7 +16,7 @@ for env in sorted(master):
     speedup = (d["wall"] / nw) if (nw and d.get("wall")) else None
     rows.append({
         "env": env, "group": m["group"], "budget": m["budget"] // 1000,
-        "random": m["random"],
+        "random": round(m["random"], 4) if m["random"] is not None else "—",
         "nanoFinal": round(n["final_mean"], 4), "nanoStd": round(n["final_std"], 4),
         "nanoPeak": round(n["peak_mean"], 4),
         "discoFinal": round(d["final"], 4), "discoPeak": round(d["peak"], 4),
