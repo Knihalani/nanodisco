@@ -1,0 +1,8 @@
+compile groups cma dim 258 pop 24 groups 5 scen/group 6
+initial -0.6929428428411483
+E1212 07:58:16.972111    6831 cuda_timer.cc:88] Delay kernel timed out: measured time has sub-optimal accuracy. There may be a missing warmup execution, please investigate in Nsight Systems.
+0 center -0.6983 eliteval -0.6766 trainmax -0.6632 meanfit -0.682 sigma 0.0787 best -0.6766 elapsed 397.0
+1 center -0.6724 eliteval -0.7039 trainmax -0.6613 meanfit -0.6896 sigma 0.0775 best -0.6724 elapsed 630.9
+2 center -0.6746 eliteval -0.6847 trainmax -0.6607 meanfit -0.6895 sigma 0.0764 best -0.6724 elapsed 874.5
+5 center -0.6785 eliteval -0.6752 trainmax -0.7019 meanfit -0.7275 sigma 0.0737 best -0.6724 elapsed 1703.2
+10 center -0.7073 eliteval -0.7003 trainmax -0.6691 meanfit -0.6875 sigma 0.0703 best -0.6724 elapsed 3049.0

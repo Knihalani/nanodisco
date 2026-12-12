@@ -10,12 +10,16 @@ from .core import init_dense, dense, apply_mlp, init_mlp
 
 def init_params(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: int = 16,
                 rank: int = 8, torso=(128,), key_dim: int | None = None, key_mode: int = 1,
-                time_bins: int = 128):
+                time_bins: int = 128, key_src: str = "obs"):
   keys = jax.random.split(rng, 10)
   if key_dim is None:
     key_dim = latent
   head_dim = num_actions + 2 * latent + rank
-  key_obs = init_dense(keys[5], obs_dim, key_dim)
+  # key_src "torso": key memory from torso features rather than raw observations.
+  # Random projections of sparse high-dimensional observations concentrate (keys
+  # collapse to near-identical, measured cos 0.7-0.9 on pixel envs vs 0.22 on MDPs),
+  # destroying memory discrimination; torso features are dense and task-adapted.
+  key_obs = init_dense(keys[5], torso[-1] if key_src == "torso" else obs_dim, key_dim)
   if key_mode == 1:
     # Legacy concatenated keys: keep the phase coordinate out of the state part.
     key_obs = {"w": key_obs["w"].at[-1].set(0.0), "b": key_obs["b"]}
@@ -47,6 +51,7 @@ def init_params(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: i
       "key_version": jnp.asarray(float(key_mode), dtype=jnp.float32),
       "time_code": (jax.random.normal(keys[8], (time_bins, key_dim), dtype=jnp.float32) if key_mode in (2, 3) else jnp.zeros((1, key_dim), dtype=jnp.float32)),
       "key_gate": (jnp.ones((2,), dtype=jnp.float32) if key_mode == 3 else jnp.zeros((1,), dtype=jnp.float32)),
+      "key_src": (jnp.ones((2,), dtype=jnp.float32) if key_src == "torso" else jnp.zeros((1,), dtype=jnp.float32)),
   }
   if key_mode in (2, 3):
     out["time_code"] = out["time_code"] / (jnp.linalg.norm(out["time_code"], axis=-1, keepdims=True) + 1e-6)
@@ -80,7 +85,8 @@ def forward(params, state, obs, num_actions: int):
     # JAX tracers cannot be converted to integers inside jitted callers; use the
     # static shape of time_code as the mode marker instead.  v2 always has >1 rows.
     if params.get("time_code", jnp.zeros((1, 1), dtype=jnp.float32)).shape[0] > 1:
-      base_key = dense(obs, params["key_obs"])
+      key_in = x if params.get("key_src", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1 else obs
+      base_key = dense(key_in, params["key_obs"])
       base_key = base_key / (jnp.linalg.norm(base_key, axis=-1, keepdims=True) + 1e-3)
       phase = jnp.clip(obs[:, -1], 0.0, 1.0)
       tbins = params["time_code"].shape[0]

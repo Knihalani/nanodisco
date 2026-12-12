@@ -1,0 +1,2 @@
+breakout seed0 obs key pairwise cos: mean 0.9217
+breakout seed0 torso key pairwise cos: mean 0.8122

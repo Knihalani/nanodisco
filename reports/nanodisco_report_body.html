@@ -678,6 +678,56 @@ function Report() {
         excels), Breakout doubled to 0.030 final, while SpaceInvaders regressed (0.055 to 0.000 final,
         instability) — mixed but with a qualitative zero-shot win on memory tasks.
       </Text>
+      <Text size={17} className="font-semibold" style={{marginTop:8}}>Improvement program round 3: weak-point attacks</Text>
+      <Text size={13}>
+        <b>Extended-horizon stability validated (positive result):</b> at 600 updates — 4x the
+        meta-training horizon — the v3 rule shows no collapse: stochastic regret 0.64 and noisy 0.74,
+        both still improving past their K300 values; deterministic drifts slowly upward (1.7→2.08)
+        but does not collapse. In-distribution long-horizon stability is solved.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Memory capacity is the instability fix — the biggest weak-point win of this round:</b>
+        widening slot memory 1024→2048 (a runtime configuration change, same weights, zero
+        retraining) does three things at once. (1) Finite-MDP quality improves at essentially
+        every horizon in full 3-seed validation: deterministic K150 1.75 vs 1.97, K300 1.70 vs
+        1.80; stochastic K300 0.66 vs 0.83, K600 0.50 vs 0.64; noisy K150 1.07 vs 1.19,
+        K300 0.80 vs 0.85 — with K150 stochastic a wash (0.98 vs 0.95). (2) Long-horizon drift is
+        halved or eliminated (K600 det 1.83 vs 2.08). (3) Most strikingly, the extended-Catch
+        instability is largely fixed: past 500k interactions, mean greedy return rises to
+        0.89–0.96 (from 0.62–0.82) and the collapse dips shallow from 0.25–0.28 to 0.38–0.69,
+        with both seeds reaching a perfect 1.000 final — memory interference in a saturated
+        1024-slot buffer was the instability mechanism, not a fundamental rule defect.
+        <b>Honest cost:</b> early Catch competence is slightly slower at 2048 slots — seed 1 onset
+        31k vs 16k interactions and K150 final 0.625 vs 0.875 (seed 0 unchanged) — so 1024 slots
+        remains the better short-horizon configuration, while 2048 is strictly better for
+        long-horizon deployment. The 1024-slot shipping point was a throughput-era choice;
+        quality-first deployments should now ship 2048. Measured throughput cost is modest
+        (~15–20% at batch 64 under contention; clean batch-512 numbers pending uncontended
+        measurement) — the quality trade is decisively worth it. Pixel-env impact of the wider
+        memory is neutral (Breakout identical, MemoryChain peak improves 0.043→0.083) — consistent
+        with the key-collapse diagnosis: pixel memory is limited by key discrimination, not
+        capacity.
+      </Text>
+      <Text size={13} style={{marginTop:4}}>
+        <b>Pixel-env weakness root-caused (debugging result):</b> memory keys are frozen random
+        projections of the observation input by design (echo-state style — diverse by construction
+        for one-hot-like inputs). Measured final-memory key statistics explain the pixel instability:
+        in healthy MDP deployment, pairwise key cosine similarity averages 0.22 (good discrimination);
+        in pixel deployment it averages 0.71–0.92 — random projections of sparse high-dimensional
+        frames concentrate by measure, so the memory cannot discriminate states and retrieval is
+        near-uniform over near-identical keys. Even the pixel seeds that do learn do so with crippled
+        memory. The candidate fix — keying memory from the agent's torso features rather than raw observations — was
+        implemented and tested zero-shot. Result: mechanistically insufficient and empirically mixed.
+        Torso keys are still collapsed (mean pairwise cosine 0.81 versus 0.92 raw-obs, both far from
+        the healthy 0.22) because measure concentration is not specific to raw pixels: any input with
+        a dominant shared component produces concentrated random projections, and torso features of
+        mostly-zero frames cluster near a constant vector. Deployment quality mirrored the ambiguity
+        (Breakout final 0.033 vs 0.023 with one fewer collapsed seed; Freeway and MemoryChain finals
+        unchanged or worse though MemoryChain peak rose 0.043→0.126). The correct fix is key-space
+        centering/whitening or learned orthogonalization — an architecture revision for the next
+        discovery round, now with a precise mechanistic specification: keys must be
+        concentration-resistant, not merely better-sourced.
+      </Text>
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
         The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing

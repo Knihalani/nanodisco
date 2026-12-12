@@ -1,0 +1,8 @@
+breakout seed0 memory keys: ['clock', 'ptr', 'slot_key', 'slot_mass', 'slot_val', 'vec']
+breakout seed0 slot_key shape (32, 1024, 64) mass shape (32, 1024)
+breakout seed0 key pairwise cos: mean 0.9217 max 1.0000 min -0.3582
+breakout seed0 mass: mean 0.399 frac>0.1 0.956
+breakout seed7 memory keys: ['clock', 'ptr', 'slot_key', 'slot_mass', 'slot_val', 'vec']
+breakout seed7 slot_key shape (32, 1024, 64) mass shape (32, 1024)
+breakout seed7 key pairwise cos: mean 0.7072 max 1.0000 min -0.4983
+breakout seed7 mass: mean 0.398 frac>0.1 0.956
