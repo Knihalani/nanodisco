@@ -1,0 +1,5 @@
+theta 2.0 rate -4.0: {'det': 1.78, 'stoch': 1.03, 'noisy': 1.34}
+theta 0.9 rate -1.5: {'det': 1.88, 'stoch': 1.02, 'noisy': 1.41}
+theta 0.7 rate -1.5: {'det': 2.76, 'stoch': 1.53, 'noisy': 1.74}
+theta 0.5 rate -1.0: {'det': 6.07, 'stoch': 3.21, 'noisy': 3.82}
+theta 0.9 rate -3.0: {'det': 2.47, 'stoch': 1.13, 'noisy': 1.31}

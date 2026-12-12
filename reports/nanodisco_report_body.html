@@ -500,7 +500,18 @@ function Report() {
         slot and its mass accumulates. Init is behaviour-neutral (match threshold above achievable
         similarity) — verified bit-identical regression — and the threshold/rate scalars join the
         blackbox discovery subspace so discovery decides how much evidence integration to use.
-        ACCUM_RESULT
+        <b>Result: negative, mechanistically informative.</b> A post-hoc ablation sweep (the
+        decisive cheap experiment, independent of discovery speed) shows monotonically increasing harm
+        as accumulation strengthens: control det/stoch/noisy 1.78/1.03/1.34; theta 0.9 1.88/1.02/1.41;
+        theta 0.7 2.76/1.53/1.74; theta 0.5 6.07/3.21/3.82. The interpretation rounds out the picture
+        that began with the hard-NN failure: evidence integration in this architecture happens at READ
+        time through the softmax mixture, and the readout network is trained to integrate the raw
+        sequence of individual writes. Averaging writes at write-time destroys the per-transition
+        information the readout uses — lossy compression before the learned integration — and mass
+        accumulation distorts the attention weighting. Discovery had, in effect, already found the
+        correct division of labour: overwrite writes + softmax-read integration. The negative result
+        validates the existing design rather than replacing it. (The parallel oracle-gap attack —
+        iterative read-out refinement — remains shipped machinery pending discovery budget.)
       </Text>
       <Text size={13} style={{marginTop:4}}>
         <b>Iterative-inference readout (machinery shipped, validation pending):</b> informed by the
@@ -516,7 +527,21 @@ function Report() {
         current rule is EMA-tracked each generation, and selection pressure concentrates on groups
         where the rule is weakest (tempered softmax with a uniform floor — pure adversarial weighting
         collapses degenerately onto a single group, destroying breadth pressure; the floor was a
-        necessary fix found in smoke testing). ADVWAVE_RESULT
+        necessary fix found in smoke testing). The validation wave (30+ generations from v2) produced a strictly better artifact on every
+        measured axis — K150 det 1.99 / stoch 0.95 / noisy 1.19 (v2: 2.56/1.29/1.56), K300 stoch 0.72 /
+        noisy 0.81 (v2: 0.83/1.05), catch positive within 15.9k interactions on both seeds (v2:
+        16-31k). Notably, the adversarial weights autonomously concentrated on the manyact cell
+        (weight 0.34 of 1.0) — independently rediscovering the known weakest cell without being told.
+        Attribution caveat: the wave combines adversarial weighting with plain additional polish
+        compute; the mechanism validation (correct weakness identification) is clean, but the quality
+        gain cannot be credited to adversarial weighting alone without a uniform control arm. Breadth
+        validation across the 30-cell heldout suite: normalised regret 0.200 (v2: 0.260) with wins in
+        30/30 cells versus tuned REINFORCE (raw mean 2.13 vs 9.33); the manyact weakness itself is
+        much reduced (det 2.78 vs PG 16.44; v2-era was 4.87). Pixel-env zero-shot transfer also moved:
+        MemoryChain-bsuite jumped from -0.002 to 0.112 mean final reward-rate (Disco103 manages 0.0025
+        on the same budget — a memory task where the episodic-memory architecture now legitimately
+        excels), Breakout doubled to 0.030 final, while SpaceInvaders regressed (0.055 to 0.000 final,
+        instability) — mixed but with a qualitative zero-shot win on memory tasks.
       </Text>
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>

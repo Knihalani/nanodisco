@@ -1,0 +1,35 @@
+base16     det          nano  1.55 | pg 11.54 | nolearn 17.38
+base16     stoch        nano  0.47 | pg  5.52 | nolearn  7.86
+base16     noisy        nano  1.06 | pg  5.94 | nolearn  7.22
+base16     sparse       nano  0.61 | pg  2.01 | nolearn  2.82
+base16     sparse_noisy nano  0.93 | pg  2.52 | nolearn  2.58
+base16     det_dense    nano  4.19 | pg 10.02 | nolearn 24.92
+chainlike  det          nano  3.51 | pg 20.73 | nolearn 23.76
+chainlike  stoch        nano  1.24 | pg  9.78 | nolearn 10.28
+chainlike  noisy        nano  1.76 | pg 10.11 | nolearn 10.71
+chainlike  sparse       nano  1.07 | pg  3.28 | nolearn  3.65
+chainlike  sparse_noisy nano  1.52 | pg  3.76 | nolearn  3.63
+chainlike  det_dense    nano  5.59 | pg 19.09 | nolearn 34.81
+fewact     det          nano  0.94 | pg  2.80 | nolearn  5.38
+fewact     stoch        nano  0.26 | pg  2.18 | nolearn  3.81
+fewact     noisy        nano  0.30 | pg  2.02 | nolearn  2.85
+fewact     sparse       nano  0.24 | pg  0.49 | nolearn  1.23
+fewact     sparse_noisy nano  0.21 | pg  0.47 | nolearn  0.93
+fewact     det_dense    nano  1.70 | pg  4.46 | nolearn 11.53
+manyact    det          nano  2.78 | pg 16.44 | nolearn 21.01
+manyact    stoch        nano  1.13 | pg 10.40 | nolearn 12.76
+manyact    noisy        nano  1.21 | pg 11.13 | nolearn 12.86
+manyact    sparse       nano  1.33 | pg  4.69 | nolearn  5.17
+manyact    sparse_noisy nano  1.42 | pg  3.52 | nolearn  4.41
+manyact    det_dense    nano  3.92 | pg 25.35 | nolearn 26.20
+biglong    det          nano  5.48 | pg 26.28 | nolearn 31.32
+biglong    stoch        nano  2.21 | pg 11.03 | nolearn 12.85
+biglong    noisy        nano  3.09 | pg 12.84 | nolearn 13.74
+biglong    sparse       nano  1.95 | pg  3.91 | nolearn  4.41
+biglong    sparse_noisy nano  1.93 | pg  4.22 | nolearn  4.24
+biglong    det_dense    nano 10.15 | pg 33.48 | nolearn 46.49
+
+normalised regret (fraction of no-learning scale): nano 0.200 pg 0.766
+raw means: nano 2.13 pg 9.33
+nano beats pg in 30/30 group-family cells
+total 1836s
