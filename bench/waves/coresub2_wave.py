@@ -24,6 +24,5 @@ snap, info = cma_refine_groups(
     batch=24, scen_per_group=6, pop=24, iters=60, inner_steps=150,
     pi_scale_pieces=pi_scale_pieces, adversarial=True, include_catch=True, log=True, seed=333,
     groups=groups, core_subspace_dim=64, core_scale=0.1,
-    pixel_envs=("Freeway-MinAtar", "Breakout-MinAtar"), pixel_inner_steps=60,
     out_path="checkpoints/coresub2_wave.pkl", time_limit=3.5*3600)
 print("CORESUB2 WAVE DONE", info["best"], "seconds", info["seconds"], flush=True)

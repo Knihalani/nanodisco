@@ -429,8 +429,24 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # first having to amplify or decompress it.
   direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)
   gain_input = r
-  if params["pi_gain"]["w"].shape[0] == r.shape[-1] + 1:
+  gw = params["pi_gain"]["w"].shape[0]
+  if gw >= r.shape[-1] + 1:
     gain_input = jnp.concatenate([r, jnp.broadcast_to(clk1[None, :, None], r.shape[:-1] + (1,))], axis=-1)
+  if gw >= r.shape[-1] + 5:
+    # Contrast/saturation statistics for confidence-attenuated target magnitudes.
+    # Mechanism (hole-5): pi_raw is mean-centered across actions, so target
+    # direction always carries full contrast even when the true action-value
+    # differences have vanished at policy saturation — small retrieval noise is
+    # amplified into full-strength wrong directions.  Giving the gain direct
+    # access to value contrast and retrieval confidence lets discovery learn to
+    # attenuate targets exactly when the evidence saturates.  New weight rows
+    # are zero-filled at introduction, so behaviour is unchanged until trained.
+    std_val_new = jnp.std(val_score_new, axis=-1)
+    mean_conf = jnp.mean(conf_new, axis=-2)[..., 0] if conf_new.ndim == 4 else jnp.mean(conf_new, axis=-1)[..., 0]
+    sat = (max_scalar - mean_scalar)
+    clk_b = jnp.broadcast_to(clk1[None, :, None], r.shape[:-1] + (1,))
+    stats = jnp.stack([std_val_new, mean_conf, sat, conf_scalar], axis=-1)
+    gain_input = jnp.concatenate([r, clk_b, stats], axis=-1)
   gain = jax.nn.softplus(dense(gain_input, params["pi_gain"]))[..., 0]
   pi = gain[..., None] * direction
 

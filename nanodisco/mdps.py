@@ -102,6 +102,115 @@ def init_stochastic(batch_size: int, num_states: int = 16, num_actions: int = 4,
   }
 
 
+def init_goal(batch_size: int, num_states: int = 16, num_actions: int = 4,
+              horizon: int = 20, obs_dim: int = 24, seed: int = 0,
+              embed_mode: str = "unit", num_goals: int = 1,
+              distractor_density: float = 0.0, step_cost: float = 0.0,
+              concentration: float = 2.0, stochastic: bool = False):
+  """Sparse delayed-reward navigation MDPs: a small number of treasure states
+  pay +1 for any action taken while occupying them; every other (state, action)
+  pair is barren apart from small distractor rewards and an optional step cost.
+  Optimal behaviour is pure delayed credit assignment — navigate to the nearest
+  treasure state through rewardless transitions and stay — which the ordinary
+  immediate-reward families never require.  Instances are procedural and random
+  in transitions, goal placement and distractors, so the family trains the
+  general capability rather than any particular layout."""
+  rng = np.random.default_rng(seed)
+  if stochastic:
+    alpha = concentration * np.ones(num_states, dtype=np.float32)
+    probs = rng.dirichlet(alpha, size=(batch_size, num_states, num_actions)).astype(np.float32)
+    transition, probs_out = None, jnp.array(probs)
+  else:
+    base_perm = np.stack([rng.permutation(num_states) for _ in range(batch_size)])
+    transition = np.empty((batch_size, num_states, num_actions), dtype=np.int32)
+    for b in range(batch_size):
+      for a in range(num_actions):
+        transition[b, :, a] = base_perm[b] if a == 0 else rng.integers(0, num_states, size=num_states)
+    probs_out = None
+  reward = np.zeros((batch_size, num_states, num_actions), dtype=np.float32)
+  for b in range(batch_size):
+    goals = rng.choice(num_states, size=min(num_goals, num_states), replace=False)
+    reward[b, goals, :] = 1.0
+    if distractor_density > 0:
+      mask = (rng.random((num_states, num_actions)) < distractor_density)
+      mask[goals, :] = False
+      reward[b] += mask * rng.uniform(0.05, 0.25, size=(num_states, num_actions)).astype(np.float32)
+    if step_cost > 0:
+      reward[b] -= step_cost
+      reward[b, goals, :] += step_cost  # treasure pays net positive
+  embed = make_embed(rng, batch_size, num_states, obs_dim, embed_mode)
+  return {
+      "batch_size": batch_size,
+      "num_states": num_states,
+      "num_actions": num_actions,
+      "horizon": horizon,
+      "obs_dim": obs_dim + 1,
+      "transition": jnp.array(transition) if transition is not None else None,
+      "transition_probs": probs_out,
+      "reward": jnp.array(reward),
+      "reward_noise": 0.0,
+      "embed": jnp.array(embed),
+  }
+
+
+def init_chain(batch_size: int, num_states: int = 16, num_actions: int = 4,
+               horizon: int = 20, obs_dim: int = 24, seed: int = 0,
+               embed_mode: str = "unit", chain_len: int = 6,
+               slip: float = 0.0, scramble: bool = True):
+  """Needle/chain MDPs with procedural DeepSea-like exploration structure.
+  States 0..chain_len-1 form an ordered chain; action `fwd` (per-lane random)
+  advances along the chain (with probability 1-slip), every other action resets
+  to the start (or scrambles).  States beyond the chain are rewardless noise.
+  Reward +1 exists only in the final chain state, which random play reaches
+  with probability ~(1/num_actions)**chain_len per episode — genuinely sparse,
+  temporally delayed credit assignment.  Everything about the instance (which
+  action is forward, slip, chain length, embedding) is procedural and random,
+  so the family trains general value-backpropagation along rewardless action
+  sequences, never any particular layout."""
+  rng = np.random.default_rng(seed)
+  transition = np.empty((batch_size, num_states, num_actions), dtype=np.int32)
+  fwd_action = rng.integers(0, num_actions, size=batch_size)
+  for b in range(batch_size):
+    for s in range(num_states):
+      for a in range(num_actions):
+        if a == fwd_action[b] and s < chain_len - 1:
+          transition[b, s, a] = s + 1
+        elif a == fwd_action[b] and s >= chain_len - 1:
+          transition[b, s, a] = s  # absorbing tail
+        else:
+          transition[b, s, a] = 0  # any deviation resets to the chain start
+  reward = np.zeros((batch_size, num_states, num_actions), dtype=np.float32)
+  for b in range(batch_size):
+    reward[b, chain_len - 1, fwd_action[b]] = 1.0  # only the precise final action pays
+  embed = make_embed(rng, batch_size, num_states, obs_dim, embed_mode)
+  env = {
+      "batch_size": batch_size,
+      "num_states": num_states,
+      "num_actions": num_actions,
+      "horizon": horizon,
+      "obs_dim": obs_dim + 1,
+      "transition": jnp.array(transition),
+      "transition_probs": None,
+      "reward": jnp.array(reward),
+      "reward_noise": 0.0,
+      "embed": jnp.array(embed),
+  }
+  if slip > 0:
+    # probabilistic forward motion: fraction slip of the forward mass falls back to start
+    probs = np.zeros((batch_size, num_states, num_actions, num_states), dtype=np.float32)
+    tr = np.array(transition)
+    for b in range(batch_size):
+      for s in range(num_states):
+        for a in range(num_actions):
+          probs[b, s, a, tr[b, s, a]] += 1.0
+          if a == fwd_action[b] and s < chain_len - 1 and slip > 0:
+            probs[b, s, a, tr[b, s, a]] -= slip
+            probs[b, s, a, 0] += slip
+    env["transition"] = None
+    env["transition_probs"] = jnp.array(probs)
+  return env
+
+
 def reset(rng, env):
   b = env["batch_size"]
   keys = jax.random.split(rng, b)

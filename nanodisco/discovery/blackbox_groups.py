@@ -31,7 +31,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                       time_limit=None, out_path=None, log=True, seed=0,
                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
-                      core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60):
+                      core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
+                      families=None):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -287,7 +288,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     out = {}
     for gi, g in enumerate(groups):
       arrays, qtab, vtab, init_obs = make_group_batch(
-          200000 + 917 * rotate + 13 * gi + seed * 7919, g, scen_per_group, batch)
+          200000 + 917 * rotate + 13 * gi + seed * 7919, g, scen_per_group, batch, families=families)
       T = g["horizon"]
       rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi), (scen_per_group, K, T))
       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
@@ -300,7 +301,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   # Fixed validation batches (heldout-ish within-run comparison) for center/elite tracking.
   val_envs = {}
   for gi, g in enumerate(groups):
-    arrays, qtab, vtab, init_obs = make_group_batch(1000 + 13 * gi, g, scen_per_group, batch)
+    arrays, qtab, vtab, init_obs = make_group_batch(1000 + 13 * gi, g, scen_per_group, batch, families=families)
     T = g["horizon"]
     rngs = jax.random.split(jax.random.PRNGKey(888 + gi), (scen_per_group, K, T))
     val_envs[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)

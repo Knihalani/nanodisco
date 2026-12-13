@@ -42,6 +42,18 @@ HIGHDIM_GROUPS = (
 FAMILIES = ("det", "stoch", "noisy", "sparse", "sparse_noisy", "det_dense")
 
 
+def _det_to_probs(e, batch, num_states, num_actions):
+  if e.get("transition") is not None:
+    tr = np.array(e["transition"])
+    oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
+    for b in range(batch):
+      for st in range(num_states):
+        for a in range(num_actions):
+          oh[b, st, a, tr[b, st, a]] = 1.0
+    e["transition"] = None
+    e["transition_probs"] = jnp.array(oh)
+  return e
+
 def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=16, embed_mode="unit"):
   if family == "det":
     e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
@@ -77,6 +89,30 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
                              concentration=1.0, reward_noise=0.15, reward_density=0.06, embed_mode=embed_mode)
+  elif family == "goal":
+    e = mdps.init_goal(batch, num_states, num_actions, horizon, 24, seed,
+                       embed_mode=embed_mode, num_goals=1,
+                       distractor_density=0.05, step_cost=0.0)
+    return _det_to_probs(e, batch, num_states, num_actions)
+  elif family == "goal_hard":
+    e = mdps.init_goal(batch, num_states, num_actions, horizon, 24, seed,
+                       embed_mode=embed_mode, num_goals=1,
+                       distractor_density=0.1, step_cost=0.02)
+    return _det_to_probs(e, batch, num_states, num_actions)
+  elif family == "goal_stoch":
+    return mdps.init_goal(batch, num_states, num_actions, horizon, 24, seed,
+                          embed_mode=embed_mode, num_goals=2,
+                          distractor_density=0.05, stochastic=True)
+
+  elif family == "chain":
+    e = mdps.init_chain(batch, num_states, num_actions, horizon, obs_dim,
+                        seed, embed_mode=embed_mode, chain_len=4 + (seed % 3), slip=0.0)
+    return _det_to_probs(e, batch, num_states, num_actions)
+  elif family == "chain_hard":
+    e = mdps.init_chain(batch, num_states, num_actions, horizon, obs_dim,
+                        seed, embed_mode=embed_mode, chain_len=6 + (seed % 3), slip=0.15)
+    return _det_to_probs(e, batch, num_states, num_actions)
+
   else:  # sparse_noisy
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
@@ -84,8 +120,9 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
   return e
 
 
-def make_group_batch(seed, group_cfg, scen, batch, families=FAMILIES, obs_dim=16):
+def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16):
   """One shape-homogeneous group: `scen` scenario batches cycling families."""
+  families = families or FAMILIES
   env_list = []
   for i in range(scen):
     family = families[i % len(families)]
