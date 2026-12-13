@@ -1160,6 +1160,22 @@ function Report() {
 render(<Report />);
 </script>
 
+      
+      <h3>Substrate update: every parameter end-to-end trained — v8 artifact</h3>
+      <p>All 64,792 parameters of the rule — heads <em>and</em> substrate — have now been end-to-end
+      shaped by constrained phased discovery: val_in (34k params, 52% of the rule), pi_in, memory
+      write formation, retrieval mixing, then head re-polish. Hole-zero is structurally closed.
+      Results: first perfect stable catch (final = peak = 0.110 both seeds, vs Disco103 final 0.019),
+      best-ever needle chain4 regret (3.19), Breakout final 4.7x better than v7, std/hidim exact
+      regret at best-tier. Full 17-environment benchmark, nano zero-shot, Disco103 in its own harness:</p>
+      <table><tr><th>Environment</th><th>NanoDisco v8 final (mean±std)</th><th>Nano peak</th><th>Disco103 final</th><th>Disco peak</th><th>Nano wall</th><th>Speedup</th></tr><tr><td>Acrobot-v1</td><td>-1.0000 ± 0.0000</td><td>-1.0000</td><td>-0.9953</td><td>-0.9887</td><td>6s</td><td>142x</td></tr><tr><td>Asterix-MinAtar</td><td>0.0052 ± 0.0006</td><td>0.0073</td><td>0.0053</td><td>0.0088</td><td>22s</td><td>126x</td></tr><tr><td>Breakout-MinAtar</td><td>0.0271 ± 0.0162</td><td>0.0670</td><td>0.0581</td><td>0.0775</td><td>6s</td><td>467x</td></tr><tr><td>CartPole-v1</td><td>1.0000 ± 0.0000</td><td>1.0000</td><td>1.0000</td><td>1.0000</td><td>8s</td><td>95x</td></tr><tr><td>Catch-bsuite</td><td>0.1100 ± 0.0000</td><td>0.1100</td><td>0.0194</td><td>0.1100</td><td>5s</td><td>206x</td></tr><tr><td>DeepSea-bsuite</td><td>-0.0005 ± 0.0000</td><td>-0.0005</td><td>0.0000</td><td>0.0000</td><td>5s</td><td>576x</td></tr><tr><td>DiscountingChain-bsuite</td><td>0.0105 ± 0.0005</td><td>0.0110</td><td>0.0102</td><td>0.0110</td><td>7s</td><td>154x</td></tr><tr><td>FourRooms-misc</td><td>0.0001 ± 0.0001</td><td>0.0003</td><td>0.0006</td><td>0.0012</td><td>7s</td><td>113x</td></tr><tr><td>Freeway-MinAtar</td><td>0.0032 ± 0.0032</td><td>0.0048</td><td>0.0094</td><td>0.0125</td><td>15s</td><td>183x</td></tr><tr><td>FrozenLake-misc</td><td>0.0055 ± 0.0010</td><td>0.0073</td><td>0.0044</td><td>0.0075</td><td>6s</td><td>124x</td></tr><tr><td>MNISTBandit-bsuite</td><td>-0.7271 ± 0.0105</td><td>-0.7152</td><td>-0.7987</td><td>-0.7925</td><td>16s</td><td>64x</td></tr><tr><td>MemoryChain-bsuite</td><td>0.0000 ± 0.0073</td><td>0.0788</td><td>0.0025</td><td>0.0025</td><td>4s</td><td>632x</td></tr><tr><td>MountainCar-v0</td><td>-1.0000 ± 0.0000</td><td>-1.0000</td><td>-1.0000</td><td>-1.0000</td><td>3s</td><td>228x</td></tr><tr><td>Seaquest-MinAtar</td><td>0.0001 ± 0.0001</td><td>0.0008</td><td>0.0006</td><td>0.0012</td><td>31s</td><td>35x</td></tr><tr><td>SimpleBandit-bsuite</td><td>0.4984 ± 0.0043</td><td>0.4993</td><td>0.5022</td><td>0.5119</td><td>10s</td><td>107x</td></tr><tr><td>SpaceInvaders-MinAtar</td><td>0.0000 ± 0.0000</td><td>0.1100</td><td>0.1162</td><td>0.1650</td><td>7s</td><td>411x</td></tr><tr><td>UmbrellaChain-bsuite</td><td>-0.0003 ± 0.0002</td><td>-0.0003</td><td>-0.0237</td><td>0.0100</td><td>9s</td><td>117x</td></tr></table>
+      <p>Honest caveats: the MemoryChain inversion suppression — v7's headline — was traded away during
+      substrate shaping, because inversion is not measured in the discovery fitness mixture and nothing
+      protected it. The program lesson is precise: mechanism protection must live inside the fitness
+      function. v7 remains the best artifact for memory-dependent tasks (MemoryChain 0.165 = 66x
+      DiscoRL sustained, both seeds) and both artifacts ship. Sparse-exploration control environments
+      remain unsolved by both systems.</p>
+
       <h3>Day-2 update: target inversion suppressed — v7 artifact</h3>
       <p>The morning-after program attacked the inversion amplifier directly and landed the fix.
       The round-11 joint wave failed but produced the diagnosis: the contrast-direction mechanism was
