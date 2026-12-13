@@ -1159,3 +1159,33 @@ function Report() {
 
 render(<Report />);
 </script>
+
+      <h3>Day-2 update: target inversion suppressed — v7 artifact</h3>
+      <p>The morning-after program attacked the inversion amplifier directly and landed the fix.
+      The round-11 joint wave failed but produced the diagnosis: the contrast-direction mechanism was
+      <em>scale-inert</em> — memory values operate at magnitude ~5, so <code>pi/(1+rms) ≈ pi/rms</code>,
+      identical to the old normalization. Corrected to scale-4, inversion suppression was measured for
+      the first time: MemoryChain performance 0.165 sustained through 96 chunks with no collapse.
+      The mechanism interpretation refined in the process: inversion is direction-quality driven —
+      unit-renormalized noise directions were the amplifier; scale-matched normalization keeps
+      low-contrast directions small relative to high-contrast ones.</p>
+      <p>The discovery method pivot validated in the same run: constrained phased discovery
+      (gain/contrast pathway, then write gate/decay, then output heads — small parameter groups in
+      sequence) improved multiple axes <em>without trading others</em>, unlike all five joint waves before it.
+      The resulting v7 artifact (<code>artifacts/nanodisco_rule_v7.pkl</code>, self-contained architecture):</p>
+      <table>
+        <tr><th>Axis</th><th>v7</th><th>v5</th><th>v4</th><th>Disco103</th></tr>
+        <tr><td>MemoryChain final, both seeds</td><td><strong>0.165 sustained</strong></td><td>collapse</td><td>collapse</td><td>0.0025</td></tr>
+        <tr><td>hidim K150 stoch regret</td><td><strong>0.87</strong></td><td>1.18</td><td>0.68</td><td>—</td></tr>
+        <tr><td>hidim K150 det / noisy</td><td>2.91 / 1.15</td><td>3.29 / 1.16</td><td>2.69 / 0.90</td><td>—</td></tr>
+        <tr><td>std det regret K150 / K300</td><td>1.69 / 1.84</td><td>1.68 / 1.90</td><td>1.80 / 1.87</td><td>—</td></tr>
+        <tr><td>Catch-bsuite peak</td><td>0.110</td><td>—</td><td>—</td><td>0.110</td></tr>
+        <tr><td>needle chain4 regret</td><td>4.4–5.2</td><td>5.4</td><td>4.6–6.4</td><td>—</td></tr>
+      </table>
+      <p>Honest costs: fval-catch finals regressed moderately vs v5 (0.28 vs 0.44–0.50); needle chain
+      lengths 6/8 remain unsolved (~11–12 regret) — the delayed-credit hole is dented, not cracked;
+      sparse-exploration control environments remain unsolved by both systems. MemoryChain sustained
+      performance is 66x DiscoRL's best, and the inversion mechanism — the single largest quality
+      blocker identified in the whole program — now has a validated architectural fix.</p>
+
+      
