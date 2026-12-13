@@ -45,7 +45,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   K = inner_steps
 
   keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
+  # scalar trainables that may be absent from the base artifact: zero-init means
+  # z=0 reproduces the base rule exactly, so adding them to a phase is risk-free.
+  SCALAR_DEFAULTS = {"nov_gain": 0.0}
   init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule and k in keys_to_train}
+  for k in keys_to_train:
+    if k not in init_heads and k in base_rule:
+      init_heads[k] = base_rule[k]
+    elif k not in init_heads and k in SCALAR_DEFAULTS:
+      init_heads[k] = jnp.float32(SCALAR_DEFAULTS[k])
   init_heads["pi_scale_group"] = jnp.ones((len(pi_scale_pieces),), dtype=jnp.float32)
   init_heads["key_scale_group"] = jnp.ones((key_scale_groups,), dtype=jnp.float32)
   # Optional random-subspace search over the iterative-refinement readout
@@ -234,7 +242,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     # weighting treats these terms fairly.  Ranking within a generation is
     # scale-invariant; the constants only affect cross-term weighting.
     PIXREF = {"Freeway-MinAtar": (0.0001, 0.02), "Breakout-MinAtar": (0.040, 0.10),
-              "Asterix-MinAtar": (0.010, 0.02), "SpaceInvaders-MinAtar": (0.073, 0.20)}
+              "Asterix-MinAtar": (0.010, 0.02), "SpaceInvaders-MinAtar": (0.073, 0.20),
+              "MemoryChain-bsuite": (0.0, 0.16), "Catch-bsuite": (0.0, 0.11),
+              "Seaquest-MinAtar": (0.004, 0.02), "UmbrellaChain-bsuite": (0.0, 0.05)}
     for pname in pixel_envs:
       penv = pixelenvs.make_env(pname, batch, 20)
       PA = penv["num_actions"]

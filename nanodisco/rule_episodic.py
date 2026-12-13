@@ -250,6 +250,19 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   slot_key = memory["slot_key"]
   slot_val = memory["slot_val"]
   slot_mass = memory["slot_mass"]
+  # Episodic novelty: 1 - max cosine similarity of each write key to live memory
+  # content.  Used as an intrinsic-reward bonus in value formation (params["nov_gain"]),
+  # giving the rule an exploration prior shaped entirely by discovery.  Cost is one
+  # einsum already cheap relative to per-action retrieval.
+  _nov_gain = params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0
+  if isinstance(_nov_gain, jnp.ndarray) or _nov_gain != 0.0:
+    _wsim_n = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
+    _live_slots = (slot_mass.astype(jnp.float32) > 1e-6)[None, :, :]
+    _wsim_n = jnp.where(_live_slots, _wsim_n, -1.0)
+    novelty = 1.0 - jnp.max(_wsim_n, axis=-1)  # (T,B)
+  else:
+    novelty = jnp.zeros_like(rewards)
+
   batch = write_key.shape[1]
   steps = write_key.shape[0]
   slots = slot_key.shape[1]
@@ -344,7 +357,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   state_key = agent_out.get("state_key", agent_out["z"][:, :, 0, :])
   next_state_key = jnp.concatenate([state_key[1:], jnp.zeros_like(state_key[:1])], axis=0)
   next_state_key = next_state_key * live
-  value_inputs = [r, z_taken, rewards[..., None], next_state_key, current_prior, next_prior]
+  value_inputs = [r, z_taken, (rewards + (params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0) * novelty)[..., None], next_state_key, current_prior, next_prior]
   width = params["val_in"]["w"].shape[0]
   if width >= rank + latent + state_key.shape[-1] + 1 + 4 * value_dim:
     next_actions = jnp.concatenate([actions[1:], jnp.zeros_like(actions[:1])], axis=0)
