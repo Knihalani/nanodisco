@@ -14,6 +14,7 @@ from nanodisco import agent as compact_agent, mdps
 
 path = sys.argv[1] if len(sys.argv) > 1 else "artifacts/nanodisco_rule_v4.pkl"
 d = pickle.load(open(path, "rb"))
+rule_episodic.apply_artifact_arch(d)
 rp = d.get("best_rule") or d["rule"]
 
 results = {}

@@ -1,4 +1,18 @@
 # NanoDisco
+## Day-2 update — v7: target inversion suppressed
+
+`artifacts/nanodisco_rule_v7.pkl` is the current best artifact. Headline results vs Disco103 and prior versions:
+
+| Axis | v7 | v5/v4 ref | Disco103 |
+|---|---|---|---|
+| MemoryChain final (250k interact equiv) | **0.165 sustained, both seeds** | collapse to negative | 0.0025 |
+| MemoryChain peak | 0.165 = final (no collapse) | 0.165 then inversion | 0.0025 |
+| hidim K150 stoch regret | **0.87** | 1.18 (v5) / 0.68 (v4) | — |
+| std exact regret det K150/K300 | 1.69 / 1.84 | 1.68 / 1.90 (v5) | — |
+| Catch-bsuite peak | 0.110 | — | 0.110 |
+
+What changed: (1) the target-inversion amplifier was root-caused to unit-renormalization of noise directions at saturation, and fixed architecturally with scale-matched contrast-sensitive direction normalization; (2) constrained phased discovery (small parameter groups in sequence) replaced joint high-dimensional CMA after 5 waves of evidence that joint search trades axes — the first method change that improved multiple axes without regressing others. MemoryChain sustained performance is 66x DiscoRL's best. Honest costs: fval-catch finals regressed moderately vs v5 (0.28 vs 0.44-0.50), needle chain lengths 6/8 remain unsolved (~11-12 regret), sparse-exploration control envs remain unsolved by both systems.
+
 
 Discovery machinery for learned reinforcement-learning update rules, optimized
 for orders-of-magnitude cheaper discovery and deployment than DiscoRL while

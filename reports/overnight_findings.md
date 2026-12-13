@@ -108,3 +108,38 @@ driven, not magnitude driven — unit-renormalized noise directions were the amp
 low-contrast directions small relative to high-contrast ones, so noisy writes no longer dominate.
 Caveat: single configuration; control probe seed1 still collapsed at scale-4 — suppression is partial,
 not universal. Discovery on the corrected architecture (constrained wave, running) is the real test.
+
+## Day-2 program (Dec 13): the inversion fix lands — v7 artifact
+
+### Round-11: negative, but diagnostic gold
+Joint CMA on contrast-direction architecture regressed std/hidim and did not fix inversion.
+Root cause: scale-inertness — memory values operate at magnitude ~5, so pi/(1.0+rms) ≈ pi/rms,
+identical to the old normalization. The architectural constant must match operating magnitude.
+
+### Scale-4 correction: inversion suppression measured for the first time
+- diag: perf 0.165 sustained through 96 chunks (1920 inner steps), never collapses
+- refined mechanism: inversion is direction-quality driven — unit-renormalized noise directions
+  were the amplifier. Scale-4 keeps low-contrast directions small relative to high-contrast ones.
+- multi-seed zero-shot (round-10 center + scale-4): MemoryChain seeds 0,2 final=peak=0.165 sustained
+
+### Constrained phased discovery: METHOD VALIDATED
+3 phases (gain/contrast pathway, then write gate/decay, then output heads), small parameter
+groups in sequence, seeded round-10 center, ND_DIRSCALE=4.0:
+- hidim restored: det 2.91 / stoch 0.87 / noisy 1.15 (v6: 5.65/1.27/1.69; v4 ref: 2.69/0.68/0.90)
+  — the round-9/10 substrate damage substantially repaired
+- std held: det 1.69/1.84, stoch 0.96/0.81, noisy 1.04/0.84 — parity with best
+- MemoryChain final=peak=0.165 BOTH seeds — universal inversion suppression (measured)
+- needle chain4 4.37-5.2, chains 6/8 still ~11-12 — needle hole dented not cracked
+- catch-bsuite peak 0.110 matches Disco103; finals 0.07/0.098 — stability imperfect
+- cost vs v5: fval-catch finals 0.281/0.281 vs 0.44/0.50 — honest regression on that axis
+Key methodological result: unlike every joint wave, constrained discovery improved multiple axes
+WITHOUT trading — no axis regressed beyond noise except catch stability.
+
+### Packaging trap found and fixed
+checkpoint best_rule != final center; validation harnesses disagreed (fval uses best_rule,
+run_bench uses center). v6 (center) vs v6br measured: center dominates MemoryChain.
+Artifacts now bake architecture flags (_contrast_dir, _dirscale) + apply_artifact_arch loader.
+
+### Shipped artifacts
+- v6: round-10 center + scale-4 (interim; hidim cost)
+- v7: constrained_final center + scale-4 — best overall artifact

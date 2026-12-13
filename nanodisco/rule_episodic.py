@@ -126,6 +126,23 @@ KEY_EMA = False
 import os as _os
 CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
 
+def apply_artifact_arch(art):
+  """Apply architecture flags stored in an artifact's meta/rule to module state.
+  Required because the contrast-direction scale lives in the traced computation:
+  envvar-backed module constants are the proven path."""
+  import os
+  meta = art.get("meta", {}) if isinstance(art, dict) else {}
+  rule = art.get("rule", {}) if isinstance(art, dict) else {}
+  cd = meta.get("contrast_dir", rule.get("_contrast_dir") if isinstance(rule, dict) else None)
+  ds = meta.get("dirscale", rule.get("_dirscale") if isinstance(rule, dict) else None)
+  global CONTRAST_DIR
+  if cd:
+    CONTRAST_DIR = True
+    os.environ["ND_CONTRAST_DIR"] = "1"
+  if ds:
+    os.environ["ND_DIRSCALE"] = str(ds)
+  return cd, ds
+
 
 def batch_lookup(x, actions):
   return jnp.take_along_axis(x, actions[..., None, None], axis=-2)[..., 0, :]
@@ -429,13 +446,15 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # large directions saturate into piecewise-constant one-hot targets.  Split
   # direction and gain so discovery can rotate the target distribution without
   # first having to amplify or decompress it.
-  if CONTRAST_DIR:
+  # artifact-baked architecture flags override envvar defaults (read at trace time)
+  _contrast = bool(params.get("_contrast_dir", CONTRAST_DIR)) if isinstance(params, dict) else CONTRAST_DIR
+  if _contrast:
     # contrast-sensitive direction: magnitude scales with true pi_raw contrast, so
     # targets self-attenuate when memory values homogenize (the inversion amplifier
     # removed architecturally rather than learned).  Bounded: large contrast recovers
     # approximately unit direction, so discovery retains its strong-target regime.
     _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True))
-    _scale = float(_os.environ.get("ND_DIRSCALE", "1.0"))
+    _scale = float(params.get("_dirscale", _os.environ.get("ND_DIRSCALE", "1.0"))) if isinstance(params, dict) else float(_os.environ.get("ND_DIRSCALE", "1.0"))
     direction = pi_raw / (_scale + _rms)
   else:
     direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)

@@ -15,6 +15,7 @@ from nanodisco.core import Adam
 def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=400,
               batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs", key_center=False):
   art = pickle.load(open(artifact, "rb"))
+  rule_episodic.apply_artifact_arch(art)
   rp = art["rule"]; memconfig = art["memconfig"]
   env = pixelenvs.make_env(env_name, batch, horizon)
   obs_dim, A, hidden = env["obs_dim"], env["num_actions"], 64

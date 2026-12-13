@@ -23,6 +23,7 @@ from catch_nano_eval import run_catch
 path = sys.argv[1] if len(sys.argv) > 1 else "checkpoints/whitened_wave.pkl"
 SLOTS = int(sys.argv[2]) if len(sys.argv) > 2 else 1024
 d = pickle.load(open(path, "rb"))
+rule_episodic.apply_artifact_arch(d)
 rp = d.get("best_rule") or d["rule"]
 
 def init_mem(batch):
