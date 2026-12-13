@@ -32,7 +32,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       time_limit=None, out_path=None, log=True, seed=0,
                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
-                      families=None, train_keys=None):
+                      families=None, train_keys=None, core_keys_subset=None):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -76,7 +76,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   core_recon = None
   if core_subspace_dim > 0:
     managed = set(HEAD_KEYS) | {"pi_in_scale", "key_in_scale", "qrefine"}
-    core_keys = [k for k in base_rule if k not in managed]
+    core_keys = [k for k in base_rule if k not in managed and not str(k).startswith("_")]
+    if core_keys_subset is not None:
+      core_keys = [k for k in core_keys if k in set(core_keys_subset)]
     core_dict = {k: base_rule[k] for k in core_keys}
     core_flat0, core_unflat = ravel_pytree(core_dict)
     ncore = int(core_flat0.size)

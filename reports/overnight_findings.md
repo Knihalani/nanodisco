@@ -143,3 +143,21 @@ Artifacts now bake architecture flags (_contrast_dir, _dirscale) + apply_artifac
 ### Shipped artifacts
 - v6: round-10 center + scale-4 (interim; hidim cost)
 - v7: constrained_final center + scale-4 — best overall artifact
+
+## Substrate phased discovery (Dec 13 afternoon): hole-zero attacked — full coverage, mixed outcome
+Every substrate parameter group end-to-end trained in constrained phases on v7:
+S1 val_in (33.9k — 52% of all params), S2 pi_in+in, S3 key_in+write+gate, S4 mix/mem modulation,
+S5 head re-polish. Every one of the rule's 64,792 parameters has now been end-to-end shaped
+at least once across the program (heads + substrate) — hole-zero is structurally closed.
+
+### Results (v8s5 = full substrate + head polish):
+- Catch-bsuite final = peak = 0.110 BOTH seeds — first perfect stable catch, beats Disco103 final 0.019
+- std det K150 1.62 (best tier), hidim near-v4 clean (stoch 0.98), chain4 regret 3.19 best-ever
+- Breakout final 0.027 vs v7 0.006 (4.7x better)
+- REGRESSION: MemoryChain inversion suppression lost (both seeds collapse; dirscale 6/8 sweep fails
+  — the loss is substrate-level, not scale regime). Root cause understood: inversion is not measured
+  in the discovery fitness mixture at all, so nothing protects it during substrate shaping.
+  KEY PROGRAMMING LESSON: mechanism protection must be inside the fitness function.
+- v7 vs v8 breadth head-to-head: v8 wins Breakout+Catch big, v7 wins MemoryChain+Umbrella, 12 ties
+- S2 intermediate artifact: catch finals 0.656/0.625 best-ever measured in fval — evidence that
+  memwrite/mix phases S3/S4 specifically cost the memory axis while helping precision axes
