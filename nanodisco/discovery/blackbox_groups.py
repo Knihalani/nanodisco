@@ -32,7 +32,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       time_limit=None, out_path=None, log=True, seed=0,
                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
-                      families=None):
+                      families=None, train_keys=None):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -44,7 +44,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   HID = hidden
   K = inner_steps
 
-  init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule}
+  keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
+  init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule and k in keys_to_train}
   init_heads["pi_scale_group"] = jnp.ones((len(pi_scale_pieces),), dtype=jnp.float32)
   init_heads["key_scale_group"] = jnp.ones((key_scale_groups,), dtype=jnp.float32)
   # Optional random-subspace search over the iterative-refinement readout
