@@ -85,6 +85,18 @@ result.
 - `nanodisco/deploy.py` — production runtime: load a packaged artifact, build a
   jittable inner trainer for your environment dynamics.
 
+
+## Overnight update (Dec 13): v5 candidate artifact
+
+`artifacts/nanodisco_rule_v5.pkl` — round-10 wave (needle curriculum + head-only discovery).
+vs v4: catch fixed (finals 0.44/0.50 both seeds vs 0.31/-0.03; onset 47k vs 54-62k), std K150 det
+improved (1.68 vs 1.80), needle chains marginally better — at the cost of hidim-cell regression
+(round-9 substrate-shaping damage it partially inherited and repaired). v4 remains the cleaner
+choice on high-dimensional-exact-regret axes; v5 is better for long-horizon stability.
+See `reports/overnight_findings.md` for the full hole-fix program log: hole-6 (no delayed credit
+assignment in training distribution — confirmed severe), the hole-5 inversion-amplifier mechanism,
+and negative results redirecting the discovery program.
+
 ## Quickstart: deploying a discovered rule
 
 ```python
@@ -101,6 +113,18 @@ trainer = make_inner_trainer(
 
 The same rule weights drive agents of any hidden size and any discrete action
 count (action-invariant per-action scoring, validated zero-shot for A=2–8).
+
+
+## Overnight update (Dec 13): v5 candidate artifact
+
+`artifacts/nanodisco_rule_v5.pkl` — round-10 wave (needle curriculum + head-only discovery).
+vs v4: catch fixed (finals 0.44/0.50 both seeds vs 0.31/-0.03; onset 47k vs 54-62k), std K150 det
+improved (1.68 vs 1.80), needle chains marginally better — at the cost of hidim-cell regression
+(round-9 substrate-shaping damage it partially inherited and repaired). v4 remains the cleaner
+choice on high-dimensional-exact-regret axes; v5 is better for long-horizon stability.
+See `reports/overnight_findings.md` for the full hole-fix program log: hole-6 (no delayed credit
+assignment in training distribution — confirmed severe), the hole-5 inversion-amplifier mechanism,
+and negative results redirecting the discovery program.
 
 ## Quickstart: discovering a new rule
 
