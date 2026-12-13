@@ -86,3 +86,15 @@ full-strength wrong directions. The confidence-gain mechanism tried to LEARN att
 but the correct inductive bias is free architecturally: unnormalized direction magnitude
 is proportional to true contrast, so targets self-attenuate exactly when contrast vanishes.
 Round-11: scale direction by its own pre-normalization magnitude (bounded), retrain heads.
+
+## Round-11 result (Dec 13 ~11:00): NEGATIVE — contrast-direction fix inert at operating scale
+- MemoryChain still peaks 0.165 then collapses negative (final -0.0073): inversion NOT fixed
+- std/hidim exact regret regressed vs round-10 (det 2.38 vs 1.68; hidim stoch 2.06 vs 1.18)
+- Root cause of failure identified by diagnostic: memory value magnitudes operate at ~5.1,
+  so pi_raw/(1.0+rms) ≈ pi_raw/rms — functionally identical to the old normalization.
+  The 1.0 constant is scale-inert; the mechanism never engages. magstd homogenization
+  confirmed still present (0.44 -> 0.26 over 96 chunks).
+- Fix direction: scale constant must match operating magnitude (ND_DIRSCALE envvar added).
+  Deeper caveat: homogenization measured across slots/time, while pi_raw rms is across-action
+  within-state contrast — the causal chain between them is unverified.
+- Meta-lesson reaffirmed: joint 262-dim CMA trades axes even when architecture improves.

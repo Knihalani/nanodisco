@@ -435,7 +435,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     # removed architecturally rather than learned).  Bounded: large contrast recovers
     # approximately unit direction, so discovery retains its strong-target regime.
     _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True))
-    direction = pi_raw / (1.0 + _rms)
+    _scale = float(_os.environ.get("ND_DIRSCALE", "1.0"))
+    direction = pi_raw / (_scale + _rms)
   else:
     direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)
   gain_input = r
