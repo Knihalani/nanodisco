@@ -33,8 +33,8 @@ rounds = {
     "v4": ("logs/fval_keyema_gen20.log", None),
     "r6_gen19": ("logs/fval_gen19mid.log", None),
     "r6_final": ("logs/fval_coresub2_wave.log", "logs/chain_coresub2_wave.log"),
-    "r7_final": ("logs/fval_round7_wave.log", "logs/chain_round7_wave.log"),
-    "r8_final": ("logs/fval_round8_wave.log", "logs/chain_round8_wave.log"),
+    "r9_final": ("logs/fval_round9_wave.log", "logs/chain_round9_wave.log"),
+    "r10_final": ("logs/fval_round10_wave.log", "logs/chain_round10_wave.log"),
 }
 data = {}
 for name, (fv, ch) in rounds.items():

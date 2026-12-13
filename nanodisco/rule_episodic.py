@@ -123,7 +123,8 @@ ITER_READS = 1
 # EMA key centering: subtract per-instance running mean keys inside the rule
 # (see write path).  Compile-time constant.
 KEY_EMA = False
-CONTRAST_DIR = False  # round-11: contrast-sensitive target direction
+import os as _os
+CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
 
 
 def batch_lookup(x, actions):

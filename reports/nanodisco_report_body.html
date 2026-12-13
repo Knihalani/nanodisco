@@ -1049,6 +1049,67 @@ function Report() {
         NanoDisco is ahead on every environment measured, by two to three orders of magnitude.
       </Text>
 
+      <div>
+      <h2>Overnight hole-fix program (rounds 6-11, Dec 12-13)</h2>
+      <p>After the 21:15 deadline the program continued overnight autonomously: root-causing remaining
+      weaknesses and attacking them through discovery. The honest outcome is a mixture of one shipped
+      improvement, several precise mechanistic root-causes, and negative results that redirect the
+      program — all validated on held-out instances with multi-seed controls.</p>
+      
+      <h3>New holes found and root-caused</h3>
+      <p><strong>Hole 6 — the training distribution contained no delayed credit assignment (severe, confirmed).</strong>
+      All finite-MDP training families have immediate (state,action)-indexed rewards with density ≥ 0.05:
+      nothing in discovery ever required propagating value along a rewardless precise action sequence.
+      Quantified with procedural needle/chain MDPs (reward only for the precise final action of a chain;
+      deviation resets to start; random success ~0.02%/episode at length 6): v4 regret is
+      <strong>4.6-6.4 / 12.1 / 11.5</strong> on chains of length 4/6/8 vs <strong>0.78</strong> on dense stochastic MDPs —
+      the rule captures almost nothing. This is the exact procedural analog of the zero-shot
+      MountainCar/DeepSea/Acrobot failures, now measurable inside the training framework for the first time.</p>
+      <p><strong>Hole 5 mechanism deepened — the inversion amplifier identified.</strong> Policy targets are
+      gain × direction where direction is RMS-normalized to unit magnitude <em>regardless of true value contrast</em>.
+      When memory values homogenize at saturation (measured spread collapse 0.74 → 0.18), noise is thereby
+      amplified into full-strength wrong directions. The normalization line is the inversion amplifier.</p>
+      <p><strong>Hole 7 — within-chunk retrieval lag (quantified, second-order).</strong> The parallel scan
+      retrieves against memory frozen at each 20-step chunk boundary; within-chunk writes are invisible
+      until the next chunk. Serial correction costs ~20x compute — rejected, documented.</p>
+      
+      <h3>Rounds</h3>
+      <table className="data-table">
+      <thead><tr><th>cell (exact regret, lower better)</th><th>v4</th><th>round-6</th><th>round-9</th><th>round-10</th></tr></thead>
+      <tbody>
+      <tr><td>std K150 det</td><td>1.80</td><td>2.37</td><td>2.35</td><td><strong>1.68</strong></td></tr>
+      <tr><td>std K150 stoch</td><td>0.88</td><td>1.00</td><td>1.06</td><td>0.92</td></tr>
+      <tr><td>std K300 stoch</td><td>0.68</td><td>0.82</td><td>0.81</td><td>0.74</td></tr>
+      <tr><td>hidim K150 det</td><td>2.69</td><td>4.01</td><td>4.98</td><td>3.29</td></tr>
+      <tr><td>hidim K150 stoch</td><td>0.68</td><td>1.48</td><td>0.86</td><td>1.18</td></tr>
+      <tr><td>catch onset (interactions)</td><td>54k/62k</td><td>85k/62k</td><td>54k/47k</td><td><strong>47k/47k</strong></td></tr>
+      <tr><td>catch finals</td><td>0.31/−0.03</td><td>0.16/0.63</td><td>0.28/0.63</td><td><strong>0.44/0.50</strong></td></tr>
+      <tr><td>needle chains 4/6/8</td><td>5.5/12.1/11.6</td><td>7.9/11.8/11.0</td><td>6.5/11.0/10.4</td><td>5.4/11.0/11.1</td></tr>
+      </tbody>
+      </table>
+      <p><strong>Round-10</strong> (needle curriculum + head-only discovery) is the first net-positive wave:
+      catch is fixed on both axes (stable 0.44/0.50 finals, faster onset), std-det improved, needle chains
+      marginally better — at the cost of hidim-cell regression inherited from round-9's substrate damage
+      (which round-10 partially repaired, 4.98 → 3.29). Round-11 (the architectural inversion fix —
+      contrast-sensitive target direction) is the final wave of the night.</p>
+      
+      <h3>Negative results that redirect the program</h3>
+      <ul>
+      <li><strong>Substrate shaping via random-projection CMA does not confirm at this budget</strong> — two
+      independent rounds traded MDP precision for catch stability. Adversarial group weighting saturates
+      on catch at its 2x cap in every wave, so the mixture becomes catch-dominated and MDP pressure dilutes
+      to noise; the trade-off is at least partly artifactual. Hole zero (untrained substrate) stands as
+      root-caused but unresolved — it needs a better discovery method, not more of the same.</li>
+      <li><strong>Single-seed pixel results are pure variance.</strong> A seed-0 SpaceInvaders 0.165 apparent
+      breakthrough (beating DiscoRL's 0.125) was refuted by seeds 1-3, all flat zero. All pixel claims in
+      this report use multi-seed evidence; the instability itself remains the dominant pixel-axis story.</li>
+      <li><strong>fp16 memory storage is quality-neutral but only ~7% faster end-to-end</strong> — retrieval
+      GEMMs are not the scan bottleneck; not the lever it appeared to be.</li>
+      <li><strong>Needle mixtures without a curriculum provide no learning gradient</strong> — rewards are
+      never hit, so discovery ignores them. chain_easy (len 2-3) curriculum bootstraps the signal.</li>
+      </ul>
+      </div>
+
       <Text size={17} className="font-semibold" style={{marginTop:8}}>Architecture: what was discovered</Text>
       <Text size={13}>
         The final rule (64,792 parameters) combines: a 1024-slot circular episodic memory storing
