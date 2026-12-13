@@ -98,3 +98,13 @@ Round-11: scale direction by its own pre-normalization magnitude (bounded), retr
   Deeper caveat: homogenization measured across slots/time, while pi_raw rms is across-action
   within-state contrast — the causal chain between them is unverified.
 - Meta-lesson reaffirmed: joint 262-dim CMA trades axes even when architecture improves.
+
+## Scale-4 mechanism verification (Dec 13 ~11:30): inversion SUPPRESSED
+diag_contrast on MemoryChain with round-11 artifact + ND_DIRSCALE=4.0, 96 chunks (1920 inner steps):
+perf 0.1650 sustained at every checkpoint — never collapses (previously collapsed within ~1300 interactions).
+Surprise: value magnitudes do NOT attenuate (magmean stable ~5.0) and cross-slot homogenization still
+occurs (magstd 0.72 -> 0.17). Yet no inversion. Refined interpretation: inversion is direction-quality
+driven, not magnitude driven — unit-renormalized noise directions were the amplifier; scale-4 keeps
+low-contrast directions small relative to high-contrast ones, so noisy writes no longer dominate.
+Caveat: single configuration; control probe seed1 still collapsed at scale-4 — suppression is partial,
+not universal. Discovery on the corrected architecture (constrained wave, running) is the real test.
