@@ -37,3 +37,52 @@ regret) but end-to-end speedup only ~7% — retrieval GEMMs are not the scan bot
 - [ ] zero-shot control envs (MountainCar/Acrobot/DeepSea) via nano_full_suite on round-8 artifact — key evidence for hole-6 fix
 - [ ] catch regression check (positive onset + finals)
 - [ ] package best as v5, throughput re-measure, report + push
+
+## Round-6 detailed outcome (final validation 01:45)
+Trade-off confirmed: adversarial weighting concentrated 2.4x pressure on catch.
+MDP cells regressed 14-118% vs v4 (worst: hidim stoch 0.68 -> 1.48); chains worse;
+BUT zero-shot pixel transfer possibly breakthrough (SINGLE SEED — under verification):
+- SpaceInvaders final 0.165 (v4: 0.000, Disco103: 0.125)
+- Freeway seed0 final 0.010 (v4: 0.003, Disco103: 0.0125)
+- MemoryChain final +0.0073 stable (v4: negative after collapse)
+If multi-seed verification holds: substrate shaping (hole-zero attack) unlocks zero-shot
+pixel competence WITHOUT any pixel training — evidence that the capability was always
+latent in the architecture but locked behind the never-trained substrate.
+Caveat: gen-19 snapshot had catch finals 0.625/0.625 which eroded to 0.156/0.625 by final —
+late-wave instability even during discovery, consistent with hole-5 mechanism.
+
+## Round-6 pixel verification: NEGATIVE (seed luck)
+Multi-seed verification killed the single-seed "breakthrough": SpaceInvaders seeds 1-3 all
+flat 0.0, Freeway seeds 1-3 ~0.0, MemoryChain noise-level. The seed-0 SpaceInvaders 0.165 was
+variance luck, not substrate transfer. Round-6 stands as mixed-to-negative overall.
+Methodological lesson for all future work: never report single-seed pixel-env numbers —
+seed variance is the dominant term and hole-5 instability IS the story.
+
+## Round-9 final validation (06:10) — same adverse pattern as round-6
+Confidence-gain + needle mixture + substrate continuation, seeded v4, 34 gens, best -0.628.
+- MDP cells regressed 11-85% vs v4 (worst: hidim det 2.69 -> 4.98, K300 det 1.87 -> 2.55)
+- catch finals improved: 0.28/0.625 vs v4 0.31/-0.03 (seed-1 collapse fixed)
+- needle chains: chain6/8 marginally better (12.1->11.0, 11.6->10.4), chain4 worse
+- key evidence — adversarial weights saturated at the 2x cap on catch (0.25) in BOTH rounds:
+  the mixture becomes catch-dominated and MDP pressure dilutes to noise. The adverse
+  trade-off is at least partly a fitness-weighting artifact, not fundamental.
+## Strategic pivot for round-10
+Substrate shaping dropped entirely (core_subspace_dim=0): isolates the needle-curriculum
+variable on the head-only discovery path that historically produced v3/v4 gains.
+chain_easy (len 2-3) bootstraps value backpropagation where len 4+ never gets hit.
+
+## Round-9 control-env probe: needle transfer not achieved, inversion unfixed
+MountainCar/Acrobot flat -1.0, DeepSea ~0 — consistent with chain validation.
+MemoryChain: seed1 peaks 0.165 then collapses to -0.007 — confidence-gain mechanism
+did not prevent inversion collapse at gen-34 shaping strength. seed0 stable-positive
+but peakless (0.007). Hole-5 verdict: mechanism insufficient or undertrained — the
+inversion is the deepest remaining quality hole.
+
+## Round-11 candidate (staged): remove direction normalization — the inversion amplifier
+pi targets are gain x direction where direction = pi_raw / RMS(pi_raw). The normalization
+means target contrast is ALWAYS unit-strength regardless of actual value contrast — when
+memory values homogenize (spread 0.74 -> 0.18 at saturation), noise gets amplified into
+full-strength wrong directions. The confidence-gain mechanism tried to LEARN attenuation,
+but the correct inductive bias is free architecturally: unnormalized direction magnitude
+is proportional to true contrast, so targets self-attenuate exactly when contrast vanishes.
+Round-11: scale direction by its own pre-normalization magnitude (bounded), retrain heads.

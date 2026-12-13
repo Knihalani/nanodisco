@@ -123,6 +123,7 @@ ITER_READS = 1
 # EMA key centering: subtract per-instance running mean keys inside the rule
 # (see write path).  Compile-time constant.
 KEY_EMA = False
+CONTRAST_DIR = False  # round-11: contrast-sensitive target direction
 
 
 def batch_lookup(x, actions):
@@ -427,7 +428,15 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # large directions saturate into piecewise-constant one-hot targets.  Split
   # direction and gain so discovery can rotate the target distribution without
   # first having to amplify or decompress it.
-  direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)
+  if CONTRAST_DIR:
+    # contrast-sensitive direction: magnitude scales with true pi_raw contrast, so
+    # targets self-attenuate when memory values homogenize (the inversion amplifier
+    # removed architecturally rather than learned).  Bounded: large contrast recovers
+    # approximately unit direction, so discovery retains its strong-target regime.
+    _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True))
+    direction = pi_raw / (1.0 + _rms)
+  else:
+    direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)
   gain_input = r
   gw = params["pi_gain"]["w"].shape[0]
   if gw >= r.shape[-1] + 1:

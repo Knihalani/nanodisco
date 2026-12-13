@@ -104,6 +104,11 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
                           embed_mode=embed_mode, num_goals=2,
                           distractor_density=0.05, stochastic=True)
 
+
+  elif family == "chain_easy":
+    e = mdps.init_chain(batch, num_states, num_actions, horizon, obs_dim,
+                        seed, embed_mode=embed_mode, chain_len=2 + (seed % 2), slip=0.0)
+    return _det_to_probs(e, batch, num_states, num_actions)
   elif family == "chain":
     e = mdps.init_chain(batch, num_states, num_actions, horizon, obs_dim,
                         seed, embed_mode=embed_mode, chain_len=4 + (seed % 3), slip=0.0)
