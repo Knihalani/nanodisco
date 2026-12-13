@@ -54,7 +54,7 @@ def _det_to_probs(e, batch, num_states, num_actions):
     e["transition_probs"] = jnp.array(oh)
   return e
 
-def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=16, embed_mode="unit"):
+def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=16, embed_mode="unit", chain_boost=0):
   if family == "det":
     e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
                   obs_dim=obs_dim, seed=seed, embed_mode=embed_mode)
@@ -111,11 +111,11 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
     return _det_to_probs(e, batch, num_states, num_actions)
   elif family == "chain":
     e = mdps.init_chain(batch, num_states, num_actions, horizon, obs_dim,
-                        seed, embed_mode=embed_mode, chain_len=4 + (seed % 3), slip=0.0)
+                        seed, embed_mode=embed_mode, chain_len=min(4 + (seed % 3) + chain_boost, 8), slip=0.0)
     return _det_to_probs(e, batch, num_states, num_actions)
   elif family == "chain_hard":
     e = mdps.init_chain(batch, num_states, num_actions, horizon, obs_dim,
-                        seed, embed_mode=embed_mode, chain_len=6 + (seed % 3), slip=0.15)
+                        seed, embed_mode=embed_mode, chain_len=min(6 + (seed % 3) + chain_boost, 9), slip=0.15)
     return _det_to_probs(e, batch, num_states, num_actions)
 
   else:  # sparse_noisy
@@ -125,7 +125,7 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
   return e
 
 
-def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16):
+def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, chain_boost=0):
   """One shape-homogeneous group: `scen` scenario batches cycling families."""
   families = families or FAMILIES
   env_list = []
@@ -133,7 +133,7 @@ def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16):
     family = families[i % len(families)]
     e = make_one_env(family, int(seed + 1000 * i), batch, group_cfg["num_states"],
                      group_cfg["num_actions"], group_cfg["horizon"],
-                     group_cfg.get("obs_dim", obs_dim), group_cfg.get("embed_mode", "unit"))
+                     group_cfg.get("obs_dim", obs_dim), group_cfg.get("embed_mode", "unit"), chain_boost=chain_boost)
     env_list.append(e)
   arrays = {"transition_probs": jnp.stack([e["transition_probs"] for e in env_list]),
             "reward": jnp.stack([e["reward"] for e in env_list]),

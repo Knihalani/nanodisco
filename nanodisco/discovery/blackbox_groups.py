@@ -289,7 +289,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     out = {}
     for gi, g in enumerate(groups):
       arrays, qtab, vtab, init_obs = make_group_batch(
-          200000 + 917 * rotate + 13 * gi + seed * 7919, g, scen_per_group, batch, families=families)
+          200000 + 917 * rotate + 13 * gi + seed * 7919, g, scen_per_group, batch, families=families, chain_boost=min(rotate, 4))
       T = g["horizon"]
       rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi), (scen_per_group, K, T))
       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
