@@ -42,6 +42,9 @@ class Backflip(Humanoid):
     # slight upward boost.  Rotation experiences exist from the start so credit
     # assignment can reach the spin/landing control problem; the takeoff jump
     # is still rewarded separately through height/rotation shaping.
+    import os as _os
+    if _os.environ.get("ASSIST_OFF", "0") == "1":
+      return state
     rng, kr = jax.random.split(rng)
     ps = state.pipeline_state
     qvel = getattr(ps, 'qd', None) if not hasattr(ps, 'qvel') else ps.qvel

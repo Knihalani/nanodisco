@@ -152,6 +152,8 @@ def main():
   print(f"PPO {env_name}: {iters} iters x {steps_per_iter} steps")
   t0 = time.time()
   ep_rewards = []
+  best_r = [-1e9]
+  nan_count = [0]
   compile_done = False
   for it in range(iters):
     rng, kr = jax.random.split(rng)
@@ -161,9 +163,16 @@ def main():
       el = time.time() - t0
       done_steps = (it + 1) * steps_per_iter
       print(f"iter {it}: {done_steps/1e6:.2f}M steps, mean step reward {float(mr):.3f}, {done_steps/el:,.0f} trans/s", flush=True)
-      if it % 25 == 0:
-        pickle.dump({"curve": ep_rewards, "params": jax.tree.map(lambda x: np.asarray(x), params)}, open(f"artifacts/ppo_clean_{env_name}_ckpt.pkl", "wb"))
       ep_rewards.append((done_steps, float(mr)))
+      if float(mr) == float(mr) and float(mr) > best_r[0]:
+        best_r[0] = float(mr)
+        pickle.dump({"curve": ep_rewards, "params": jax.tree.map(lambda x: np.asarray(x), params)},
+                    open(f"artifacts/ppo_clean_{env_name}_ckpt.pkl", "wb"))
+      if float(mr) != float(mr):
+        nan_count[0] += 1
+        if nan_count[0] >= 3:
+          print("diverged: stopping at NaN, best checkpoint saved", flush=True)
+          break
   pickle.dump({"curve": ep_rewards, "params": params}, open(f"artifacts/ppo_clean_{env_name}.pkl", "wb"))
   print("done", ep_rewards[-3:])
 
