@@ -33,9 +33,13 @@ def make_env(name: str, batch: int, horizon: int = 20):
   def step(rng, carry, action):
     state, phase = carry
     keys = jax.random.split(rng, batch)
-    obs, new_state, reward, terminated, truncated, info = jax.vmap(
+    step_out = jax.vmap(
         lambda k, s, a: env.step(k, s, a, params))(keys, state, action)
-    done = terminated | truncated
+    if len(step_out) == 6:
+      obs, new_state, reward, terminated, truncated, info = step_out
+      done = terminated | truncated
+    else:
+      obs, new_state, reward, done, info = step_out
     new_phase = jnp.mod(phase + 1.0 / horizon, 1.0)
     new_phase = jnp.where(done, jnp.zeros_like(phase), new_phase)
     return (new_state, new_phase), augment(obs, new_phase), reward.astype(jnp.float32), done

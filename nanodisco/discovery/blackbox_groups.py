@@ -54,8 +54,21 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       init_heads[k] = base_rule[k]
     elif k not in init_heads and k in SCALAR_DEFAULTS:
       init_heads[k] = jnp.float32(SCALAR_DEFAULTS[k])
-  init_heads["pi_scale_group"] = jnp.ones((len(pi_scale_pieces),), dtype=jnp.float32)
-  init_heads["key_scale_group"] = jnp.ones((key_scale_groups,), dtype=jnp.float32)
+  def _init_group_scales(arr, pieces):
+    if arr is None:
+      return jnp.ones((len(pieces),), dtype=jnp.float32)
+    a = jnp.asarray(arr, dtype=jnp.float32).reshape(-1)
+    if int(a.size) != int(sum(pieces)):
+      return jnp.ones((len(pieces),), dtype=jnp.float32)
+    vals, ofs = [], 0
+    for n in pieces:
+      sl = a[ofs:ofs + n]
+      vals.append(sl[0] if jnp.all(sl == sl[0]) else jnp.mean(sl))
+      ofs += n
+    return jnp.stack(vals).astype(jnp.float32)
+
+  init_heads["pi_scale_group"] = _init_group_scales(base_rule.get("pi_in_scale"), pi_scale_pieces)
+  init_heads["key_scale_group"] = _init_group_scales(base_rule.get("key_in_scale"), [key_scale_width] * key_scale_groups)
   # Optional random-subspace search over the iterative-refinement readout
   # module.  Full qrefine is far too high-dimensional for black-box search
   # (thousands of params), so CMA explores a small coefficient vector z and
@@ -358,20 +371,24 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
   adv_initialized = False
 
-  def adv_weights(valfits):
+  def adv_weights(valfits, update_ema=True):
     nonlocal adv_ema, adv_initialized
     if not adversarial:
       return np.full(nterms, 1.0 / nterms)
     if not adv_initialized:
-      adv_ema = valfits.copy(); adv_initialized = True
+      ema = valfits.copy()
+      if update_ema:
+        adv_ema = ema; adv_initialized = True
     else:
-      adv_ema = 0.7 * adv_ema + 0.3 * valfits
+      ema = 0.7 * adv_ema + 0.3 * valfits
+      if update_ema:
+        adv_ema = ema
     # weak groups (low fitness -> more negative) get weight, but tempered:
     # the failure mode of pure adversarial weighting is collapse onto a single
     # weakest group, which destroys breadth pressure everywhere else.  Floor at
     # a fraction of uniform so every group keeps meaningful selection weight.
-    z = adv_ema - np.mean(adv_ema)
-    w = np.exp(-adv_eta * z / (np.std(adv_ema) + 1e-6))
+    z = ema - np.mean(ema)
+    w = np.exp(-adv_eta * z / (np.std(ema) + 1e-6))
     w = w / np.sum(w)
     floor = 0.5 / nterms
     w = floor + (1.0 - floor * nterms) * w
@@ -416,11 +433,13 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   chiN = np.sqrt(D) * (1.0 - 1.0 / (4.0 * D) + 1.0 / (21.0 * D ** 2))
   pc = np.zeros(D); ps = np.zeros(D); rng = np.random.default_rng(123 + seed)
   best = -1e9; bestmean = mean.copy(); hist = []; t0 = time.time()
-  if log:
-    print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
-          "scen/group", scen_per_group, flush=True)
+  if log or adversarial:
+    if log:
+      print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
+            "scen/group", scen_per_group, flush=True)
     initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
-    print("initial", initv, flush=True)
+    if log:
+      print("initial", initv, flush=True)
     if adversarial:
       adv_ema = init_fg.copy(); adv_initialized = True
 
@@ -462,7 +481,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
             "meanfit", round(float(np.mean(fits)), 4), "sigma", round(sigma, 4),
             "best", round(best, 4), "elapsed", round(time.time() - t0, 1), flush=True)
       if adversarial:
-        print("   advw", np.round(adv_weights(center_fg), 3), flush=True)
+        print("   advw", np.round(adv_weights(center_fg, update_ema=False), 3), flush=True)
     if (gen + 1) % 20 == 0 and out_path:
       pickle.dump(snapshot(), open(out_path, "wb"))
     if time_limit and time.time() - t0 > time_limit:

@@ -84,8 +84,21 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
   rm = rule_impl.initial_memory(12, B, **memconfig)
 
   init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule}
-  init_heads["pi_scale_group"] = jnp.ones((len(pi_scale_pieces),), dtype=jnp.float32)
-  init_heads["key_scale_group"] = jnp.ones((key_scale_groups,), dtype=jnp.float32)
+  def _init_group_scales(arr, pieces):
+    if arr is None:
+      return jnp.ones((len(pieces),), dtype=jnp.float32)
+    a = jnp.asarray(arr, dtype=jnp.float32).reshape(-1)
+    if int(a.size) != int(sum(pieces)):
+      return jnp.ones((len(pieces),), dtype=jnp.float32)
+    vals, ofs = [], 0
+    for n in pieces:
+      sl = a[ofs:ofs + n]
+      vals.append(sl[0] if jnp.all(sl == sl[0]) else jnp.mean(sl))
+      ofs += n
+    return jnp.stack(vals).astype(jnp.float32)
+
+  init_heads["pi_scale_group"] = _init_group_scales(base_rule.get("pi_in_scale"), pi_scale_pieces)
+  init_heads["key_scale_group"] = _init_group_scales(base_rule.get("key_in_scale"), [key_scale_width] * key_scale_groups)
   flat0, unflat = ravel_pytree(init_heads)
   D = int(flat0.size)
 
