@@ -21,6 +21,9 @@ Unless noted otherwise, every patch keeps legacy defaults: new behaviour is behi
 | P5 | Brax solver loop modes (`brax_fast.py`, `NANODISCO_BRAX_LS`), compile-once `cont_evaluate`, `NANODISCO_WIDE` | exact for `while` | applied | Pins mujoco==3.3.7 / mujoco-mjx==3.3.7. |
 | P6 | Compile-once deploy suite (`nanodisco/suite.py`) and vmapped seeds | exact (default) / `ND_SUITE_FAST` (not exact) | applied; sha matches sender (df3e2cc3…) | 1.53–1.67x; 2.45x with 3 workers. |
 | P7 | Native MinAtar (`minatar_fast.py`) and its check | exact vs the gymnax version used | files only | Production used gymnax 1.x; do NOT pin 0.0.9 (SpaceInvaders differs). |
+| S4-0 | CMA checkpoint/resume (`save_cma_state`, `resume_state`) and per-generation diagnostics (`diag`: evaluation DB, per-term reliability, sigma vs null-CSA, ridge-gradient split-half) | exact (flag-off), host-only | builder + independent verifier bitwise vs HEAD+P1a; verdict **ship** | Resume checks only D. Diag npz rewrite is O(G²) I/O. Use pop·rho_groups/D on catch waves. |
+| S2-C | Catch seed replicates (`catch_seeds`, `catch_val_seeds`, `catch_chunk`); replicate 0 is the legacy draw | exact (flag-off) | builder + verifier bitwise; verdict **ship with fixes** (diagnostic fix applied) | Toy-scale catch retest: 0.08 / 0.25 / 0.37 at 1 / 4 / 8 seeds. About +0.5% gen cost per replicate at production (extrapolated). |
+| S3-2 | Lineage provenance: snapshot meta (`ND_SNAPSHOT_META`), `load_parent` refusing ungated/REJECT parents | exact (flag-off) | builder + verifier bitwise; verdict **ship with fixes** | Follow-ups: record sigma, resolved families, abspath; launchers must adopt `load_parent`. |
 | T4P | `bench/t4_confirm.py`: one-shot T4 confirmation suite | tooling | applied; `--dry-run` OK (17 checks, about 89 T4-min) | Set `T4C_UNROLL_VALUES=1,4` and `T4C_DISCO_NEW_KW` after integration. |
 | LL1 | `rule_episodic` hot path: WKQ, COLSCATTER, NOV, PROJ (`ND_*` flags) | exact | applied | +8–13% CPU. Conflicts with P4. |
 | LL2 | Discrete inner loop, P1–P6 (env RNG hoist, validation hoist, GRU bwd broadcast, rollout unroll, eval_pg, drivers) plus optional fused-xgemm (rounding) | exact (P1–P6) | applied in sequence; coordinator `perf_gate --quality-only` PASS | −24.7% kernels. |
@@ -28,7 +31,7 @@ Unless noted otherwise, every patch keeps legacy defaults: new behaviour is behi
 | LL5 | Discovery dispatch. A: rollout unroll=4. B: presample env noise (`mdps.make_env_step`). C1: reuse center validation for adversarial weights. C2: center+elite in one pop-2 call. C3: rule/agent as jit args (compile-cache hits across phases). | A/B/C1/C3 exact; C2 rounding-class | applied in sequence; **coordinator-verified bitwise** on a tiny adversarial CMA (`LL5/check_cma_bitwise.py`) | −46% kernels/gen (C1+C2); about −59% with A+B. A/B overlap LL2 P4/P1, so dedupe. Also: 21 wave scripts lack `compilecache.enable()`. |
 | LL6 | exact_auc fitness (`ND_FITNESS`, `ND_CATCH_W`); B (stride) and C (latemin) are objective changes | A exact; B/C semantic | applied | Pair with the R10 per-group z-score. |
 
-Still pending: LL3, LL7, S2-C, S3-2, S4-0, an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
+Still pending: LL3, LL7, an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
 
 ## Suggested application order (exact first)
-P1a → LL2 P1–P6 → LL1 1–4 → LL4 1–7 → P6 → P5 (`while` mode) → T4P → P1c → objective/allocation flags (P1b + P2, merged) → LL6.
+P1a → LL2 P1–P6 → LL1 1–4 → LL4 1–7 → P6 → P5 (`while` mode) → T4P → P1c → objective/allocation flags (P1b + P2, merged as M1) → S2-C / S4-0 / S3-2 (each applies alone on base+P1a; they conflict at the `cma_refine_groups` signature, so merge by hand) → LL6.
