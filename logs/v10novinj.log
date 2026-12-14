@@ -1,0 +1,8 @@
+overnight nov_gain: 0.2700388729572296
+nov=0.27 MemoryChain-bsuite seed0: final 0.0073 peak 0.0073
+nov=0.27 SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.0000
+nov=0.27 MountainCar-v0 seed0: final -1.0000 peak -1.0000
+nov=1.00 MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
+nov=1.00 SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.1650
+nov=1.00 MountainCar-v0 seed0: final -1.0000 peak -1.0000
+NOVINJ DONE

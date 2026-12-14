@@ -202,3 +202,10 @@ Systematic head-transplant grid (v7 heads × {overnight, v8r} substrates), all z
   - catch seed1 0.110 perfect, seed0 0.098
 - **Mechanistic discovery: pi_out is the arcade-stability carrier** — the 6x-diverged pi_out bias between v7/v8r was the entire difference between arcade-inversion and arcade-stability. Inversion resistance (memorychain/catch) lives in write_gate/assoc/pi_gain; arcade learning stability lives in pi_out calibration.
 - Remaining weakness: seed0/seed1 asymmetry (seed0 spaceinv flat, memorychain seed0 decays after peak) — repair wave re-seeded from T5 to close the seed0 gap, validation ~05:20
+
+### Multi-seed honesty pass (05:20) — critical correctives
+- **Oscillation, not stability**: dense-curve diagnostics on v10 memorychain show BOTH seeds hit 0.16 then dip and sometimes recover (seed1 dips at 32k/128k, recovers; seed0 dips at 96k, never recovers within window). Inversion events are not eliminated — they are partially recovered from. final=peak readings in 2-seed probes were partly window-position artifacts.
+- **4-seed means substantially weaken the 2-seed picture** (v10): memorychain ~0.043 (not 0.086), spaceinvaders ~0.042, breakout ~0.035, catch ~0.095. Seed variance dominates all effect sizes in the program.
+- **nov_gain injection probe**: v10 lacks nov_gain entirely (both parents predate novelty). Injecting 1.0 makes spaceinv seed0 REACH 0.165 peak (vs never) but not sustain — capability exists, stability doesn't. No final-performance improvement; v10 ships without it.
+- **Horizon mismatch root cause**: inversion onset in v10 memorychain ~96k+ interactions; discovery training curves end at 57-96k — black-box fitness structurally cannot select for stability beyond its own horizon. This is the deepest methodological constraint found in the program, alongside the train/deploy agent-init mismatch.
+- Repair wave (memorychain-dominant fitness) zero-shot result: total axis-trade — catch perfect both seeds (0.110/0.110, first both-seed catch) but memorychain/breakout/spaceinv/umbrella all broken. Even dominant-weighted protection does not transfer.

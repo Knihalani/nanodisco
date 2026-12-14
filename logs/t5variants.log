@@ -6,3 +6,8 @@ V2pimem8 MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
 V2pimem8 MemoryChain-bsuite seed1: final 0.1219 peak 0.1650
 V2pimem8 SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.0000
 V2pimem8 SpaceInvaders-MinAtar seed1: final 0.0000 peak 0.0000
+V3wgpg MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
+V3wgpg MemoryChain-bsuite seed1: final 0.1219 peak 0.1650
+V3wgpg SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.0000
+V3wgpg SpaceInvaders-MinAtar seed1: final 0.0000 peak 0.0000
+VARIANTS DONE
