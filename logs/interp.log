@@ -1,0 +1,13 @@
+interp MemoryChain-bsuite s0: final 0.0073 peak 0.1650
+interp MemoryChain-bsuite s1: final 0.1650 peak 0.1650
+interp MemoryChain-bsuite s2: final 0.1650 peak 0.1650
+interp MemoryChain-bsuite s3: final 0.0073 peak 0.0073
+interp SpaceInvaders-MinAtar s0: final 0.0000 peak 0.1650
+interp SpaceInvaders-MinAtar s1: final 0.0175 peak 0.0350
+interp SpaceInvaders-MinAtar s2: final 0.0000 peak 0.0000
+interp SpaceInvaders-MinAtar s3: final 0.0000 peak 0.0000
+interp Catch-bsuite s0: final 0.0616 peak 0.1100
+interp Catch-bsuite s1: final 0.1100 peak 0.1100
+interp Catch-bsuite s2: final 0.0614 peak 0.0614
+interp Catch-bsuite s3: final 0.0898 peak 0.1100
+INTERP DONE

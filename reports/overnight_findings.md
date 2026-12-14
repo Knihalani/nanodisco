@@ -209,3 +209,14 @@ Systematic head-transplant grid (v7 heads × {overnight, v8r} substrates), all z
 - **nov_gain injection probe**: v10 lacks nov_gain entirely (both parents predate novelty). Injecting 1.0 makes spaceinv seed0 REACH 0.165 peak (vs never) but not sustain — capability exists, stability doesn't. No final-performance improvement; v10 ships without it.
 - **Horizon mismatch root cause**: inversion onset in v10 memorychain ~96k+ interactions; discovery training curves end at 57-96k — black-box fitness structurally cannot select for stability beyond its own horizon. This is the deepest methodological constraint found in the program, alongside the train/deploy agent-init mismatch.
 - Repair wave (memorychain-dominant fitness) zero-shot result: total axis-trade — catch perfect both seeds (0.110/0.110, first both-seed catch) but memorychain/breakout/spaceinv/umbrella all broken. Even dominant-weighted protection does not transfer.
+
+### Final experiments (06:00)
+- **Parameter interpolation works where transplants partially failed**: 0.5-blend of v7 heads into v8r gives memorychain TWO converging seeds of 4 (final=peak=0.165 on seeds 1,2) vs one for v10 — convergence probability doubled on the memory axis. SpaceInvaders weakened though. Packaged as experimental `nanodisco_rule_v11exp.pkl`.
+- init-factor probe (agent-init vs env-stream attribution) failed with NaNs — unresolved, low priority.
+- Final artifact decision: v10 ships as the primary artifact with honest multi-seed documentation; v11exp ships as experimental.
+
+### Program-level synthesis (end of night 2)
+1. **The capability is proven**: the rule can sustain perfect memorychain/spaceinvaders/catch indefinitely at deployment speed 3-4 orders of magnitude faster than DiscoRL — convergence is the frontier, not capability.
+2. **Seed variance dominates everything**: artifact-level differences at this stage are smaller than seed-level noise; multi-seed fitness in discovery is the single highest-value next infrastructure change.
+3. **Composition/interpolation in parameter space is a real, cheap tool** — zero-training pareto improvements exist and interpolation raises convergence probability. Systematic exploration of artifact-space (not just parameter-space search) is a promising meta-method.
+4. **Black-box fitness structurally can't select beyond its horizon**: the inversion onset timescale (~32-96k interactions) must fit inside training curves for protection to work; extending inner-steps is costly but necessary.

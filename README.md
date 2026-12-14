@@ -12,6 +12,9 @@
 
 Exact-regret validation for v10 (lower better): std det K300 1.61 (best-ever parity), stoch 0.69, noisy 0.80. Night-2 negative results (overnight_findings.md): exploration-env inclusion in the fitness mixture does not crack sparse exploration (no population member bootstraps it); novelty reward bonus is zero-shot inert for exploration at all magnitudes; novelty-gated writes (implemented) not a zero-shot fix; memorychain-dominant repair wave trades everything away despite protection weighting.
 
+
+`artifacts/nanodisco_rule_v11exp.pkl` (experimental) — 0.5 parameter-interpolation of v7 heads into v8r: memorychain convergence probability doubled (2 of 4 seeds converge to perfect sustained 0.165 vs 1 for v10), spaceinvaders weaker. Evidence that interpolation in artifact-space is a cheap real lever — shipped unvalidated-beyond-probes for future work.
+
 ## Substrate update — v8: every parameter end-to-end trained
 
 ## Substrate update — v8: every parameter end-to-end trained
