@@ -195,3 +195,11 @@ With static `y_cost=z_cost=0` (cont_validate, perf_gate), the y/z replay outputs
 drops their backward chain, including the z_mix einsum. Loss values and logged metrics are unchanged.
 Kernels/step cbandit 1778 -> 1757, cmemory 2087 -> 2066; bytes -1.7%. Gate PASS. ~1% (below timing noise).
 (`perf_gate --only` now compares only the workloads it ran.)
+
+## 10. Compile-once continuous validation curves (NEGATIVE on this workload, not merged)
+I tried building the procedural continuous env inside a jitted program from a traced seed
+(`make_procedural` is pure JAX), with seeds vmapped. Rounding-level identical curves (<= 1.3e-6).
+CPU, B64, K=16, cmemory: old `curve_on_env` 13.6 s first / 3.4 s per later seed; new 11.3 s for 2 seeds
+compiled, then 1.3 s for 2 more seeds (0.65 s/seed, ~5x on reuse). But the vmapped program compiles
+~3x slower, and `cont_validate` runs each kind with only 2 seeds once per process. The full battery
+was 40.0 s vs 39.4 s, so no net win. It would only pay off for sweeps that reuse one shape many times.
