@@ -11,7 +11,15 @@ For each perf_gate workload, compiles the exact jitted program and reports:
 These do not depend on machine load, so several agents can use them at once.
 CPU fusion decisions differ from GPU's, so kernels/step is a proxy, not a count.
 
-Usage: python bench/perf_counts.py [--json]
+Usage: python bench/perf_counts.py [--json] [--cpu-rng]
+
+By default threefry is lowered UNROLLED (as on CUDA/ROCm).  JAX's CPU-only
+rolled lowering turns every random draw into a 5-trip while loop of ~17 tiny
+ops, which inflated kernels/step ~5x on discrete (13.8k, of which ~10.2k were
+threefry loop bodies) although on a T4 each draw is ~1 fused kernel.
+Values are bitwise identical either way.  --cpu-rng restores the CPU lowering.
+Bytes of dynamic-update-slice (scan output stacking) are counted as the
+updated slice, not the whole buffer (XLA updates in place).
 """
 from __future__ import annotations
 
@@ -22,6 +30,10 @@ import sys
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if "--cpu-rng" not in sys.argv:
+  from jax._src.random import threefry2x32 as _tf  # noqa: E402
+  from jax._src.interpreters import mlir as _mlir  # noqa: E402
+  _mlir.register_lowering(_tf.threefry2x32_p, _tf._threefry2x32_lowering_rule, platform="cpu")
 import perf_gate as g  # noqa: E402
 
 LAUNCH_OPS = ("fusion", "custom-call", "dot", "convolution", "copy", "transpose", "scatter",
@@ -140,6 +152,25 @@ def analyze(txt):
     fmemo[cname] = f
     return f
 
+  def _root_dus(fname):
+    for line in comps.get(fname, []):
+      if line.strip().startswith("ROOT"):
+        r = _split_instr(line)
+        return r if r and r[2] == "dynamic-update-slice" else None
+    return None
+
+  def _is_dus(op, rest):
+    if op == "dynamic-update-slice":
+      return True
+    m = re.search(r"calls=%?([\w.\-]+)", rest) if op == "fusion" else None
+    return bool(m and _root_dus(m.group(1)))
+
+  def _dus_update_bytes(op, rest, cname):
+    if op == "fusion":
+      rest = _root_dus(re.search(r"calls=%?([\w.\-]+)", rest).group(1))[3]
+    ops = re.findall(r"%([\w.\-]+)", rest.split(")")[0])
+    return _nbytes(shapes.get(ops[1], ""))
+
   def walk(cname):
     if cname in memo:
       return memo[cname]
@@ -168,7 +199,7 @@ def analyze(txt):
         continue
       else:
         L += 1
-        B += _nbytes(typ)
+        B += _dus_update_bytes(op, rest, cname) if _is_dus(op, rest) else _nbytes(typ)
         if op in ("dot", "convolution"):
           F += dot_flops(typ, rest)
         for sub in re.findall(r"calls=%?([\w.\-]+)", rest):
