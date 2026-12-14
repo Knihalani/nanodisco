@@ -1,0 +1,5 @@
+v8s5 MemoryChain-bsuite s0: final 0.0073 peak 0.1650
+v8s5 MemoryChain-bsuite s1: final -0.0073 peak -0.0073
+v8s5 Catch-bsuite s0: final 0.1100 peak 0.1100
+v8s5 Catch-bsuite s1: final 0.1100 peak 0.1100
+v8s5 DONE

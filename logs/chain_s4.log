@@ -1,0 +1,15 @@
+E1213 17:52:18.458907  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 4.37GiB (4691329024 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459062  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.93GiB (4222195968 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459116  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.54GiB (3799976192 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459164  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.18GiB (3419978496 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459212  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.87GiB (3077980672 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459259  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.58GiB (2770182656 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459305  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.32GiB (2493164288 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459351  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.09GiB (2243847680 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459419  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.88GiB (2019462912 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459479  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.69GiB (1817516544 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.459525  195012 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.52GiB (1635764992 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+chain4 final regret: [3.188, 5.18]
+chain6 final regret: [10.126, 12.019]
+chain8 final regret: [11.063, 11.586]
+CHAIN FVAL DONE

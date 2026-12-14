@@ -1,0 +1,43 @@
+PHASE A_gain: training ['pi_gain', 'assoc_temp'] for 30 gens
+compile groups cma dim 55 pop 20 groups 7 scen/group 4
+initial -0.6592328697443008
+0 center -0.6082 eliteval -0.654 trainmax -0.6868 meanfit -0.7678 sigma 0.0767 best -0.6082 elapsed 439.1
+   advw [0.105 0.107 0.103 0.111 0.107 0.109 0.109 0.25 ]
+1 center -0.6221 eliteval -0.6421 trainmax -0.6947 meanfit -0.7571 sigma 0.0741 best -0.6082 elapsed 639.7
+   advw [0.105 0.107 0.102 0.111 0.107 0.109 0.109 0.25 ]
+2 center -0.61 eliteval -0.6078 trainmax -0.6815 meanfit -0.7339 sigma 0.0721 best -0.6078 elapsed 842.9
+   advw [0.105 0.107 0.102 0.112 0.107 0.108 0.109 0.25 ]
+5 center -0.6256 eliteval -0.6049 trainmax -0.7056 meanfit -0.7869 sigma 0.0675 best -0.6049 elapsed 1444.0
+   advw [0.105 0.107 0.102 0.111 0.107 0.108 0.109 0.25 ]
+10 center -0.63 eliteval -0.6198 trainmax -0.721 meanfit -0.7747 sigma 0.0645 best -0.6049 elapsed 2456.6
+   advw [0.105 0.107 0.102 0.111 0.107 0.108 0.109 0.25 ]
+PHASE A_gain DONE best -0.5958026871085167
+PHASE B_gate: training ['write_gate', 'assoc_decay'] for 20 gens
+compile groups cma dim 54 pop 20 groups 7 scen/group 4
+initial -0.6253647953271866
+0 center -0.6197 eliteval -0.6042 trainmax -0.6889 meanfit -0.7656 sigma 0.0766 best -0.6042 elapsed 436.3
+   advw [0.105 0.107 0.102 0.111 0.107 0.109 0.108 0.25 ]
+1 center -0.6454 eliteval -0.6324 trainmax -0.7056 meanfit -0.7724 sigma 0.0743 best -0.6042 elapsed 634.8
+   advw [0.105 0.107 0.103 0.111 0.107 0.108 0.109 0.25 ]
+2 center -0.6422 eliteval -0.6415 trainmax -0.6774 meanfit -0.7544 sigma 0.0722 best -0.6042 elapsed 833.5
+   advw [0.105 0.107 0.103 0.111 0.107 0.108 0.109 0.25 ]
+5 center -0.635 eliteval -0.6195 trainmax -0.6902 meanfit -0.7585 sigma 0.0689 best -0.6042 elapsed 1429.2
+   advw [0.105 0.106 0.102 0.111 0.107 0.108 0.11  0.25 ]
+10 center -0.6198 eliteval -0.6118 trainmax -0.7126 meanfit -0.7555 sigma 0.0656 best -0.6042 elapsed 2422.4
+   advw [0.105 0.106 0.102 0.111 0.107 0.109 0.11  0.25 ]
+PHASE B_gate DONE best -0.6041658781468868
+PHASE C_out: training ['pi_out', 'pi_mem', 'lr_scale'] for 25 gens
+compile groups cma dim 185 pop 20 groups 7 scen/group 4
+initial -0.6691197641193867
+0 center -0.6882 eliteval -0.6655 trainmax -0.7206 meanfit -0.7823 sigma 0.0785 best -0.6655 elapsed 440.0
+   advw [0.106 0.107 0.104 0.11  0.107 0.109 0.107 0.25 ]
+1 center -0.6802 eliteval -0.6852 trainmax -0.6855 meanfit -0.7831 sigma 0.0771 best -0.6655 elapsed 638.7
+   advw [0.106 0.107 0.104 0.11  0.107 0.109 0.108 0.25 ]
+2 center -0.6901 eliteval -0.678 trainmax -0.6964 meanfit -0.7633 sigma 0.0759 best -0.6655 elapsed 837.7
+   advw [0.106 0.107 0.104 0.11  0.107 0.109 0.108 0.25 ]
+5 center -0.6917 eliteval -0.6934 trainmax -0.7465 meanfit -0.7771 sigma 0.0729 best -0.6655 elapsed 1434.2
+   advw [0.106 0.107 0.104 0.11  0.107 0.109 0.108 0.25 ]
+10 center -0.677 eliteval -0.6875 trainmax -0.709 meanfit -0.7567 sigma 0.0692 best -0.6655 elapsed 2469.7
+   advw [0.106 0.107 0.104 0.11  0.107 0.11  0.108 0.25 ]
+PHASE C_out DONE best -0.6526782140135765
+CONSTRAINED WAVE DONE

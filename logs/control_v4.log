@@ -1,0 +1,11 @@
+MountainCar-v0 seed0: final -1.0000 peak -1.0000
+MountainCar-v0 seed1: final -1.0000 peak -1.0000
+Acrobot-v1 seed0: final -1.0000 peak -1.0000
+Acrobot-v1 seed1: final -1.0000 peak -1.0000
+DeepSea-bsuite seed0: final -0.0006 peak -0.0006
+DeepSea-bsuite seed1: final -0.0005 peak -0.0003
+Catch-bsuite seed0: final 0.0979 peak 0.1100
+Catch-bsuite seed1: final 0.1100 peak 0.1100
+MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
+MemoryChain-bsuite seed1: final -0.0073 peak 0.1650
+CONTROL PROBE DONE

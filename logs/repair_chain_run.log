@@ -1,0 +1,20 @@
++ cd /home/ubuntu/repos/nanodisco
++ PY=/home/ubuntu/venvs/discorl/bin/python
++ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ CKPT=checkpoints/repair_wave.pkl
++ FVALPID=421869
++ CHAINPID=421870
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python -
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python bench/fval_v4.py checkpoints/repair_wave.pkl 1024
++ timeout 1200 /home/ubuntu/venvs/discorl/bin/python bench/fval_chain.py checkpoints/repair_wave.pkl
++ wait 421869
++ wait 421870
++ echo '=== both done'
+=== both done
+++ basename checkpoints/repair_wave.pkl .pkl
++ cp logs/chain_repair.log logs/chain_repair_wave.log
+++ basename checkpoints/repair_wave.pkl .pkl
++ cp logs/fval_repair.log logs/fval_repair_wave.log
++ echo ROUND5 CHAIN DONE
+ROUND5 CHAIN DONE

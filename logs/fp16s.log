@@ -1,0 +1,8 @@
+fp32 rep0: 18k trans/s
+fp16 rep0: 19k trans/s
+fp32 rep1: 39k trans/s
+fp16 rep1: 44k trans/s
+fp32 rep2: 42k trans/s
+fp16 rep2: 43k trans/s
+fp32 mean 32.9 fp16 mean 35.1
+SPEEDUP 1.07

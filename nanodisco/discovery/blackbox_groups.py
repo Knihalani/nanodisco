@@ -244,16 +244,18 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     PIXREF = {"Freeway-MinAtar": (0.0001, 0.02), "Breakout-MinAtar": (0.040, 0.10),
               "Asterix-MinAtar": (0.010, 0.02), "SpaceInvaders-MinAtar": (0.073, 0.20),
               "MemoryChain-bsuite": (0.0, 0.16), "Catch-bsuite": (0.0, 0.11),
-              "Seaquest-MinAtar": (0.004, 0.02), "UmbrellaChain-bsuite": (0.0, 0.05)}
+              "Seaquest-MinAtar": (0.004, 0.02), "UmbrellaChain-bsuite": (0.0, 0.05),
+              "MountainCar-v0": (-1000.0, -100.0), "Acrobot-v1": (-500.0, -80.0),
+              "DeepSea-bsuite": (-0.2, 0.5)}
     for pname in pixel_envs:
-      penv = pixelenvs.make_env(pname, batch, 20)
+      penv = pixelenvs.make_env(pname.split("#")[0], batch, 20)
       PA = penv["num_actions"]
       podim = penv["obs_dim"]
       pap = compact_agent.init_params(jax.random.PRNGKey(400 + seed + len(pname)), podim, PA,
                                       hidden=64, latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3)
       prm = rule_impl.initial_memory(12, batch, **memconfig)
-      peval_env = pixelenvs.make_env(pname, batch, 20)
-      r0, rt = PIXREF.get(pname, (0.0, 0.05))
+      peval_env = pixelenvs.make_env(pname.split("#")[0], batch, 20)
+      r0, rt = PIXREF.get(pname.split("#")[0], (0.0, 0.05))
 
       def make_pixel_one(penv=penv, pap=pap, prm=prm, PA=PA, peval_env=peval_env, r0=r0, rt=rt):
         def pixel_one(headv, init_carryobs, rngs):
@@ -285,10 +287,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
         return jax.vmap(lambda hh: one(hh, init_carryobs, rngs))(headvs)
       pixel_fns[pname] = (jax.jit(pixel_popfitness), jax.jit(one))
 
-      def make_pin(sd, penv=penv):
+      def make_pin(sd, penv=penv, psteps=int(pixel_inner_steps.get(pname.split("#")[0], 120)) if isinstance(pixel_inner_steps, dict) else int(pixel_inner_steps)):
         keys = jax.random.split(jax.random.PRNGKey(sd), 1)[0]
         carry, obs = penv["reset"](jax.random.PRNGKey(sd + 1))
-        return (carry, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (pixel_inner_steps, 20))
+        return (carry, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (psteps, 20))
       pixel_inputs_fn[pname] = make_pin
 
   group_fns = dict(group_fns)

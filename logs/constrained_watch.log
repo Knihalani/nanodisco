@@ -1,0 +1,5 @@
+[10:42] launching constrained phased discovery
+[10:58] constrained relaunched seeded round10 (round11 seed was regressed)
+[11:11] constrained relaunched ND_DIRSCALE=4.0
+[13:55] constrained wave exited; validating
+[13:58] constrained validation+control done

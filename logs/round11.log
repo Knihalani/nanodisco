@@ -1,0 +1,13 @@
+compile groups cma dim 262 pop 24 groups 7 scen/group 6
+initial -0.6693755947053432
+0 center -0.7 eliteval -0.6804 trainmax -0.7275 meanfit -0.7982 sigma 0.0787 best -0.6804 elapsed 448.4
+   advw [0.105 0.107 0.102 0.11  0.107 0.109 0.11  0.25 ]
+1 center -0.6784 eliteval -0.6646 trainmax -0.7355 meanfit -0.8047 sigma 0.0776 best -0.6646 elapsed 791.7
+   advw [0.105 0.107 0.102 0.11  0.107 0.109 0.11  0.25 ]
+2 center -0.6608 eliteval -0.6946 trainmax -0.7518 meanfit -0.8043 sigma 0.0765 best -0.6608 elapsed 1134.1
+   advw [0.105 0.107 0.102 0.11  0.107 0.109 0.11  0.25 ]
+5 center -0.6866 eliteval -0.6859 trainmax -0.7306 meanfit -0.7773 sigma 0.0738 best -0.6517 elapsed 2164.3
+   advw [0.105 0.107 0.102 0.11  0.107 0.109 0.11  0.25 ]
+10 center -0.6563 eliteval -0.6754 trainmax -0.7115 meanfit -0.7534 sigma 0.0706 best -0.6372 elapsed 3884.5
+   advw [0.105 0.106 0.101 0.111 0.107 0.11  0.111 0.25 ]
+ROUND11 WAVE DONE -0.6371731460094452 seconds 5604.040900468826

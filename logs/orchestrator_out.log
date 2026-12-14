@@ -1,0 +1,4 @@
+orchestrator start
+coresub2 checkpoint detected; validation chain already autofired separately — waiting for fval output
+pixel probe missing; running round6 chain synchronously
+round-6 validation pixel probe detected; allowing 12min for fval completion to avoid GPU oversubscription

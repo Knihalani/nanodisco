@@ -1,0 +1,85 @@
+PHASE N1_explore: heads ['nov_gain', 'pi_gain', 'assoc_temp', 'write_gate', 'assoc_decay'] core None dim 0
+compile groups cma dim 94 pop 16 groups 7 scen/group 4
+initial -0.6672014031145308
+0 center -0.7023 eliteval -0.7099 trainmax -0.6835 meanfit -0.7752 sigma 0.0777 best -0.7023 elapsed 450.3
+   advw [0.089 0.09  0.086 0.094 0.09  0.09  0.092 0.222 0.148]
+1 center -0.7194 eliteval -0.7162 trainmax -0.7021 meanfit -0.7739 sigma 0.0759 best -0.7023 elapsed 594.4
+   advw [0.09  0.091 0.088 0.095 0.092 0.091 0.093 0.222 0.138]
+2 center -0.6956 eliteval -0.6794 trainmax -0.6496 meanfit -0.7356 sigma 0.0744 best -0.6794 elapsed 738.7
+   advw [0.091 0.092 0.088 0.095 0.092 0.092 0.093 0.222 0.135]
+5 center -0.7125 eliteval -0.7003 trainmax -0.7365 meanfit -0.8189 sigma 0.0715 best -0.6794 elapsed 1170.5
+   advw [0.091 0.092 0.088 0.095 0.092 0.092 0.093 0.222 0.135]
+10 center -0.722 eliteval -0.7204 trainmax -0.8014 meanfit -0.8458 sigma 0.0688 best -0.6794 elapsed 1889.7
+   advw [0.091 0.092 0.089 0.096 0.093 0.093 0.093 0.222 0.13 ]
+PHASE N1_explore DONE best -0.6681885785526699
+PHASE N2_val: heads [] core ['val_in'] dim 48
+compile groups cma dim 64 pop 16 groups 7 scen/group 4
+initial -0.6817616025606791
+0 center -0.6816 eliteval -0.6859 trainmax -0.8161 meanfit -0.8549 sigma 0.0766 best -0.6816 elapsed 461.1
+   advw [0.089 0.09  0.086 0.094 0.09  0.091 0.093 0.222 0.146]
+1 center -0.6895 eliteval -0.7117 trainmax -0.7925 meanfit -0.843 sigma 0.0739 best -0.6816 elapsed 603.7
+   advw [0.089 0.09  0.086 0.094 0.09  0.091 0.093 0.222 0.144]
+2 center -0.6922 eliteval -0.7063 trainmax -0.7728 meanfit -0.8334 sigma 0.0718 best -0.6816 elapsed 746.6
+   advw [0.089 0.09  0.087 0.094 0.091 0.092 0.093 0.222 0.142]
+5 center -0.7042 eliteval -0.6836 trainmax -0.7272 meanfit -0.7904 sigma 0.0673 best -0.6796 elapsed 1175.3
+   advw [0.09  0.091 0.088 0.095 0.091 0.092 0.093 0.222 0.137]
+10 center -0.6737 eliteval -0.632 trainmax -0.7634 meanfit -0.8423 sigma 0.0643 best -0.632 elapsed 1889.0
+   advw [0.09  0.091 0.088 0.095 0.091 0.092 0.094 0.222 0.136]
+PHASE N2_val DONE best -0.5977781183189816
+PHASE N3_piin: heads [] core ['pi_in', 'in'] dim 40
+compile groups cma dim 56 pop 16 groups 7 scen/group 4
+initial -0.6610532800356547
+0 center -0.6422 eliteval -0.62 trainmax -0.7399 meanfit -0.7924 sigma 0.0769 best -0.62 elapsed 423.9
+   advw [0.097 0.098 0.094 0.101 0.098 0.098 0.1   0.222 0.093]
+1 center -0.6448 eliteval -0.6298 trainmax -0.7102 meanfit -0.79 sigma 0.0746 best -0.62 elapsed 566.1
+   advw [0.097 0.098 0.094 0.101 0.098 0.097 0.1   0.222 0.093]
+2 center -0.6425 eliteval -0.6376 trainmax -0.6966 meanfit -0.7866 sigma 0.0724 best -0.62 elapsed 708.4
+   advw [0.097 0.098 0.094 0.101 0.098 0.098 0.1   0.222 0.092]
+5 center -0.6312 eliteval -0.652 trainmax -0.7353 meanfit -0.7958 sigma 0.0674 best -0.6062 elapsed 1135.8
+   advw [0.097 0.098 0.094 0.101 0.098 0.098 0.1   0.222 0.093]
+10 center -0.6213 eliteval -0.6079 trainmax -0.721 meanfit -0.7706 sigma 0.0643 best -0.6062 elapsed 1848.3
+   advw [0.096 0.098 0.094 0.102 0.098 0.098 0.101 0.222 0.091]
+PHASE N3_piin DONE best -0.6062145001358455
+PHASE N4_memwrite: heads [] core ['key_in', 'write', 'gate'] dim 48
+compile groups cma dim 64 pop 16 groups 7 scen/group 4
+initial -0.7112337052822113
+0 center -0.6974 eliteval -0.7 trainmax -0.8218 meanfit -0.8509 sigma 0.0768 best -0.6974 elapsed 430.3
+   advw [0.091 0.092 0.089 0.095 0.092 0.093 0.094 0.222 0.133]
+1 center -0.671 eliteval -0.7003 trainmax -0.7628 meanfit -0.8385 sigma 0.0744 best -0.671 elapsed 572.8
+   advw [0.09  0.091 0.087 0.094 0.091 0.092 0.094 0.222 0.139]
+2 center -0.6661 eliteval -0.6702 trainmax -0.7914 meanfit -0.8458 sigma 0.0727 best -0.6661 elapsed 715.6
+   advw [0.088 0.089 0.086 0.094 0.09  0.091 0.093 0.222 0.147]
+5 center -0.6914 eliteval -0.6956 trainmax -0.753 meanfit -0.818 sigma 0.0688 best -0.6661 elapsed 1144.0
+   advw [0.089 0.09  0.087 0.094 0.091 0.091 0.093 0.222 0.143]
+10 center -0.6991 eliteval -0.6877 trainmax -0.7888 meanfit -0.8377 sigma 0.0664 best -0.6539 elapsed 1857.4
+   advw [0.089 0.091 0.087 0.094 0.091 0.092 0.093 0.222 0.141]
+PHASE N4_memwrite DONE best -0.6058335304260254
+PHASE N5_mix: heads [] core ['mix_u', 'mix_v', 'mem_mod', 'mem_in', 'mem_rec', 'val_read'] dim 40
+compile groups cma dim 56 pop 16 groups 7 scen/group 4
+initial -0.6313866178194681
+0 center -0.6457 eliteval -0.62 trainmax -0.7197 meanfit -0.8034 sigma 0.0766 best -0.62 elapsed 425.0
+   advw [0.097 0.098 0.094 0.101 0.098 0.097 0.101 0.222 0.092]
+1 center -0.6276 eliteval -0.6272 trainmax -0.7131 meanfit -0.7744 sigma 0.0742 best -0.62 elapsed 575.5
+   advw [0.096 0.098 0.094 0.101 0.098 0.097 0.101 0.222 0.092]
+2 center -0.6422 eliteval -0.6398 trainmax -0.6889 meanfit -0.7683 sigma 0.0723 best -0.62 elapsed 717.7
+   advw [0.096 0.098 0.094 0.101 0.098 0.098 0.101 0.222 0.092]
+5 center -0.636 eliteval -0.6195 trainmax -0.694 meanfit -0.8014 sigma 0.0685 best -0.6195 elapsed 1143.9
+   advw [0.096 0.098 0.094 0.101 0.098 0.098 0.1   0.222 0.093]
+10 center -0.6147 eliteval -0.6371 trainmax -0.7281 meanfit -0.7698 sigma 0.0643 best -0.6009 elapsed 1853.9
+   advw [0.096 0.098 0.094 0.102 0.098 0.098 0.1   0.222 0.092]
+PHASE N5_mix DONE best -0.6009211507108476
+PHASE N6_heads: heads ['pi_out', 'pi_mem', 'lr_scale', 'pi_gain', 'assoc_temp', 'write_gate', 'assoc_decay', 'nov_gain'] core None dim 0
+compile groups cma dim 263 pop 16 groups 7 scen/group 4
+initial -0.6745300359196134
+0 center -0.6039 eliteval -0.6441 trainmax -0.7315 meanfit -0.7848 sigma 0.0789 best -0.6039 elapsed 405.5
+   advw [0.09  0.091 0.087 0.096 0.092 0.093 0.094 0.222 0.134]
+1 center -0.6117 eliteval -0.6673 trainmax -0.6958 meanfit -0.7548 sigma 0.0779 best -0.6039 elapsed 548.8
+   advw [0.094 0.095 0.091 0.1   0.095 0.097 0.098 0.222 0.108]
+2 center -0.6509 eliteval -0.6901 trainmax -0.6946 meanfit -0.7537 sigma 0.077 best -0.6039 elapsed 692.3
+   advw [0.092 0.094 0.089 0.099 0.094 0.096 0.095 0.222 0.118]
+5 center -0.6492 eliteval -0.6768 trainmax -0.7518 meanfit -0.7864 sigma 0.0748 best -0.6018 elapsed 1123.0
+   advw [0.09  0.091 0.087 0.096 0.092 0.093 0.094 0.222 0.134]
+10 center -0.6585 eliteval -0.6581 trainmax -0.7727 meanfit -0.8265 sigma 0.072 best -0.6018 elapsed 1841.1
+   advw [0.084 0.086 0.082 0.091 0.086 0.089 0.088 0.222 0.172]
+PHASE N6_heads DONE best -0.6018344826168485
+OVERNIGHT WAVE DONE

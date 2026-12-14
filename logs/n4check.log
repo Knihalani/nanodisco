@@ -1,0 +1,5 @@
+N4mid MemoryChain-bsuite s0: final 0.0073 peak 0.0073
+N4mid Catch-bsuite s0: final 0.0454 peak 0.0695
+N4mid MountainCar-v0 s0: final -1.0000 peak -1.0000
+N4mid Breakout-MinAtar s0: final 0.0000 peak 0.0433
+N4 CHECK DONE

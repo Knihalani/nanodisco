@@ -1,0 +1,20 @@
++ cd /home/ubuntu/repos/nanodisco
++ PY=/home/ubuntu/venvs/discorl/bin/python
++ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ CKPT=checkpoints/pixel_wave.pkl
++ FVALPID=352462
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python bench/fval_v4.py checkpoints/pixel_wave.pkl 1024
++ CHAINPID=352463
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python -
++ timeout 1200 /home/ubuntu/venvs/discorl/bin/python bench/fval_chain.py checkpoints/pixel_wave.pkl
++ wait 352462
++ wait 352463
++ echo '=== both done'
+=== both done
+++ basename checkpoints/pixel_wave.pkl .pkl
++ cp logs/chain_pixelwave.log logs/chain_pixel_wave.log
+++ basename checkpoints/pixel_wave.pkl .pkl
++ cp logs/fval_pixelwave.log logs/fval_pixel_wave.log
++ echo ROUND5 CHAIN DONE
+ROUND5 CHAIN DONE

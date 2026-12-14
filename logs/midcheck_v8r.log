@@ -1,0 +1,5 @@
+v8r MemoryChain-bsuite s0: final 0.0073 peak 0.1650
+v8r MemoryChain-bsuite s1: final 0.1219 peak 0.1650
+v8r Catch-bsuite s0: final 0.0737 peak 0.1100
+v8r Catch-bsuite s1: final 0.1100 peak 0.1100
+v8r DONE

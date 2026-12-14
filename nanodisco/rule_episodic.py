@@ -255,7 +255,9 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # giving the rule an exploration prior shaped entirely by discovery.  Cost is one
   # einsum already cheap relative to per-action retrieval.
   _nov_gain = params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0
-  if isinstance(_nov_gain, jnp.ndarray) or _nov_gain != 0.0:
+  _nw_gain = params.get("novwrite_gain", 0.0) if isinstance(params, dict) else 0.0
+  if (isinstance(_nov_gain, jnp.ndarray) or _nov_gain != 0.0
+      or isinstance(_nw_gain, jnp.ndarray) or _nw_gain != 0.0):
     _wsim_n = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
     _live_slots = (slot_mass.astype(jnp.float32) > 1e-6)[None, :, :]
     _wsim_n = jnp.where(_live_slots, _wsim_n, -1.0)
@@ -388,6 +390,13 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     write_mass = jax.nn.sigmoid(dense(gate_inputs, params["write_gate"]))[..., 0]  # (T,B)
   else:
     write_mass = jnp.ones((steps, batch), dtype=jnp.float32)
+  # Novelty-gated writes: scale write mass down for states whose keys are already
+  # represented in memory.  At policy saturation the same states recur with high
+  # key-similarity, so re-teaching is attenuated — directly suppressing the
+  # target-overshoot inversion amplifier — while novel experience still writes
+  # full-strength.  params["novwrite_gain"] in [0,1] interpolates (0 = off).
+  if isinstance(_nw_gain, jnp.ndarray) or _nw_gain != 0.0:
+    write_mass = write_mass * ((1.0 - _nw_gain) + _nw_gain * novelty)
 
   wk = jnp.transpose(write_key, (1, 0, 2)).reshape((-1, key_dim)).astype(slot_key.dtype)
   wv = jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)

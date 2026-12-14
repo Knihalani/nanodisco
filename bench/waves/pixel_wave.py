@@ -23,10 +23,10 @@ HEADS = ["pi_out", "pi_mem", "lr_scale", "pi_gain", "assoc_temp", "write_gate", 
 PIXTRAIN = ("MemoryChain-bsuite", "Breakout-MinAtar", "SpaceInvaders-MinAtar")
 snap, info = cma_refine_groups(
     rule_episodic, rule, {"value_dim": 64, "slots": 1024},
-    batch=24, scen_per_group=4, pop=16, iters=30, inner_steps=120,
+    batch=24, scen_per_group=4, pop=16, iters=36, inner_steps=120,
     pi_scale_pieces=pi_scale_pieces, adversarial=True, include_catch=True, log=True,
     seed=6000, groups=groups, core_subspace_dim=0, families=families,
     train_keys=HEADS + ["nov_gain"],
-    pixel_envs=PIXTRAIN, pixel_inner_steps=100,
-    out_path="checkpoints/pixel_wave.pkl", time_limit=5400)
+    pixel_envs=PIXTRAIN, pixel_inner_steps=200,
+    out_path="checkpoints/pixel_wave.pkl", time_limit=7200)
 print("PIXEL WAVE DONE best", info["best"], flush=True)

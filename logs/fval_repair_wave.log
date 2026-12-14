@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/home/ubuntu/repos/nanodisco/bench/fval_v4.py", line 25, in <module>
+    d = pickle.load(open(path, "rb"))
+                    ^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'checkpoints/repair_wave.pkl'

@@ -1,0 +1,8 @@
+[21:43:14] orchestrator start
+[21:43:22] orchestrator start
+[21:43:38] orchestrator start
+[21:47:01] orchestrator start
+[22:15:02] orchestrator start
+[23:46:02] coresub2 checkpoint detected; validation chain already autofired separately — waiting for fval output
+[01:16:02] pixel probe missing; running round6 chain synchronously
+[01:16:05] round-6 validation pixel probe detected; allowing 12min for fval completion to avoid GPU oversubscription

@@ -1,0 +1,106 @@
+E1213 17:52:18.989356  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 4.37GiB (4691329024 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989497  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.93GiB (4222195968 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989530  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.54GiB (3799976192 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989559  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.18GiB (3419978496 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989586  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.87GiB (3077980672 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989612  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.58GiB (2770182656 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989639  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.32GiB (2493164288 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989664  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.09GiB (2243847680 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989690  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.88GiB (2019462912 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989715  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.69GiB (1817516544 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989739  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.52GiB (1635764992 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989763  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.37GiB (1472188416 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989787  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.23GiB (1324969728 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989811  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.11GiB (1192472832 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989835  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1023.51MiB (1073225728 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989859  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 921.16MiB (965903104 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989899  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 829.04MiB (869312768 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989925  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 746.14MiB (782381568 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989948  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 671.52MiB (704143616 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989972  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 604.37MiB (633729280 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.989994  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 543.93MiB (570356480 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990018  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 489.54MiB (513320960 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990042  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 440.59MiB (461988864 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990074  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 396.53MiB (415790080 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990097  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 356.88MiB (374211072 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990120  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 321.19MiB (336790016 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990143  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 289.07MiB (303111168 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990165  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 260.16MiB (272800256 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990188  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 234.15MiB (245520384 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990211  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 210.73MiB (220968448 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990233  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 189.66MiB (198871808 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990256  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 170.69MiB (178984704 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990278  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 153.62MiB (161086464 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990300  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 138.26MiB (144977920 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990323  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 124.44MiB (130480128 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990346  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 111.99MiB (117432320 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990368  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 100.79MiB (105689088 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990409  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 90.71MiB (95120384 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990454  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 81.64MiB (85608448 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990479  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 73.48MiB (77047808 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990501  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 66.13MiB (69343232 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990524  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 59.52MiB (62408960 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990546  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 53.57MiB (56168192 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990569  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 48.21MiB (50551552 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990591  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 43.39MiB (45496576 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990620  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 39.05MiB (40946944 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990642  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 35.14MiB (36852480 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990664  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 31.63MiB (33167360 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990686  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 28.47MiB (29850624 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990709  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 25.62MiB (26865664 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990731  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 23.06MiB (24179200 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990753  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 20.75MiB (21761280 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990775  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 18.68MiB (19585280 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990798  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 16.81MiB (17626880 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990821  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 15.13MiB (15864320 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990842  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 13.62MiB (14277888 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990864  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 12.25MiB (12850176 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990886  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 11.03MiB (11565312 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990909  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 9.93MiB (10408960 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990931  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 8.93MiB (9368064 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990953  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 8.04MiB (8431360 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990975  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 7.24MiB (7588352 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.990997  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 6.51MiB (6829568 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.991019  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 5.86MiB (6146816 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.991040  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 5.28MiB (5532160 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.991062  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 4.75MiB (4978944 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1213 17:52:18.991084  195013 cuda_executor.cc:1182] [0] Failed to allocate device memory of 4.27MiB (4481280 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+Traceback (most recent call last):
+  File "<stdin>", line 10, in <module>
+  File "/home/ubuntu/repos/nanodisco/bench/nanodisco_pixel_bench.py", line 11, in <module>
+    from nanodisco import rule_episodic, agent as compact_agent, meta_train, pixelenvs
+  File "/home/ubuntu/repos/nanodisco/nanodisco/pixelenvs.py", line 14, in <module>
+    import gymnax
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/gymnax/__init__.py", line 3, in <module>
+    from gymnax import environments, registration
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/gymnax/environments/__init__.py", line 3, in <module>
+    from gymnax.environments import bsuite, classic_control, environment, minatar, misc
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/gymnax/environments/misc/__init__.py", line 18, in <module>
+    from .frozen_lake import FrozenLake
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/gymnax/environments/misc/frozen_lake.py", line 27, in <module>
+    _DIRECTIONS = jnp.array(((0, -1), (1, 0), (0, 1), (-1, 0)))
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/numpy/array_constructors.py", line 338, in array
+    out_array: Array = lax._convert_element_type(
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/lax/lax.py", line 1755, in _convert_element_type
+    return convert_element_type_p.bind(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/core.py", line 705, in bind
+    return self.bind_with_trace(prev_trace, args, avals, params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/lax/lax.py", line 5335, in _convert_element_type_bind_with_trace
+    operand = core.Primitive.bind_with_trace(convert_element_type_p, trace, args,
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/core.py", line 713, in bind_with_trace
+    return trace.process_primitive(self, args, params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/core.py", line 1294, in process_primitive
+    return primitive.impl(*args, **params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ubuntu/venvs/discorl/lib/python3.11/site-packages/jax/_src/dispatch.py", line 88, in apply_primitive
+    outs = fun(*args)
+           ^^^^^^^^^^
+RuntimeError: Bad StatusOr access: RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+--------------------
+For simplicity, JAX has removed its internal frames from the traceback of the following exception. Set JAX_TRACEBACK_FILTERING=off to include these.

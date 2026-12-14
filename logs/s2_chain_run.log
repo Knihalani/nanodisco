@@ -1,0 +1,20 @@
++ cd /home/ubuntu/repos/nanodisco
++ PY=/home/ubuntu/venvs/discorl/bin/python
++ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ CKPT=checkpoints/substrate_S2_piin.pkl
++ FVALPID=211617
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python bench/fval_v4.py checkpoints/substrate_S2_piin.pkl 1024
++ CHAINPID=211618
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python -
++ timeout 1200 /home/ubuntu/venvs/discorl/bin/python bench/fval_chain.py checkpoints/substrate_S2_piin.pkl
++ wait 211617
++ wait 211618
++ echo '=== both done'
+=== both done
+++ basename checkpoints/substrate_S2_piin.pkl .pkl
++ cp logs/chain_s2.log logs/chain_substrate_S2_piin.log
+++ basename checkpoints/substrate_S2_piin.pkl .pkl
++ cp logs/fval_s2.log logs/fval_substrate_S2_piin.log
++ echo ROUND5 CHAIN DONE
+ROUND5 CHAIN DONE

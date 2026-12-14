@@ -1,0 +1,20 @@
++ cd /home/ubuntu/repos/nanodisco
++ PY=/home/ubuntu/venvs/discorl/bin/python
++ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ CKPT=checkpoints/T2_composed.pkl
++ FVALPID=398821
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python bench/fval_v4.py checkpoints/T2_composed.pkl 1024
++ CHAINPID=398822
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python -
++ timeout 1200 /home/ubuntu/venvs/discorl/bin/python bench/fval_chain.py checkpoints/T2_composed.pkl
++ wait 398821
++ wait 398822
++ echo '=== both done'
+=== both done
+++ basename checkpoints/T2_composed.pkl .pkl
++ cp logs/chain_t2.log logs/chain_T2_composed.log
+++ basename checkpoints/T2_composed.pkl .pkl
++ cp logs/fval_t2.log logs/fval_T2_composed.log
++ echo ROUND5 CHAIN DONE
+ROUND5 CHAIN DONE

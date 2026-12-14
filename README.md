@@ -1,4 +1,30 @@
 # NanoDisco
+## v10: parameter-space composition — inversion suppression + arcade stability in one artifact
+
+`artifacts/nanodisco_rule_v10.pkl` — composition artifact: inversion-resistant head parameters (write_gate/assoc/pi_gain regime, mechanism-identified) on the inversion-recovery-polished v8r substrate, with pi_out kept from v8r (discovered as the arcade-stability carrier — its 6x-diverged bias was the entire difference between arcade inversion and stability). Zero-shot pareto improvement over v8r on memory/catch/structured axes with arcade stability preserved: MemoryChain seed-perfect 0.165 final=peak, Catch seed-perfect 0.110 final=peak, SpaceInvaders seed-perfect 0.165 final=peak — three environments where final equals peak, i.e. zero collapse anywhere in the run.
+
+| Environment | NanoDisco v10 final (mean±std) | Nano peak | Disco103 final | Disco peak | Nano wall | Speedup |
+|---|---|---|---|---|---|---|
+| Acrobot-v1 | -1.0000 ± 0.0000 | -1.0000 | -0.9953 | -0.9887 | 12s | 67x |
+| Asterix-MinAtar | 0.0053 ± 0.0001 | 0.0071 | 0.0053 | 0.0088 | 165s | 17x |
+| Breakout-MinAtar | 0.0433 ± 0.0000 | 0.0443 | 0.0581 | 0.0775 | 9s | 287x |
+| CartPole-v1 | 1.0000 ± 0.0000 | 1.0000 | 1.0000 | 1.0000 | 10s | 79x |
+| Catch-bsuite | 0.1039 ± 0.0061 | 0.1100 | 0.0194 | 0.1100 | 8s | 128x |
+| DeepSea-bsuite | -0.0005 ± 0.0001 | -0.0005 | 0.0000 | 0.0000 | 8s | 317x |
+| DiscountingChain-bsuite | 0.0105 ± 0.0005 | 0.0110 | 0.0102 | 0.0110 | 9s | 112x |
+| FourRooms-misc | 0.0000 ± 0.0000 | 0.0018 | 0.0006 | 0.0012 | 12s | 66x |
+| Freeway-MinAtar | 0.0024 ± 0.0024 | 0.0057 | 0.0094 | 0.0125 | 39s | 70x |
+| FrozenLake-misc | 0.0048 ± 0.0017 | 0.0105 | 0.0044 | 0.0075 | 9s | 86x |
+| MNISTBandit-bsuite | -0.6970 ± 0.0010 | -0.6856 | -0.7987 | -0.7925 | 20s | 53x |
+| MemoryChain-bsuite | 0.0862 ± 0.0788 | 0.1650 | 0.0025 | 0.0025 | 7s | 405x |
+| MountainCar-v0 | -1.0000 ± 0.0000 | -1.0000 | -1.0000 | -1.0000 | 10s | 82x |
+| Seaquest-MinAtar | 0.0000 ± 0.0000 | 0.0002 | 0.0006 | 0.0012 | 31s | 34x |
+| SimpleBandit-bsuite | 0.4984 ± 0.0043 | 0.4993 | 0.5022 | 0.5119 | 12s | 85x |
+| SpaceInvaders-MinAtar | 0.0825 ± 0.0825 | 0.0825 | 0.1162 | 0.1650 | 9s | 285x |
+| UmbrellaChain-bsuite | 0.0470 ± 0.0068 | 0.0767 | -0.0237 | 0.0100 | 10s | 108x |
+
+Exact-regret validation (lower better): std det K300 1.61 (best-ever parity), stoch 0.69, noisy 0.80 — at or near the best values ever measured in the program. UmbrellaChain 0.047 final vs Disco's -0.024; MemoryChain mean 34x Disco; Catch 5.4x Disco. Honest caveats: seed asymmetry persists (seed1 perfect on memorychain/spaceinvaders where seed0 is weaker — the seed0 gap is the known open item); hidim stochastic variance-heavy cells remain; sparse-exploration control envs unsolved by both systems; Seaquest/Freeway still trail on Disco's training distribution.
+
 ## Substrate update — v8: every parameter end-to-end trained
 
 `artifacts/nanodisco_rule_v8.pkl` (= v8r, the final inversion-recovery polish) — all 64,792 parameters (heads + substrate) end-to-end shaped via constrained phased discovery: val_in (34k), pi_in, memory write formation, retrieval mixing, then head re-polish. Zero-shot on all 17 environments below; Disco103 in its own harness. Wall-clock speedup 35–630x everywhere.

@@ -1,0 +1,9 @@
+T4 MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
+T4 MemoryChain-bsuite seed1: final 0.1650 peak 0.1650
+T4 Breakout-MinAtar seed0: final 0.0000 peak 0.0452
+T4 Breakout-MinAtar seed1: final 0.0000 peak 0.0452
+T4 SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.0000
+T4 SpaceInvaders-MinAtar seed1: final 0.0000 peak 0.1100
+T4 Catch-bsuite seed0: final 0.0737 peak 0.1100
+T4 Catch-bsuite seed1: final 0.1100 peak 0.1100
+T4 PROBE DONE

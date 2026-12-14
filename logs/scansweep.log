@@ -1,0 +1,5 @@
+scale6 MC s0: final 0.0073 peak 0.1650
+scale6 MC s1: final -0.0073 peak -0.0073
+scale8 MC s0: final 0.0073 peak 0.1650
+scale8 MC s1: final -0.0073 peak -0.0073
+SWEEP DONE

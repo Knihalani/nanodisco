@@ -1,0 +1,7 @@
+novwrite 0.3 seed0: final -0.0073 peak 0.0073
+novwrite 0.3 seed1: final 0.0357 peak 0.1650
+novwrite 0.7 seed0: final 0.0073 peak 0.1650
+novwrite 0.7 seed1: final -0.0073 peak 0.1650
+novwrite 1.0 seed0: final 0.0073 peak 0.0073
+novwrite 1.0 seed1: final -0.0073 peak 0.1650
+baseline seed0: final -0.0073 peak 0.0073

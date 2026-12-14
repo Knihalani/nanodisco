@@ -1,0 +1,20 @@
++ cd /home/ubuntu/repos/nanodisco
++ PY=/home/ubuntu/venvs/discorl/bin/python
++ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ XLA_PYTHON_CLIENT_MEM_FRACTION=0.3
++ CKPT=checkpoints/coresub2_wave.pkl
++ FVALPID=120224
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python bench/fval_v4.py checkpoints/coresub2_wave.pkl 1024
++ CHAINPID=120225
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python -
++ timeout 1200 /home/ubuntu/venvs/discorl/bin/python bench/fval_chain.py checkpoints/coresub2_wave.pkl
++ wait 120224
++ wait 120225
++ echo '=== both done'
+=== both done
+++ basename checkpoints/coresub2_wave.pkl .pkl
++ cp logs/chain_coresub2.log logs/chain_coresub2_wave.log
+++ basename checkpoints/coresub2_wave.pkl .pkl
++ cp logs/fval_coresub2.log logs/fval_coresub2_wave.log
++ echo ROUND5 CHAIN DONE
+ROUND5 CHAIN DONE

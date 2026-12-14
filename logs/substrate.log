@@ -1,0 +1,76 @@
+PHASE S1_val: substrate ['val_in'] dim 48 for up to 42 gens
+compile groups cma dim 64 pop 16 groups 7 scen/group 4
+initial -0.6715371608734131
+E1213 14:28:34.365881  122960 cuda_timer.cc:88] Delay kernel timed out: measured time has sub-optimal accuracy. There may be a missing warmup execution, please investigate in Nsight Systems.
+0 center -0.6629 eliteval -0.6539 trainmax -0.7884 meanfit -0.8293 sigma 0.0768 best -0.6539 elapsed 430.5
+   advw [0.105 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+1 center -0.6739 eliteval -0.6664 trainmax -0.7908 meanfit -0.8228 sigma 0.0743 best -0.6539 elapsed 563.5
+   advw [0.106 0.107 0.103 0.111 0.107 0.106 0.11  0.25 ]
+2 center -0.6685 eliteval -0.6526 trainmax -0.7733 meanfit -0.8162 sigma 0.0721 best -0.6526 elapsed 696.5
+   advw [0.106 0.107 0.103 0.111 0.107 0.106 0.111 0.25 ]
+5 center -0.653 eliteval -0.6495 trainmax -0.7815 meanfit -0.8301 sigma 0.0674 best -0.6392 elapsed 1096.4
+   advw [0.106 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+10 center -0.657 eliteval -0.6573 trainmax -0.8054 meanfit -0.8391 sigma 0.0628 best -0.6392 elapsed 1762.8
+   advw [0.105 0.106 0.103 0.111 0.107 0.107 0.11  0.25 ]
+20 center -0.6559 eliteval -0.6622 trainmax -0.7787 meanfit -0.8261 sigma 0.0596 best -0.6258 elapsed 3096.5
+   advw [0.105 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+PHASE S1_val DONE best -0.625816110521555
+PHASE S2_piin: substrate ['pi_in', 'in'] dim 40 for up to 36 gens
+compile groups cma dim 56 pop 16 groups 7 scen/group 4
+initial -0.6942177079617977
+0 center -0.6822 eliteval -0.6793 trainmax -0.805 meanfit -0.8327 sigma 0.0768 best -0.6793 elapsed 386.9
+   advw [0.105 0.106 0.103 0.11  0.107 0.109 0.109 0.25 ]
+1 center -0.6853 eliteval -0.6943 trainmax -0.7814 meanfit -0.825 sigma 0.0745 best -0.6793 elapsed 519.7
+   advw [0.105 0.107 0.103 0.11  0.107 0.109 0.108 0.25 ]
+2 center -0.6683 eliteval -0.6639 trainmax -0.7443 meanfit -0.8211 sigma 0.0724 best -0.6639 elapsed 653.0
+   advw [0.105 0.107 0.103 0.11  0.107 0.109 0.108 0.25 ]
+5 center -0.6625 eliteval -0.6369 trainmax -0.722 meanfit -0.8135 sigma 0.0683 best -0.6161 elapsed 1053.8
+   advw [0.106 0.107 0.103 0.111 0.107 0.109 0.108 0.25 ]
+10 center -0.6317 eliteval -0.6454 trainmax -0.7367 meanfit -0.7876 sigma 0.0644 best -0.6161 elapsed 1721.1
+   advw [0.105 0.107 0.103 0.111 0.107 0.109 0.108 0.25 ]
+PHASE S2_piin DONE best -0.5937948673963547
+PHASE S3_memwrite: substrate ['key_in', 'write', 'gate'] dim 48 for up to 40 gens
+compile groups cma dim 64 pop 16 groups 7 scen/group 4
+initial -0.6893188655376434
+0 center -0.6661 eliteval -0.6801 trainmax -0.7895 meanfit -0.8199 sigma 0.077 best -0.6661 elapsed 431.3
+   advw [0.106 0.107 0.103 0.11  0.107 0.107 0.11  0.25 ]
+1 center -0.675 eliteval -0.6514 trainmax -0.7915 meanfit -0.8207 sigma 0.075 best -0.6514 elapsed 564.9
+   advw [0.106 0.107 0.103 0.11  0.107 0.107 0.11  0.25 ]
+2 center -0.658 eliteval -0.6601 trainmax -0.7796 meanfit -0.81 sigma 0.0734 best -0.6514 elapsed 698.7
+   advw [0.106 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+5 center -0.6815 eliteval -0.6493 trainmax -0.8046 meanfit -0.8369 sigma 0.07 best -0.6493 elapsed 1101.0
+   advw [0.106 0.106 0.103 0.111 0.107 0.107 0.11  0.25 ]
+10 center -0.6721 eliteval -0.6703 trainmax -0.8051 meanfit -0.8409 sigma 0.0669 best -0.6493 elapsed 1781.1
+   advw [0.106 0.106 0.103 0.111 0.107 0.107 0.11  0.25 ]
+20 center -0.6685 eliteval -0.6609 trainmax -0.7926 meanfit -0.8359 sigma 0.0614 best -0.6458 elapsed 3118.6
+   advw [0.106 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+PHASE S3_memwrite DONE best -0.6458191946148872
+PHASE S4_mix: substrate ['mix_u', 'mix_v', 'mem_mod', 'mem_in', 'mem_rec', 'val_read'] dim 40 for up to 36 gens
+compile groups cma dim 56 pop 16 groups 7 scen/group 4
+initial -0.6895560510456562
+0 center -0.6542 eliteval -0.6815 trainmax -0.7929 meanfit -0.8304 sigma 0.0766 best -0.6542 elapsed 420.9
+   advw [0.106 0.106 0.103 0.11  0.107 0.109 0.109 0.25 ]
+1 center -0.6832 eliteval -0.6883 trainmax -0.7767 meanfit -0.8277 sigma 0.0739 best -0.6542 elapsed 553.6
+   advw [0.106 0.107 0.103 0.11  0.107 0.108 0.108 0.25 ]
+2 center -0.6597 eliteval -0.6865 trainmax -0.7692 meanfit -0.8294 sigma 0.0718 best -0.6542 elapsed 687.0
+   advw [0.106 0.107 0.103 0.111 0.107 0.108 0.108 0.25 ]
+5 center -0.6532 eliteval -0.6718 trainmax -0.8117 meanfit -0.8374 sigma 0.0673 best -0.6399 elapsed 1086.7
+   advw [0.106 0.107 0.103 0.111 0.107 0.108 0.108 0.25 ]
+10 center -0.6862 eliteval -0.6917 trainmax -0.7764 meanfit -0.8304 sigma 0.0614 best -0.6399 elapsed 1751.8
+   advw [0.106 0.107 0.103 0.11  0.107 0.109 0.108 0.25 ]
+PHASE S4_mix DONE best -0.6398723870515823
+PHASE S5_heads: re-polish on shifted substrate
+compile groups cma dim 262 pop 16 groups 7 scen/group 4
+initial -0.64687280356884
+0 center -0.6442 eliteval -0.6855 trainmax -0.7734 meanfit -0.8133 sigma 0.0789 best -0.6442 elapsed 426.1
+   advw [0.106 0.107 0.103 0.111 0.107 0.106 0.109 0.25 ]
+1 center -0.646 eliteval -0.6453 trainmax -0.7867 meanfit -0.8251 sigma 0.0779 best -0.6442 elapsed 581.4
+   advw [0.105 0.107 0.103 0.111 0.107 0.107 0.109 0.25 ]
+2 center -0.6614 eliteval -0.6616 trainmax -0.7468 meanfit -0.8163 sigma 0.077 best -0.6442 elapsed 736.8
+   advw [0.105 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+5 center -0.6732 eliteval -0.6675 trainmax -0.7466 meanfit -0.8045 sigma 0.0747 best -0.6442 elapsed 1140.3
+   advw [0.105 0.107 0.103 0.111 0.107 0.106 0.11  0.25 ]
+10 center -0.6493 eliteval -0.677 trainmax -0.7499 meanfit -0.8033 sigma 0.0717 best -0.6292 elapsed 1824.4
+   advw [0.105 0.107 0.103 0.111 0.107 0.107 0.11  0.25 ]
+PHASE S5_heads DONE best -0.6291913539171219
+SUBSTRATE WAVE DONE

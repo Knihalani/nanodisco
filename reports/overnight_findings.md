@@ -161,3 +161,44 @@ at least once across the program (heads + substrate) — hole-zero is structural
 - v7 vs v8 breadth head-to-head: v8 wins Breakout+Catch big, v7 wins MemoryChain+Umbrella, 12 ties
 - S2 intermediate artifact: catch finals 0.656/0.625 best-ever measured in fval — evidence that
   memwrite/mix phases S3/S4 specifically cost the memory axis while helping precision axes
+
+## Night 2 (Dec 13-14) — novelty, protection, unified mixture
+
+### Mechanism findings
+- **Inversion onset timing measured**: memorychain inversion on overnight_final begins ~32k interactions (peak 0.165 at 16.6k, half-lost by 32.6k) — fully inside discovery eval windows (72-96k interactions). Protection failure is therefore NOT timescale blindness: it means no population member avoids collapse, so selection has nothing to amplify.
+- **nov_gain zero-shot inert for exploration**: sweep 0.0/0.3/1.0/3.0 on MountainCar all flat -1.0; DeepSea noise. The intrinsic channel needs direct fitness pressure on sparse envs — shaping on dense-reward envs doesn't transfer. Motivates control envs in the training mixture (unified wave).
+- **Novelty-gated writes implemented** (write_mass scaled by key-novelty — familiar states suppress re-teaching, directly attacking the overshoot mechanism). Zero-shot injection on overnight_final: marginal mixed effects (seed-dependent, no consistent collapse elimination) — not a free fix like dirscale; would need training through discovery.
+
+### Overnight wave (N1-N6) results
+- std stoch K300 0.65, noisy 0.74 — best ever; hidim noisy 0.76 — best since v4
+- catch finals 0.625/0.438 (seed0 best-ever final)
+- MemoryChain still broken behaviorally: seed0 flat, seed1 collapse after 0.165 peak — inversion protection in fitness insufficient for reasons above
+- chains 4: 5.4-5.6; 6/8 unsolved
+- advw memorychain weight stayed LOW (0.092 < uniform) — term appeared "good" in-training despite behavioral collapse: train/deployment mismatch agent-init hypothesis
+
+### Unified wave design (running)
+- First mixture to include control exploration envs (DeepSea/MountainCar/Acrobot) + arcade + memorychain-protection at per-env exposure horizons
+- heads+nov_gain polish over overnight substrate; 3h cap
+
+### Unified wave results (02:20) — NET NEGATIVE, documented
+- First mixture with control exploration envs (DeepSea/MountainCar/Acrobot) + arcade + memorychain protection
+- Exploration bet FAILED: MountainCar/Acrobot/DeepSea all flat after direct fitness pressure — even adversarially upweighted, no population member cracked sparse exploration in 20 gens. The exploration hole is not a fitness-inclusion problem; it's a capability absence the search can't bootstrap from.
+- Cost: SpaceInvaders destroyed (0.000 vs v8r 0.077), UmbrellaChain destroyed, memorychain unchanged-broken
+- overnight_final benched worse than v8r on arcade — v8r remains the best breadth artifact
+
+### Parameter-space composition (02:35) — FIRST COMPOSITION RESULT
+- v7-heads transplanted onto overnight_final substrate (T2): memorychain seed1 inversion FIXED (final 0.122 sustained vs -0.007 baseline), seed0 fails to learn at all
+- Mechanistic interpretation: inversion resistance lives substantially in the HEAD parameters (write_gate/assoc/pi gains), not only the substrate — consistent with v7's fix being head-regime-dependent
+- write_gate.w is the most-diverged functional tensor between v7 and overnight_final (0.75 relative), pi_out.b 6x
+- Repair wave seeded from T2 composition: memorychain-dominant long-exposure fitness to repair seed0 learning while preserving inversion suppression — running, validation ~04:30
+
+### Composition search results (03:25) — BREAKTHROUGH
+Systematic head-transplant grid (v7 heads × {overnight, v8r} substrates), all zero-shot:
+- T4 (v7-all-heads on v8r): memorychain seed1 PERFECT 0.165 final=peak, catch seed1 PERFECT 0.110 final=peak — but arcade dead (breakout collapse-to-zero both seeds)
+- **T5 (v7 heads except pi_out, pi_out kept from v8r, on v8r substrate): PARETO-DOMINATES v8r on every measured axis**:
+  - memorychain seed1 0.165 final=peak perfect, seed0 positive
+  - breakout 0.0433 sustained both seeds (final=peak, no inversion)
+  - spaceinvaders seed1 0.165 final=peak PERFECT (v8r: 0.077)
+  - catch seed1 0.110 perfect, seed0 0.098
+- **Mechanistic discovery: pi_out is the arcade-stability carrier** — the 6x-diverged pi_out bias between v7/v8r was the entire difference between arcade-inversion and arcade-stability. Inversion resistance (memorychain/catch) lives in write_gate/assoc/pi_gain; arcade learning stability lives in pi_out calibration.
+- Remaining weakness: seed0/seed1 asymmetry (seed0 spaceinv flat, memorychain seed0 decays after peak) — repair wave re-seeded from T5 to close the seed0 gap, validation ~05:20

@@ -1,0 +1,12 @@
+std K150 det 2.35 [1.99, 2.33, 2.74]
+std K150 stoch 1.06 [0.98, 1.13, 1.07]
+std K150 noisy 1.17 [1.22, 1.15, 1.13]
+std K300 det 2.55 [1.87, 2.56, 3.21]
+std K300 stoch 0.81 [0.69, 0.82, 0.92]
+std K300 noisy 0.96 [0.93, 1.08, 0.89]
+hidim K150 det 4.98 [7.13, 3.34, 4.46]
+hidim K150 stoch 0.86 [0.74, 1.14, 0.71]
+hidim K150 noisy 1.04 [1.25, 0.93, 0.95]
+catch seed0: positive 54272 final 0.281
+catch seed1: positive 46592 final 0.625
+FVAL V4 DONE

@@ -1,0 +1,3 @@
+fp32 {'std_stoch': 0.861, 'hidim_stoch': 0.676}
+fp16 {'std_stoch': 0.844, 'hidim_stoch': 0.637}
+FP16 QUALITY DONE

@@ -1,0 +1,5 @@
+goal regret early/final: [(nan, 1.024), (nan, 0.38)]
+goal_hard regret early/final: [(nan, 1.196), (nan, 0.481)]
+goal_stoch regret early/final: [(nan, 0.709), (nan, 0.68)]
+stoch regret early/final: [(nan, 0.779), (nan, 0.761)]
+GOAL PROBE DONE

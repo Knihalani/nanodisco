@@ -1,0 +1,7 @@
+T1_writeheads memchain seed0: final 0.0073 peak 0.1650
+T1_writeheads memchain seed1: final -0.0073 peak 0.1650
+T2_allheads memchain seed0: final 0.0073 peak 0.0073
+T2_allheads memchain seed1: final 0.1219 peak 0.1650
+T3_gateonly memchain seed0: final -0.0073 peak 0.0073
+T3_gateonly memchain seed1: final -0.0073 peak 0.1650
+TRANSPLANT DONE

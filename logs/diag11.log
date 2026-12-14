@@ -1,0 +1,8 @@
+steps 8: perf -0.0073 | n 5120 mean -0.207 std 0.545 magmean 4.611 magstd 0.710
+steps 16: perf -0.0073 | n 10240 mean -0.220 std 0.561 magmean 4.789 magstd 0.550
+steps 24: perf -0.0073 | n 15360 mean -0.231 std 0.570 magmean 4.897 magstd 0.490
+steps 32: perf -0.0073 | n 20480 mean -0.238 std 0.579 magmean 4.983 magstd 0.469
+steps 48: perf -0.0073 | n 30720 mean -0.246 std 0.590 magmean 5.095 magstd 0.441
+steps 64: perf -0.0073 | n 31712 mean -0.260 std 0.604 magmean 5.252 magstd 0.275
+steps 96: perf -0.0073 | n 32736 mean -0.263 std 0.607 magmean 5.284 magstd 0.256
+CONTRAST DIAG DONE

@@ -1,0 +1,18 @@
+pi_gain expanded (33, 1) -> (37, 1)
+compile groups cma dim 326 pop 24 groups 7 scen/group 6
+initial -0.6693035811185837
+0 center -0.6979 eliteval -0.6827 trainmax -0.7451 meanfit -0.8064 sigma 0.0789 best -0.6827 elapsed 587.8
+   advw [0.107 0.107 0.104 0.111 0.108 0.106 0.107 0.25 ]
+1 center -0.6687 eliteval -0.6979 trainmax -0.75 meanfit -0.8013 sigma 0.078 best -0.6687 elapsed 922.3
+   advw [0.107 0.107 0.104 0.11  0.108 0.106 0.107 0.25 ]
+2 center -0.6849 eliteval -0.6687 trainmax -0.7384 meanfit -0.8067 sigma 0.077 best -0.6687 elapsed 1257.0
+   advw [0.107 0.107 0.104 0.11  0.108 0.106 0.107 0.25 ]
+5 center -0.6834 eliteval -0.6847 trainmax -0.7079 meanfit -0.7712 sigma 0.0746 best -0.6669 elapsed 2261.7
+   advw [0.107 0.107 0.103 0.11  0.108 0.106 0.108 0.25 ]
+10 center -0.6764 eliteval -0.6853 trainmax -0.748 meanfit -0.8086 sigma 0.0714 best -0.6528 elapsed 3935.2
+   advw [0.107 0.107 0.104 0.111 0.108 0.106 0.107 0.25 ]
+20 center -0.6851 eliteval -0.6937 trainmax -0.7225 meanfit -0.7947 sigma 0.0671 best -0.6456 elapsed 7283.8
+   advw [0.107 0.107 0.103 0.111 0.108 0.106 0.107 0.25 ]
+30 center -0.631 eliteval -0.6858 trainmax -0.7287 meanfit -0.7912 sigma 0.0646 best -0.6287 elapsed 10638.4
+   advw [0.107 0.107 0.102 0.112 0.109 0.106 0.107 0.25 ]
+ROUND9 WAVE DONE -0.6282537952065468 seconds 12655.523782014847

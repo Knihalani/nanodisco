@@ -1,0 +1,9 @@
+nov_gain in artifact: 0.2700388729572296
+nov_gain 0.0: MountainCar-v0 final -1.0000 peak -1.0000
+nov_gain 0.0: DeepSea-bsuite final -0.0005 peak 0.1237
+nov_gain 0.3: MountainCar-v0 final -1.0000 peak -1.0000
+nov_gain 0.3: DeepSea-bsuite final -0.0008 peak -0.0005
+nov_gain 1.0: MountainCar-v0 final -1.0000 peak -1.0000
+nov_gain 1.0: DeepSea-bsuite final -0.0008 peak -0.0006
+nov_gain 3.0: MountainCar-v0 final -1.0000 peak -1.0000
+nov_gain 3.0: DeepSea-bsuite final -0.0006 peak 0.1237

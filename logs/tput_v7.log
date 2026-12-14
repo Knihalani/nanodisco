@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/home/ubuntu/repos/nanodisco/bench/throughput_bench.py", line 75, in <module>
+    rp, agent = d["rule"], d["agents"]["default"]
+                           ~^^^^^^^^^^
+KeyError: 'agents'
