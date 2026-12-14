@@ -189,3 +189,9 @@ over 60 training steps, not a systematic change.
 T4 expectation (unmeasured): B32 single runs sit deep in the launch-bound regime (240k tps at B64 vs
 454k at B2048), so batching 3-18 runs per launch should approach the plateau, ~1.5-2x execution on top of
 section 6.
+
+## 9. Continuous: zero-cost heads cut from the replay backward (small)
+With static `y_cost=z_cost=0` (cont_validate, perf_gate), the y/z replay outputs get `stop_gradient`, so XLA
+drops their backward chain, including the z_mix einsum. Loss values and logged metrics are unchanged.
+Kernels/step cbandit 1778 -> 1757, cmemory 2087 -> 2066; bytes -1.7%. Gate PASS. ~1% (below timing noise).
+(`perf_gate --only` now compares only the workloads it ran.)

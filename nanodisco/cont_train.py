@@ -75,9 +75,14 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     weights = rule_impl.kernel_weights(actions, outs_for_rule["probes"], tau)
     eff_lr = inner_lr * rule_impl.inner_lr_multiplier(rule_params)
 
+    prune = tuple(k for k, c in (("y", y_cost), ("z", z_cost)) if isinstance(c, (int, float)) and c == 0)
+
     def batch_loss(p_inner, hint):
       # Batched replay: only the GRU recurrence is sequential (agent.gru_scan VJP).
       replay_outs = agent_cont.replay(p_inner, observations, h, terminal, act_dim, hint=hint)
+      # A static zero loss weight gives those heads an exactly-zero gradient: cut them out
+      # of the backward pass (forward/loss value unchanged).
+      replay_outs = dict(replay_outs) | {k: jax.lax.stop_gradient(replay_outs[k]) for k in prune}
       loss, _ = rule_impl.agent_loss(
           replay_outs, actions, rewards, meta_out,
           pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=False, weights=weights)

@@ -218,7 +218,8 @@ def main():
     print("PERF_GATE verdict=NO_BASELINE")
     return 2
   base = json.load(open(BASELINE))
-  bad = compare_fp(cur["fingerprint"], base["fingerprint"])
+  ran = [w for w in ("discrete", "continuous") if cur["fingerprint"][w]]
+  bad = compare_fp({w: cur["fingerprint"][w] for w in ran}, {w: base["fingerprint"][w] for w in ran})
   sd = d_perf["tps"] / base["discrete"]["tps"]
   sc = c_perf["tps"] / base["continuous"]["tps"]
   drift = probe / base["ref_probe_gflops"]
