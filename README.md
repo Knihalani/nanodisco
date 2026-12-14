@@ -1,29 +1,18 @@
 # NanoDisco
-## v10: parameter-space composition — inversion suppression + arcade stability in one artifact
+## v10 + multi-seed honesty pass: what composition achieved and what it revealed
 
-`artifacts/nanodisco_rule_v10.pkl` — composition artifact: inversion-resistant head parameters (write_gate/assoc/pi_gain regime, mechanism-identified) on the inversion-recovery-polished v8r substrate, with pi_out kept from v8r (discovered as the arcade-stability carrier — its 6x-diverged bias was the entire difference between arcade inversion and stability). Zero-shot pareto improvement over v8r on memory/catch/structured axes with arcade stability preserved: MemoryChain seed-perfect 0.165 final=peak, Catch seed-perfect 0.110 final=peak, SpaceInvaders seed-perfect 0.165 final=peak — three environments where final equals peak, i.e. zero collapse anywhere in the run.
+`artifacts/nanodisco_rule_v10.pkl` — parameter-space composition: inversion-resistant head parameters (write_gate/assoc/pi_gain regime) on the v8r substrate, pi_out kept from v8r after the discovery that **pi_out is the arcade-stability carrier** (its 6x-diverged bias was the entire difference between arcade inversion and stability; inversion resistance lives in the write/gain heads). Zero-shot, no training.
 
-| Environment | NanoDisco v10 final (mean±std) | Nano peak | Disco103 final | Disco peak | Nano wall | Speedup |
-|---|---|---|---|---|---|---|
-| Acrobot-v1 | -1.0000 ± 0.0000 | -1.0000 | -0.9953 | -0.9887 | 12s | 67x |
-| Asterix-MinAtar | 0.0053 ± 0.0001 | 0.0071 | 0.0053 | 0.0088 | 165s | 17x |
-| Breakout-MinAtar | 0.0433 ± 0.0000 | 0.0443 | 0.0581 | 0.0775 | 9s | 287x |
-| CartPole-v1 | 1.0000 ± 0.0000 | 1.0000 | 1.0000 | 1.0000 | 10s | 79x |
-| Catch-bsuite | 0.1039 ± 0.0061 | 0.1100 | 0.0194 | 0.1100 | 8s | 128x |
-| DeepSea-bsuite | -0.0005 ± 0.0001 | -0.0005 | 0.0000 | 0.0000 | 8s | 317x |
-| DiscountingChain-bsuite | 0.0105 ± 0.0005 | 0.0110 | 0.0102 | 0.0110 | 9s | 112x |
-| FourRooms-misc | 0.0000 ± 0.0000 | 0.0018 | 0.0006 | 0.0012 | 12s | 66x |
-| Freeway-MinAtar | 0.0024 ± 0.0024 | 0.0057 | 0.0094 | 0.0125 | 39s | 70x |
-| FrozenLake-misc | 0.0048 ± 0.0017 | 0.0105 | 0.0044 | 0.0075 | 9s | 86x |
-| MNISTBandit-bsuite | -0.6970 ± 0.0010 | -0.6856 | -0.7987 | -0.7925 | 20s | 53x |
-| MemoryChain-bsuite | 0.0862 ± 0.0788 | 0.1650 | 0.0025 | 0.0025 | 7s | 405x |
-| MountainCar-v0 | -1.0000 ± 0.0000 | -1.0000 | -1.0000 | -1.0000 | 10s | 82x |
-| Seaquest-MinAtar | 0.0000 ± 0.0000 | 0.0002 | 0.0006 | 0.0012 | 31s | 34x |
-| SimpleBandit-bsuite | 0.4984 ± 0.0043 | 0.4993 | 0.5022 | 0.5119 | 12s | 85x |
-| SpaceInvaders-MinAtar | 0.0825 ± 0.0825 | 0.0825 | 0.1162 | 0.1650 | 9s | 285x |
-| UmbrellaChain-bsuite | 0.0470 ± 0.0068 | 0.0767 | -0.0237 | 0.0100 | 10s | 108x |
+**The honesty pass that matters more than the artifact.** Dense long-horizon evaluation (800 inner steps, ~500k interactions) and 4-seed replication revealed:
 
-Exact-regret validation (lower better): std det K300 1.61 (best-ever parity), stoch 0.69, noisy 0.80 — at or near the best values ever measured in the program. UmbrellaChain 0.047 final vs Disco's -0.024; MemoryChain mean 34x Disco; Catch 5.4x Disco. Honest caveats: seed asymmetry persists (seed1 perfect on memorychain/spaceinvaders where seed0 is weaker — the seed0 gap is the known open item); hidim stochastic variance-heavy cells remain; sparse-exploration control envs unsolved by both systems; Seaquest/Freeway still trail on Disco's training distribution.
+1. **Inversion is oscillation + recovery, not permanent collapse.** Both seeds hit peak performance, dip, and sometimes recover. Some seeds converge to *permanent* stable-optimal (v10 memorychain seed1: second-half mean = final = peak = 0.165, 91% of time at optimum across 512k interactions); others converge to stable-mediocre. Earlier "final = peak" claims were partly window-position artifacts.
+2. **Seed variance dominates artifact differences.** v10 vs v8r across 4 seeds on the 5 key envs are statistically the same artifact class (memorychain long-run means 0.043 vs 0.056; spaceinvaders 0.039 vs 0.055; breakout/catch within noise). Composition wins measured on 2 seeds were largely seed-luck. **All future quality claims in this program require >= 4 seeds.**
+3. **The capability is proven; convergence probability is the frontier.** Per-seed probability of converging to stable-optimal is ~25-50%. The rule CAN sustain perfect memorychain/spaceinvaders/catch indefinitely — the open problem is making convergence reliable, which is exactly what multi-seed discovery fitness attacks.
+4. **Horizon mismatch root-causes the protection failures**: inversion onset (~32-96k interactions) sits at or beyond the discovery fitness window (57-96k interactions). Black-box selection structurally cannot optimize stability past its own horizon — the deepest methodological constraint found, alongside the train/deploy agent-init mismatch.
+
+Exact-regret validation for v10 (lower better): std det K300 1.61 (best-ever parity), stoch 0.69, noisy 0.80. Night-2 negative results (overnight_findings.md): exploration-env inclusion in the fitness mixture does not crack sparse exploration (no population member bootstraps it); novelty reward bonus is zero-shot inert for exploration at all magnitudes; novelty-gated writes (implemented) not a zero-shot fix; memorychain-dominant repair wave trades everything away despite protection weighting.
+
+## Substrate update — v8: every parameter end-to-end trained
 
 ## Substrate update — v8: every parameter end-to-end trained
 

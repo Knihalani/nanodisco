@@ -1,2 +1,11 @@
 v8r MemoryChain-bsuite seed2: final 0.1650 peak 0.1650
 v8r MemoryChain-bsuite seed3: final 0.0073 peak 0.0073
+v8r SpaceInvaders-MinAtar seed2: final 0.0000 peak 0.0000
+v8r SpaceInvaders-MinAtar seed3: final 0.0000 peak 0.0100
+v8r Breakout-MinAtar seed2: final 0.0000 peak 0.0000
+v8r Breakout-MinAtar seed3: final 0.0433 peak 0.0433
+v8r Catch-bsuite seed2: final 0.0614 peak 0.0614
+v8r Catch-bsuite seed3: final 0.0999 peak 0.1100
+v8r UmbrellaChain-bsuite seed2: final -0.0005 peak -0.0005
+v8r UmbrellaChain-bsuite seed3: final 0.0056 peak 0.0056
+V8R MULTISEED DONE

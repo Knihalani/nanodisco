@@ -1,0 +1,17 @@
+v10 MemoryChain-bsuite s0: 2nd-half mean 0.0073 final4 0.0073 frac>0.1 0.15
+v10 MemoryChain-bsuite s1: 2nd-half mean 0.1650 final4 0.1650 frac>0.1 0.91
+v10 MemoryChain-bsuite s2: 2nd-half mean -0.0073 final4 -0.0073 frac>0.1 0.33
+v10 MemoryChain-bsuite s3: 2nd-half mean 0.0073 final4 0.0073 frac>0.1 0.00
+v10 SpaceInvaders-MinAtar s0: 2nd-half mean 0.0000 final4 0.0000 frac>0.1 0.00
+v10 SpaceInvaders-MinAtar s1: 2nd-half mean 0.1579 final4 0.1500 frac>0.1 0.94
+v10 SpaceInvaders-MinAtar s2: 2nd-half mean 0.0000 final4 0.0000 frac>0.1 0.00
+v10 SpaceInvaders-MinAtar s3: 2nd-half mean 0.0000 final4 0.0000 frac>0.1 0.00
+v8r MemoryChain-bsuite s0: 2nd-half mean 0.0073 final4 0.0073 frac>0.1 0.06
+v8r MemoryChain-bsuite s1: 2nd-half mean 0.0839 final4 -0.0073 frac>0.1 0.67
+v8r MemoryChain-bsuite s2: 2nd-half mean 0.1244 final4 -0.0073 frac>0.1 0.85
+v8r MemoryChain-bsuite s3: 2nd-half mean 0.0073 final4 0.0073 frac>0.1 0.00
+v8r SpaceInvaders-MinAtar s0: 2nd-half mean 0.0000 final4 0.0000 frac>0.1 0.03
+v8r SpaceInvaders-MinAtar s1: 2nd-half mean 0.1500 final4 0.1500 frac>0.1 0.97
+v8r SpaceInvaders-MinAtar s2: 2nd-half mean 0.0685 final4 0.1650 frac>0.1 0.21
+v8r SpaceInvaders-MinAtar s3: 2nd-half mean 0.0000 final4 0.0000 frac>0.1 0.00
+LONGCOMPARE DONE
