@@ -165,3 +165,15 @@ T4 expectation: larger than on CPU. GPU compile plus autotune for this program i
 K150 run executes in ~1 s, so suites of many short evaluations (final_validation: 18 calls over 6 shapes)
 should speed up several-fold end to end. `nanodisco.compilecache.enable()` can additionally share
 executables across processes.
+
+## 7. `bench/perf_ab.py`: hardware-agnostic A/B, for checking this on the T4
+It checks out the pre-optimization commit (1d73ad4) as a temporary worktree and runs the same harness
+(this branch's `perf_gate.py`) against both trees, alternating. It reports median transitions/s per batch
+size and a base-vs-current quality check on that same hardware. On GPU it sets
+`XLA_PYTHON_CLIENT_MEM_FRACTION=0.1` and runs one process at a time. It cleans up its worktree and leaves
+no processes running.
+
+    python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048
+
+Cumulative result on this 4-vCPU box (2 rounds, B64 discrete / B32 continuous):
+`PERF_AB B64 quality=ok discrete 43369->85037 (1.96x) continuous(B32) 20031->28048 (1.40x)`.

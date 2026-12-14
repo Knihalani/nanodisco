@@ -93,8 +93,8 @@ def build_discrete(batch=64, inner_steps=4):
   return scan, (carry, rngs), inner_steps * horizon * batch
 
 
-def discrete(repeats):
-  scan, (carry, rngs), ntrans = build_discrete()
+def discrete(repeats, batch=64):
+  scan, (carry, rngs), ntrans = build_discrete(batch=batch)
   t0 = time.perf_counter()
   best, out = _best_time(lambda: scan(carry, rngs), repeats)
   total = time.perf_counter() - t0
@@ -146,12 +146,12 @@ def build_continuous(kind, batch=32, inner_steps=6, epochs=2, rp=None):
   return scan, (ap, opt, mem), inner_steps * HOR * batch
 
 
-def continuous(repeats):
+def continuous(repeats, batch=32):
   rp = load_cont_rule()
   res, fps, t_total = {}, {}, 0.0
   tps_all = []
   for kind in ("cbandit", "cmemory"):
-    scan, (ap, opt, mem), ntrans = build_continuous(kind, rp=rp)
+    scan, (ap, opt, mem), ntrans = build_continuous(kind, batch=batch, rp=rp)
     t0 = time.perf_counter()
     best, out = _best_time(lambda: scan(ap, opt, mem), repeats)
     t_total += time.perf_counter() - t0
@@ -188,15 +188,25 @@ def main():
   ap.add_argument("--quick", action="store_true")
   ap.add_argument("--quality-only", action="store_true",
                   help="check the quality fingerprint only (no timing; safe under machine contention)")
+  ap.add_argument("--batch-discrete", type=int, default=64)
+  ap.add_argument("--batch-cont", type=int, default=32)
+  ap.add_argument("--only", choices=("discrete", "continuous"), default=None)
+  ap.add_argument("--json-out", default=None, help="write measurements + fingerprint here (used by perf_ab.py)")
   args = ap.parse_args()
   repeats = 0 if args.quality_only else (3 if args.quick else 7)
   probe = ref_probe()
-  d_perf, d_fp = discrete(repeats)
-  c_perf, c_fp = continuous(repeats)
-  cur = {"ref_probe_gflops": probe, "jax": jax.__version__, "discrete": d_perf, "continuous": c_perf,
+  nan_c = {"tps": float("nan"), "cbandit": {"tps": float("nan")}, "cmemory": {"tps": float("nan")}}
+  d_perf, d_fp = discrete(repeats, args.batch_discrete) if args.only != "continuous" else ({"tps": float("nan")}, {})
+  c_perf, c_fp = continuous(repeats, args.batch_cont) if args.only != "discrete" else (nan_c, {})
+  cur = {"ref_probe_gflops": probe, "jax": jax.__version__, "backend": jax.default_backend(),
+         "batch_discrete": args.batch_discrete, "batch_cont": args.batch_cont,
+         "discrete": d_perf, "continuous": c_perf,
          "fingerprint": {"discrete": d_fp, "continuous": c_fp}}
   print(f"ref_probe {probe:.1f} GFLOP/s | discrete {d_perf['tps']:.0f} tps | "
         f"continuous {c_perf['tps']:.0f} tps (cbandit {c_perf['cbandit']['tps']:.0f}, cmemory {c_perf['cmemory']['tps']:.0f})")
+  if args.json_out:
+    json.dump(cur, open(args.json_out, "w"))
+    return 0
   if args.write_baseline:
     os.makedirs(os.path.dirname(BASELINE), exist_ok=True)
     json.dump(cur, open(BASELINE, "w"), indent=1)
