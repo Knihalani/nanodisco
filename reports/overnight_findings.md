@@ -220,3 +220,6 @@ Systematic head-transplant grid (v7 heads × {overnight, v8r} substrates), all z
 2. **Seed variance dominates everything**: artifact-level differences at this stage are smaller than seed-level noise; multi-seed fitness in discovery is the single highest-value next infrastructure change.
 3. **Composition/interpolation in parameter space is a real, cheap tool** — zero-training pareto improvements exist and interpolation raises convergence probability. Systematic exploration of artifact-space (not just parameter-space search) is a promising meta-method.
 4. **Black-box fitness structurally can't select beyond its horizon**: the inversion onset timescale (~32-96k interactions) must fit inside training curves for protection to work; extending inner-steps is costly but necessary.
+
+### v11exp long-horizon confirmation (06:23)
+MemoryChain 800-step validation, 4 seeds: seeds 1+2 converge to PERMANENT perfect 0.165 (frac-time-at-optimum 0.91/0.94); second-half mean 0.084 across seeds — 2x v10 (0.043), best long-horizon memory result of the program. Plus best-ever UmbrellaChain stability (final=peak 0.0537 both seeds) and best nano Freeway (0.0045). Costs: spaceinvaders/breakout weaker than v10. The interpolation artifact is the strongest memory+structured-task artifact; v10 remains the stronger arcade artifact.
