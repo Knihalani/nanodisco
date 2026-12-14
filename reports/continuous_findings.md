@@ -28,3 +28,43 @@
 2. Integrated BPTT with all fixes (running).
 3. HalfCheetah transfer validation.
 4. Scale slots/coverage; meta-learned initial agent params (MAML-style — the init is a meta-parameter, currently random).
+
+## Night session 2026-12-14/15 — structural fixes and measurements
+
+### Kill-shot found and fixed: probe geometry in high-dimensional action spaces
+Measured arithmetic: in 17-dim action space, fixed random probes sit at expected
+distance ~3.4 from any executed action (E[d^2] = 2*act_dim/3).  With the
+meta-learned kernel bandwidth (tau ~ e^-1.2 ~ 0.3) the kernel weights are
+exp(-(3.4/0.3)^2) ~ e^-128 = **literally zero** — no credit could flow from
+memory to policy at all.  Control measurement confirmed the consequence:
+deployed agents after 7.9M samples of inner training were indistinguishable
+from random init (reward 0.010 fresh-init vs -0.003 "trained"; rotation 0% vs 4%).
+
+**Fix: probes centered on the (detached) policy mean** — memory now evaluates
+values in the exact region of action space the policy visits, turning probe
+contrast into a local value-gradient estimate around actual behavior.  Kernel
+weights become healthy (~0.64).  Result on the first fixed deployment:
+consistent learned rotation behavior 31% of a full flip across all eval seeds
+(vs 4% before, 0% init) — the first real evidence of inner learning on the
+17-dof humanoid.  The meta-learning machinery carries; this was never a loss
+problem, it was a geometry problem.
+
+### Input saturation fix: soft clipping
+`obs/(1+|obs|)` at agent input restored state-dependence (mu batch-std 0.016 ->
+0.10+) without any normalization state inside the scan.
+
+### Reward-structure arithmetic (demo env)
+Measured flaw: alive-farming (0.05/step indefinitely, ~25/episode) dominated the
+one-shot completion bonus (3.0), so agents learned to farm safety.  Rebalanced:
+rotation 1.0/rad airborne, completion 12, alive 0.02 — flips dominate farming.
+Second measured flaw: rotation reward paid only when airborne, but angular
+momentum is decided during the leg drive on the ground — the causal actions
+earned nothing.  Added liftoff-momentum bonus at the ground->air transition
+(0.6*pitch_vel + 0.2*vertical_vel clipped).
+
+### PPO stability (final resolution)
+NaN recurrence root-caused to physics explosions propagating through rewards/obs;
+mitigated with nan_to_num shielding in the rollout + treating non-finite as
+termination.  Also fixed a critical correctness bug: the rollout returned the
+INPUT env state, so PPO re-trained on the same initial 32 steps forever —
+the env never advanced.  Post-fix: stable training to 15M+ steps.

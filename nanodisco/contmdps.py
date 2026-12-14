@@ -139,6 +139,69 @@ def make_procedural(kind: str, batch: int, horizon: int = 20, act_dim: int = 4,
           "target_fn": target_fn, "latents": latents, "use_latent": use_latent}
 
 
+def make_cspin(batch: int, horizon: int = 20, seed: int = 0):
+  """Rotation-control procedural family: torque control of a rotating rigid body.
+
+  Mirrors the backflip's control structure without physics-engine cost:
+  angular dynamics with randomized per-instance inertia, damping, gravity
+  coupling, and target direction.  Reward: rotation progress in target
+  direction + completion at 2pi + post-completion spin-control and stability,
+  so the meta-learner sees the full spin-up -> rotate -> kill-spin arc.
+  """
+  rng = jax.random.PRNGKey(seed + 771)
+  keys = jax.random.split(rng, 6)
+  inertia = jax.random.uniform(keys[0], (batch,), minval=0.4, maxval=2.5)
+  damping = jax.random.uniform(keys[1], (batch,), minval=0.05, maxval=0.6)
+  gravity = jax.random.uniform(keys[2], (batch,), minval=0.0, maxval=1.5)
+  direction = jax.random.uniform(keys[3], (batch,), minval=0.0, maxval=1.0)
+  direction = jnp.where(direction < 0.5, -1.0, 1.0)
+  max_torque = jax.random.uniform(keys[4], (batch,), minval=2.0, maxval=6.0)
+  dt = 0.05
+  act_dim = 1
+
+  def reset(rng):
+    th = jnp.zeros((batch,), dtype=jnp.float32)
+    thd = jnp.zeros((batch,), dtype=jnp.float32)
+    cum = jnp.zeros((batch,), dtype=jnp.float32)
+    done_flip = jnp.zeros((batch,), dtype=jnp.float32)
+    phase = jnp.zeros((batch,), dtype=jnp.float32)
+    obs = jnp.stack([jnp.sin(th), jnp.cos(th), thd * 0.2, cum / (2 * jnp.pi), phase], axis=-1)
+    return (th, thd, cum, done_flip, phase), obs
+
+  def step(rng, carry, action):
+    th, thd, cum, done_flip, phase = carry
+    torque = jnp.clip(action[:, 0], -1.0, 1.0) * max_torque
+    acc = (torque - damping * thd - gravity * jnp.sin(th)) / inertia
+    thd = thd + acc * dt
+    thd = jnp.clip(thd, -15.0, 15.0)
+    th = th + thd * dt
+    # rotation progress in target direction
+    prog = direction * thd * dt
+    cum = cum + prog
+    flip_complete = (cum >= 2 * jnp.pi) & (done_flip < 0.5)
+    completion = jnp.where(flip_complete, 3.0, 0.0)
+    done_flip = jnp.where(cum >= 2 * jnp.pi, 1.0, done_flip)
+    # dense progress reward + post-completion spin control: upright analog = theta mod 2pi near 0
+    rew = 0.3 * prog
+    rew = rew + completion
+    upright = jnp.cos(th)  # 1 when back at start orientation
+    kill_spin = jnp.clip(-jnp.abs(thd) + 3.0, 0.0, 3.0) / 3.0
+    rew = rew + 0.2 * upright * kill_spin * done_flip
+    rew = rew + 0.1 * jnp.clip(upright, 0.0, 1.0) * done_flip
+    ctrl = 0.005 * jnp.sum(action ** 2, axis=-1)
+    rew = rew - ctrl
+    new_phase = jnp.mod(phase + 1.0 / horizon, 1.0)
+    obs = jnp.stack([jnp.sin(th), jnp.cos(th), thd * 0.2, cum / (2 * jnp.pi), new_phase], axis=-1)
+    return (th, thd, cum, done_flip, new_phase), obs, rew, jnp.zeros((batch,), dtype=jnp.float32)
+
+  opt_reward = jnp.ones((batch,), dtype=jnp.float32) * 1.5  # rough scale
+  return {"kind": "cspin", "batch_size": batch, "act_dim": act_dim, "obs_dim": 5,
+          "horizon": horizon, "reset": reset, "step": step, "continuous": True,
+          "spincoef": (inertia, damping, gravity, direction, max_torque),
+          "opt_reward": opt_reward, "name": f"cspin-{seed}"}
+
+
+
 def make_env(name: str, batch: int, horizon: int = 20, act_dim: int = 4, seed: int = 0):
   """Factory mirroring contenvs.make_env for procedural kinds: 'cbandit', 'ctrack', 'cmemory'."""
   base = name.split("#")[0]
@@ -146,4 +209,6 @@ def make_env(name: str, batch: int, horizon: int = 20, act_dim: int = 4, seed: i
     return make_procedural(base, batch, horizon, act_dim=act_dim, obs_dim=12, seed=seed)
   if base in ("ctrack", "cmemory"):
     return make_procedural(base, batch, horizon, act_dim=act_dim, obs_dim=12, seed=seed)
+  if base == "cspin":
+    return make_cspin(batch, horizon, seed=seed)
   raise ValueError(f"unknown procedural continuous env {name}")

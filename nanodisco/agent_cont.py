@@ -71,6 +71,7 @@ def encode_action(params, a):
 
 def forward(params, state, obs, act_dim: int):
   latent = params["z_mix"].shape[-1]
+  obs = obs / (1.0 + jnp.abs(obs))  # soft-clip: bounded inputs, unsaturated torso
   num_probes = params["z_mix"].shape[1]
   x = apply_mlp(obs, params["torso"])
   xp = dense(x, params["gru_x"])
@@ -91,10 +92,12 @@ def forward(params, state, obs, act_dim: int):
   log_std = jnp.clip(log_std + params["log_std_init"], -4.0, 1.0)
   z = z_base[:, None, :] + jnp.einsum("br,rap->bap", z_low, params["z_mix"])
 
-  # state-conditioned probe positions: base + bounded refinement
+  # probes centered on the policy mean (detached): meta-learned offsets in a
+  # shell around current behavior rather than fixed points in action space
   pdelta = dense(h, params["probe_delta"]).reshape((-1, num_probes, act_dim))
   scale = jax.nn.sigmoid(params["probe_scale"][0]) * 0.5
-  probes = jnp.clip(params["base_probes"][None, :, :] + scale * jnp.tanh(pdelta), -1.0, 1.0)
+  mu_anchor = jax.lax.stop_gradient(mu)[:, None, :]
+  probes = jnp.clip(mu_anchor + scale * (params["base_probes"][None, :, :] * 0.3 + jnp.tanh(pdelta)), -1.0, 1.0)
 
   # probe-affinity logits induced by the Gaussian policy
   mean_var = jnp.mean(jnp.exp(2.0 * log_std), axis=-1, keepdims=True) + 1e-4

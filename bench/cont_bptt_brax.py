@@ -9,6 +9,7 @@ Usage: python bench/cont_bptt_brax.py ENVNAME [inner_steps] [batch] [iters]
 """
 from __future__ import annotations
 
+import os
 import sys
 import time
 import pickle
@@ -107,6 +108,15 @@ def make_meta_objective(env, batch, inner_steps, inner_lr):
     astate = agent_cont.initial_state(batch, HIDDEN)
     rngs = jax.random.split(rng, inner_steps)
     rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
+    # pre-inner deterministic eval: baseline for improvement objective
+    def vstep_pre(carry, step_rng):
+      es, o, hh = carry
+      out_t, new_h = agent_cont.forward(aparams, hh, o, act_d)
+      nes, nobs, rew, term = env["step"](step_rng, es, out_t["mu"])
+      return (nes, nobs, new_h), rew
+    vr = jax.random.split(jax.random.PRNGKey(123), HORIZON)
+    _, pre_rews = jax.lax.scan(vstep_pre, (env_state, obs, astate), vr)
+
     (p, opt_state, env_state2, obs2, h, memory) = inner_train_scan(
         rparams, aparams, opt, memory, env, env_state, obs, astate, rngs, inner_lr)
 
@@ -116,9 +126,11 @@ def make_meta_objective(env, batch, inner_steps, inner_lr):
       act_rng, env_rng = jax.random.split(step_rng)
       nes, nobs, rew, term = env["step"](env_rng, es, out_t["mu"])
       return (nes, nobs, new_h), rew
-    vr = jax.random.split(jax.random.PRNGKey(123), HORIZON)
     _, rews = jax.lax.scan(vstep, (env_state2, obs2, astate), vr)
-    return -jnp.mean(rews)  # maximize reward
+    import os as _os
+    if _os.environ.get("IMPROVEMENT_OBJ", "1") == "1":
+      return -(jnp.mean(rews) - jax.lax.stop_gradient(jnp.mean(pre_rews)))
+    return -jnp.mean(rews)
 
   return objective
 
@@ -131,7 +143,11 @@ def main():
   iters = int(sys.argv[4]) if len(sys.argv) > 4 else 300
   meta_lr = 1e-3
 
-  env = contenvs.make_env(envname, batch, horizon=HORIZON)
+  if envname.startswith("cspin") or envname.startswith("cbandit") or envname.startswith("ctrack") or envname.startswith("cmemory"):
+    from nanodisco import contmdps
+    env = contmdps.make_env(envname, batch, horizon=HORIZON, seed=0)
+  else:
+    env = contenvs.make_env(envname, batch, horizon=HORIZON)
   art = pickle.load(open("artifacts/contsup_final.pkl", "rb"))
   base_rule = dict(art["rule"])
   base_rule.setdefault("kernel_tau", jnp.asarray(-1.2, dtype=jnp.float32))
@@ -140,14 +156,28 @@ def main():
     if fk in base_rule:
       base_rule[fk] = jnp.asarray(base_rule[fk], dtype=jnp.float32)
 
-  obj = jax.jit(jax.value_and_grad(make_meta_objective(env, batch, inner_steps, 1e-3)))
+  nseed = int(os.environ.get("NSEED", "4"))
+  obj_single = make_meta_objective(env, batch, inner_steps, 1e-3)
+
+  def obj_multi(rparams, seeds):
+    losses, grads = jax.vmap(jax.value_and_grad(obj_single), in_axes=(None, 0))(rparams, seeds)
+    return jnp.mean(losses), jax.tree.map(lambda x: jnp.mean(x, axis=0), grads)
+
+  obj = jax.jit(obj_multi)
+  # CRN: fixed seed set -- identical rollout noise every iteration, so meta-updates
+  # see consistent comparisons instead of noise.  Rotate the set slowly to limit
+  # seed-overfitting.
+  master = jax.random.PRNGKey(int(os.environ.get("CRN_MASTER", "20480")))
+  seeds = jax.random.split(master, nseed)
   opt = Adam.init(base_rule)
   rparams = base_rule
   best = (1e9, None)
   for it in range(iters):
     t0 = time.time()
-    rng = jax.random.PRNGKey(it * 7 + 1)
-    loss, g = obj(rparams, rng)
+    if it % 100 == 99:
+      master, sub = jax.random.split(master)
+      seeds = jax.random.split(sub, nseed)
+    loss, g = obj(rparams, seeds)
     g = jax.tree.map(lambda x: jnp.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0) if isinstance(x, jnp.ndarray) else x, g)
     gnorm = jnp.sqrt(sum(jnp.sum(jnp.square(x)) for x in jax.tree.leaves(g) if isinstance(x, jnp.ndarray)))
     scale = jnp.minimum(1.0, 5.0 / (gnorm + 1e-9))

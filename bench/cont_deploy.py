@@ -11,11 +11,13 @@ import jax
 import jax.numpy as jnp
 
 sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+from nanodisco.compilecache import enable as enable_compile_cache
+enable_compile_cache()
 import nanodisco.backflip_env  # register demo env
 from nanodisco import contenvs, cont_train, rule_cont, agent_cont
 from nanodisco.cont_train import Adam
 
-HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 32, 64, 128, 12, 64, 20
+HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 32, 64, 128, 12, 64, int(__import__("os").environ.get("DHORIZON", "20"))
 
 
 def main():
@@ -38,15 +40,39 @@ def main():
   (env_state, obs) = env["reset"](k2)
   astate = agent_cont.initial_state(batch, HIDDEN)
 
-  rngs = jax.random.split(jax.random.PRNGKey(7), inner_steps)
-  rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
-
+  import os as _os
+  nstages = int(_os.environ.get("DSTAGES", "1"))
   t0 = time.time()
-  scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
-      ap, op, rparams, rm, env["step"], env_state, obs, astate, rngs,
-      act_d, HIDDEN, 1e-3, lambda p: jnp.asarray(0.0), epochs=2, validation_stride=inner_steps + 1, y_cost=0.0, z_cost=0.0))
-  carry, losses = scan(aparams, opt, memory)
-  jax.block_until_ready(carry)
+  carry = (aparams, opt, env_state, obs, astate, memory)
+  if nstages <= 1:
+    rngs = jax.random.split(jax.random.PRNGKey(7), inner_steps)
+    rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
+    scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
+        ap, op, rparams, rm, env["step"], env_state, obs, astate, rngs,
+        act_d, HIDDEN, float(_os.environ.get('DINNER_LR', '1e-3')), lambda p: jnp.asarray(0.0), epochs=int(_os.environ.get('DEPOCHS', '2')), validation_stride=inner_steps + 1, y_cost=0.0, z_cost=0.0))
+    carry_out, _l = scan(aparams, opt, memory)
+    jax.block_until_ready(carry_out)
+    carry = tuple(carry_out) if len(carry_out) == 6 else tuple(carry_out[0])
+  else:
+    # annealing curriculum: stage i uses ASSIST_MAX schedule hi->lo
+    import importlib
+    per = inner_steps // nstages
+    for st in range(nstages):
+      frac = st / max(nstages - 1, 1)
+      amax = 7.0 * (1.0 - frac) + 0.5 * frac
+      _os.environ["ASSIST_MAX"] = str(amax)
+      _os.environ["ASSIST_UPMAX"] = str(3.0 * (1.0 - frac) + 0.3 * frac)
+      print(f"stage {st}: assist max {amax:.2f}", flush=True)
+      env = contenvs.make_env(env_name, batch=batch, horizon=HORIZON)
+      aparams_c, opt_c, env_state, obs, astate, memory = carry
+      rngs = jax.random.split(jax.random.PRNGKey(100 + st), per)
+      rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
+      scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
+          ap, op, rparams, rm, env["step"], env_state, obs, astate, rngs,
+          act_d, HIDDEN, float(_os.environ.get('DINNER_LR', '1e-3')), lambda p: jnp.asarray(0.0), epochs=int(_os.environ.get('DEPOCHS', '2')), validation_stride=per + 1, y_cost=0.0, z_cost=0.0))
+      co, _l = scan(aparams_c, opt_c, memory)
+      jax.block_until_ready(co)
+      carry = tuple(co) if len(co) == 6 else tuple(co[0])
   dt = time.time() - t0
 
   trained = carry[0]

@@ -6,6 +6,7 @@ Canonical config: brax halfcheetah reaches ~3000-4500 episode reward at 5M steps
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 import pickle
@@ -37,6 +38,7 @@ def apply_net(ps, x, out_tanh=False):
 
 def main():
   env_name = sys.argv[1] if len(sys.argv) > 1 else "halfcheetah"
+  outname = os.environ.get("OUTNAME", env_name)
   total_steps = int(sys.argv[2]) if len(sys.argv) > 2 else 3_000_000
   num_envs = 512
   unroll = 32
@@ -52,8 +54,19 @@ def main():
   rng = jax.random.PRNGKey(0)
   pi_ps, rng = init_net(rng, [obs_dim, 128, 128, 2 * act_dim])
   v_ps, rng = init_net(rng, [obs_dim, 128, 128, 1])
+  warm = sys.argv[3] if len(sys.argv) > 3 else None
+  warm_logstd = None
+  warm_nrm = None
+  if warm:
+    wa = pickle.load(open(warm, "rb"))
+    wp = wa.get("params", wa)
+    pi_ps = jax.tree.map(jnp.asarray, wp["pi"])
+    v_ps = jax.tree.map(jnp.asarray, wp["v"])
+    warm_logstd = wp.get("log_std", None)
+    warm_nrm = wa.get("nrm", None)
+    print(f"warm-starting from {warm}")
   log_std = jnp.zeros((act_dim,), dtype=jnp.float32)
-  params = {"pi": pi_ps, "v": v_ps, "log_std": log_std}
+  params = {"pi": pi_ps, "v": v_ps, "log_std": jnp.asarray(warm_logstd) if warm_logstd is not None else log_std}
 
   opt = {"m": jax.tree.map(jnp.zeros_like, params), "v": jax.tree.map(jnp.zeros_like, params), "t": 0}
 
@@ -64,6 +77,7 @@ def main():
     return jax.tree.map(lambda x: x * scale, g)
 
   def adam(p, g, opt, lr=lr):
+    g = jax.tree.map(lambda x: jnp.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0), g)
     g = clip_grads(g)
     opt = dict(opt)
     opt["t"] += 1
@@ -75,10 +89,13 @@ def main():
         p, opt["m"], opt["v"])
     return p, opt
 
-  def rollout(params, env_state, rng):
+  def norm_obs(obs, nrm):
+    return jnp.clip((obs - nrm['mean']) / jnp.sqrt(nrm['var'] + 1e-6), -10.0, 10.0)
+
+  def rollout(params, env_state, rng, nrm):
     def step(carry, r):
       es, rr = carry
-      obs = es.obs
+      obs = norm_obs(es.obs, nrm)
       mean = apply_net(params["pi"], obs)[:, :act_dim]
       std = jnp.exp(jnp.clip(params["log_std"], -4.0, 1.0))
       act_rng, env_rng = jax.random.split(r)
@@ -87,9 +104,12 @@ def main():
       val = apply_net(params["v"], obs)[:, 0]
       logp = -0.5 * jnp.sum(((a - mean) / std) ** 2, axis=-1) - jnp.sum(params["log_std"]) - 0.5 * act_dim * jnp.log(2 * jnp.pi)
       nes = env.step(es, a)
-      return (nes, rr), (obs, a, nes.reward, nes.done.astype(jnp.float32), val, logp)
-    _, traj = jax.lax.scan(step, (env_state, rng), jax.random.split(rng, unroll))
-    return env_state, traj
+      rew = jnp.nan_to_num(nes.reward, nan=0.0, posinf=0.0, neginf=0.0)
+      bad = (~jnp.isfinite(nes.reward)) | (jnp.any(~jnp.isfinite(nes.obs), axis=-1))
+      donef = jnp.clip(nes.done.astype(jnp.float32) + bad.astype(jnp.float32), 0.0, 1.0)
+      return (nes, rr), (obs, a, rew, donef, val, logp, es.obs)
+    (final_es, _), traj = jax.lax.scan(step, (env_state, rng), jax.random.split(rng, unroll))
+    return final_es, traj
 
   def gae(traj, last_val):
     rewards, dones, vals = traj[2], traj[3], traj[4]
@@ -118,10 +138,13 @@ def main():
     return pg + 0.5 * vl - 1e-3 * ent
 
   @jax.jit
-  def train_step(params, opt, env_state, rng):
-    es, traj = rollout(params, env_state, rng)
-    last_val = apply_net(params["v"], es.obs)[:, 0]
+  def train_step(params, opt, env_state, rng, nrm):
+    es, traj = rollout(params, env_state, rng, nrm)
+    last_val = apply_net(params["v"], norm_obs(es.obs, nrm))[:, 0]
     advs, rets = gae(traj, last_val)
+    raw = traj[6]
+    bm = jnp.mean(raw.reshape((-1, raw.shape[-1])), axis=0)
+    bv = jnp.mean(jnp.square(raw.reshape((-1, raw.shape[-1]))), axis=0) - bm ** 2
     obs, acts = traj[0], traj[1]
     # flatten (T,B,...) -> (T*B,...)
     fl = lambda x: x.reshape((-1,) + x.shape[2:])
@@ -143,10 +166,19 @@ def main():
       return (p, o), None
 
     (params, opt), _ = jax.lax.scan(epoch_step, (params, opt), jax.random.split(rng, epochs))
-    mean_rew = jnp.sum(traj[2]) / (jnp.sum(traj[3]) + 1e-8)  # reward per episode-ish
-    return params, opt, es, jnp.mean(traj[2])
+    raw_flat = fl(traj[0])  # NOTE: traj obs are normalized; stats updated from env obs below
+    return params, opt, es, jnp.mean(traj[2]), bm, bv
 
   state = env.reset(jax.random.PRNGKey(1))
+  if warm_nrm is not None:
+    wn = warm_nrm
+  else:
+    wn = None
+  if wn is not None:
+    nrm = {"mean": jnp.asarray(wn["mean"]), "var": jnp.asarray(wn["var"])}
+    print("restored obs normalizer")
+  else:
+    nrm = {"mean": jnp.zeros((obs_dim,), dtype=jnp.float32), "var": jnp.ones((obs_dim,), dtype=jnp.float32)}
   steps_per_iter = num_envs * unroll
   iters = total_steps // steps_per_iter
   print(f"PPO {env_name}: {iters} iters x {steps_per_iter} steps")
@@ -157,8 +189,11 @@ def main():
   compile_done = False
   for it in range(iters):
     rng, kr = jax.random.split(rng)
-    params, opt, state, mr = train_step(params, opt, state, kr)
+    params, opt, state, mr, bm, bv = train_step(params, opt, state, kr, nrm)
     jax.block_until_ready(mr)
+    if it < 50 and not warm:  # freeze stats after warmup
+      w = 1.0 / (it + 2)
+      nrm = {"mean": (1 - w) * nrm["mean"] + w * bm, "var": (1 - w) * nrm["var"] + w * bv}
     if it % 10 == 0:
       el = time.time() - t0
       done_steps = (it + 1) * steps_per_iter
@@ -166,14 +201,14 @@ def main():
       ep_rewards.append((done_steps, float(mr)))
       if float(mr) == float(mr) and float(mr) > best_r[0]:
         best_r[0] = float(mr)
-        pickle.dump({"curve": ep_rewards, "params": jax.tree.map(lambda x: np.asarray(x), params)},
-                    open(f"artifacts/ppo_clean_{env_name}_ckpt.pkl", "wb"))
+        pickle.dump({"curve": ep_rewards, "params": jax.tree.map(lambda x: np.asarray(x), params), "nrm": jax.tree.map(lambda x: np.asarray(x), nrm)},
+                    open(f"artifacts/ppo_clean_{outname}_ckpt.pkl", "wb"))
       if float(mr) != float(mr):
         nan_count[0] += 1
         if nan_count[0] >= 3:
           print("diverged: stopping at NaN, best checkpoint saved", flush=True)
           break
-  pickle.dump({"curve": ep_rewards, "params": params}, open(f"artifacts/ppo_clean_{env_name}.pkl", "wb"))
+  pickle.dump({"curve": ep_rewards, "params": jax.tree.map(lambda x: np.asarray(x), params)}, open(f"artifacts/ppo_clean_{outname}.pkl", "wb"))
   print("done", ep_rewards[-3:])
 
 

@@ -31,7 +31,11 @@ HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 
 
 def make_objective(env, batch, episodes):
   act_d, obs_dim = env["act_dim"], env["obs_dim"]
-  centers = env["centers"][:, 0, :]
+  kind = env.get("kind", "cbanditd")
+  centers = env["centers"][:, 0, :] if "centers" in env else None
+  target_fn = env.get("target_fn", None)
+  latents = env.get("latents", None)
+  use_latent = env.get("use_latent", False)
 
   def loss_fn(rparams, rng):
     rng, k1, kr = jax.random.split(rng, 3)
@@ -54,10 +58,10 @@ def make_objective(env, batch, episodes):
         tk = jax.vmap(jax.vmap(agent_cont.encode_taken_key, in_axes=(None, 0, 0, 0)), in_axes=(None, 0, 0, 0))(
             aparams, outs_e["state_key"], outs_e["base_key"], action[None])
         mo, new_mem = rule_cont.apply_rule(rparams, memx, outs_e, action[None], rew[None], term[None], taken_keys=tk)
-        return (nes, nobs, new_h, new_mem), (mo, out_t)
+        return (nes, nobs, new_h, new_mem), (mo, out_t, ox)
       vr = jax.random.split(ep_key, HORIZON)
-      (nes, nobs, nh, nmem), (mos, outs) = jax.lax.scan(rollout_step, (es, o, hh, mem), vr)
-      return (nmem, nes, nobs, nh), (mos, outs)
+      (nes, nobs, nh, nmem), (mos, outs, oxs) = jax.lax.scan(rollout_step, (es, o, hh, mem), vr)
+      return (nmem, nes, nobs, nh), (mos, outs, oxs)
 
     # warm up memory OUTSIDE the gradient tape: retrieval over empty memory is
     # numerically degenerate in backward (inf x 0 in mul), which otherwise
@@ -67,12 +71,24 @@ def make_objective(env, batch, episodes):
         episode, (memory, env_state, obs, astate), warm_keys)
     memory = jax.tree.map(jax.lax.stop_gradient, memory)
     keys = jax.random.split(rng, episodes)
-    (_, _, _, _), (mos, outs) = jax.lax.scan(episode, (memory, env_state, obs, astate), keys)
+    (_, _, _, _), (mos, outs, oxs) = jax.lax.scan(episode, (memory, env_state, obs, astate), keys)
     # mos["pi"]: (E, T, 1, B, P); outs["probes"]: (E, T, B, P, act)
     pi = mos["pi"][:, :, 0]  # (E,T,B,P)
     probes = outs["probes"]
-    d2 = jnp.sum((probes - centers[None, None, :, None, :]) ** 2, axis=-1)
-    true_val = 1.0 - d2 / act_d  # (E,T,B,P)
+    if kind in ("ctrack", "cmemory"):
+      # exact state-dependent values: immediate tracking reward of each probe.
+      # obs layout for ctrack/cmemory: [state(12), latent(L), phase(1)]
+      states12 = oxs[..., :12]
+      lat = latents if use_latent else None
+      # target_fn(state, lat) is vmappable over batch; scan adds E,T leading dims
+      def tf_apply(s2):
+        return target_fn(s2, lat)
+      tgt = jax.vmap(jax.vmap(tf_apply))(states12)  # (E,T,B,A)
+      d2 = jnp.sum((probes - tgt[:, :, :, None, :]) ** 2, axis=-1)
+      true_val = 1.0 - d2 / act_d
+    else:
+      d2 = jnp.sum((probes - centers[None, None, :, None, :]) ** 2, axis=-1)
+      true_val = 1.0 - d2 / act_d  # (E,T,B,P)
     # supervised: pi should be a centered, scaled version of true values.
     # compare in correlation-friendly normalized space: z-score both over P.
     pi_c = pi - jnp.mean(pi, axis=-1, keepdims=True)
@@ -97,7 +113,9 @@ def main():
   episodes = int(sys.argv[3]) if len(sys.argv) > 3 else 6
   meta_lr = 3e-4
 
-  envs = [contmdps.make_env("cbanditd", batch, horizon=HORIZON, act_dim=4, seed=0)]
+  envs = [contmdps.make_env("cbanditd", batch, horizon=HORIZON, act_dim=4, seed=0),
+          contmdps.make_env("ctrack", batch, horizon=HORIZON, act_dim=4, seed=1),
+          contmdps.make_env("cmemory", batch, horizon=HORIZON, act_dim=4, seed=2)]
   art = pickle.load(open("artifacts/contbptt_ckpt.pkl", "rb"))
   base_rule = dict(art["rule"])
   if "kernel_tau" not in base_rule:

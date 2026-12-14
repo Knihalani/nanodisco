@@ -20,9 +20,14 @@ def main():
   art = pickle.load(open(agent_path, "rb"))
   params = art.get("agent", art.get("params", art))
 
+  nrm = art.get("nrm", None)
+  if nrm is not None:
+    nm = jnp.asarray(nrm["mean"]); nv = jnp.asarray(nrm["var"])
   if kind == "ppo":
     def policy(obs):
       x = obs
+      if nrm is not None:
+        x = jnp.clip((x - nm) / jnp.sqrt(nv + 1e-6), -10.0, 10.0)
       for p in params["pi"][:-1]:
         x = jnp.tanh(x @ p["w"] + p["b"])
       x = x @ params["pi"][-1]["w"] + params["pi"][-1]["b"]

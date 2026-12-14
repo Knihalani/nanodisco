@@ -43,8 +43,7 @@ class Backflip(Humanoid):
     # assignment can reach the spin/landing control problem; the takeoff jump
     # is still rewarded separately through height/rotation shaping.
     import os as _os
-    if _os.environ.get("ASSIST_OFF", "0") == "1":
-      return state
+    assist_off = _os.environ.get("ASSIST_OFF", "0") == "1"
     rng, kr = jax.random.split(rng)
     ps = state.pipeline_state
     qvel = getattr(ps, 'qd', None) if not hasattr(ps, 'qvel') else ps.qvel
@@ -53,15 +52,17 @@ class Backflip(Humanoid):
     batch = qvel.shape[0] if qvel.ndim > 1 else 1
     keys = jax.random.split(kr, batch if qvel.ndim > 1 else 1)
     if qvel.ndim > 1:
-      angvel = jax.vmap(lambda k: jax.random.uniform(k, (), minval=0.0, maxval=7.0))(keys)
-      upvel = jax.vmap(lambda k: jax.random.uniform(k, (), minval=0.0, maxval=3.0))(keys)
-      qvel = qvel.at[:, 2].add(upvel)   # vertical linear velocity
-      qvel = qvel.at[:, 4].add(angvel)  # pitch angular velocity (backward)
+      if not assist_off:
+        angvel = jax.vmap(lambda k: jax.random.uniform(k, (), minval=float(_os.environ.get('ASSIST_MIN', '0.0')), maxval=float(_os.environ.get('ASSIST_MAX', '7.0'))))(keys)
+        upvel = jax.vmap(lambda k: jax.random.uniform(k, (), minval=0.0, maxval=float(_os.environ.get('ASSIST_UPMAX', '3.0'))))(keys)
+        qvel = qvel.at[:, 2].add(upvel)   # vertical linear velocity
+        qvel = qvel.at[:, 4].add(angvel)  # pitch angular velocity (backward)
     else:
-      angvel = jax.random.uniform(keys[0], (), minval=0.0, maxval=7.0)
-      upvel = jax.random.uniform(keys[0], (), minval=0.0, maxval=3.0)
-      qvel = qvel.at[2].add(upvel)
-      qvel = qvel.at[4].add(angvel)
+      if not assist_off:
+        angvel = jax.random.uniform(keys[0], (), minval=float(_os.environ.get('ASSIST_MIN', '0.0')), maxval=float(_os.environ.get('ASSIST_MAX', '7.0')))
+        upvel = jax.random.uniform(keys[0], (), minval=0.0, maxval=float(_os.environ.get('ASSIST_UPMAX', '3.0')))
+        qvel = qvel.at[2].add(upvel)
+        qvel = qvel.at[4].add(angvel)
     ps = ps.replace(qd=qvel) if hasattr(ps, 'qd') else ps.replace(qvel=qvel)
     state = state.replace(pipeline_state=ps)
     ang, ux, uz = torso_up_angle(state.pipeline_state)
@@ -74,6 +75,7 @@ class Backflip(Humanoid):
     info["prev_angle"] = ang
     info["cum_rotation"] = jp.zeros_like(ang)
     info["flip_done"] = jp.zeros_like(ang)
+    info["was_airborne"] = jp.zeros_like(ang)
     zero = jp.zeros_like(ang)
     metrics = dict(state.metrics)
     metrics.update(reward_rot=zero, reward_complete=zero, reward_land=zero, cum_rotation=zero)
@@ -97,11 +99,17 @@ class Backflip(Humanoid):
     # crouch height, so rolling on the ground is not an exploit path
     z_pre = pipeline_state.x.pos[0, 2]
     airborne = jp.clip((z_pre - 1.0) / 0.3, 0.0, 1.0)
-    rot_reward = 0.3 * delta * airborne
+    # liftoff-momentum bonus: spin generated during the leg drive is what makes
+    # completion physically possible; pay for backward pitch velocity at the
+    # ground->air transition (and vertical velocity, since airtime is needed)
+    pv = pipeline_state.qd[4]
+    liftoff = (airborne > 0.5).astype(jp.float32) * (1.0 - state.info.get("was_airborne", jp.zeros_like(airborne)))
+    liftoff_bonus = liftoff * (0.6 * jp.clip(pv, 0.0, 10.0) + 0.2 * jp.clip(pipeline_state.qd[2], 0.0, 6.0))
+    rot_reward = 1.0 * delta * airborne
 
     # completion: full backward flip
     flip_complete = new_cum >= 2 * jp.pi
-    completion_bonus = jp.where(flip_complete & (state.info["flip_done"] < 0.5), 3.0, 0.0)
+    completion_bonus = jp.where(flip_complete & (state.info["flip_done"] < 0.5), 12.0, 0.0)
     flip_done = jp.where(flip_complete, 1.0, state.info["flip_done"])
 
     # upright landing bonus once the flip is complete: torso up aligned, height healthy
@@ -109,6 +117,18 @@ class Backflip(Humanoid):
     z = pipeline_state.x.pos[0, 2]
     upright = uz  # cos of angle from vertical
     landing_bonus = jp.where(flip_done > 0.5, 0.2 * upright, 0.0)
+
+    # rotation-control shaping:
+    #  mid-flip (airborne, incomplete): reward backward spin rate (tuck and spin)
+    #  post-flip: reward killing the spin while upright (open up for landing)
+    pitch_vel = pipeline_state.qd[4] if not hasattr(pipeline_state, 'qd') or pipeline_state.qd.ndim == 1 else pipeline_state.qd[4]
+    midflip = airborne * (new_cum > 0.5) * (new_cum < 2 * jp.pi)
+    spin_reward = 0.06 * jp.clip(pitch_vel, 0.0, 8.0) * midflip
+    postflip = (flip_done > 0.5).astype(jp.float32) if hasattr(flip_done, 'astype') else jp.where(flip_done > 0.5, 1.0, 0.0)
+    kill_spin = jp.clip(-jp.abs(pitch_vel) + 2.0, 0.0, 2.0) / 2.0  # 1 when spin ~0
+    control_reward = 0.1 * upright * kill_spin * postflip
+    # strong continuous upright-stance reward after completion (the landing itself)
+    stance_reward = 0.5 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 1.0) / 0.3, 0.0, 1.0) * postflip
 
     # airborne encouragement: height of torso above normal stand range rewards the jump
     height_reward = 0.15 * jp.clip(z - 1.35, 0.0, 1.0)
@@ -123,8 +143,8 @@ class Backflip(Humanoid):
     obs = jp.concatenate([obs, extra])
 
     # upright-and-alive reward: standing tall is a precondition for everything
-    alive_reward = 0.05 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 0.8) / 0.4, 0.0, 1.0)
-    reward = rot_reward + completion_bonus + landing_bonus + height_reward + alive_reward - ctrl_cost
+    alive_reward = 0.02 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 0.8) / 0.4, 0.0, 1.0)
+    reward = rot_reward + completion_bonus + liftoff_bonus + landing_bonus + height_reward + alive_reward + spin_reward + control_reward + stance_reward - ctrl_cost
     # terminate only on hard fall (very low), need airtime tolerance
     done = jp.where(z < 0.5, 1.0, 0.0)
 
@@ -138,6 +158,7 @@ class Backflip(Humanoid):
     new_info["prev_angle"] = ang
     new_info["cum_rotation"] = new_cum
     new_info["flip_done"] = flip_done
+    new_info["was_airborne"] = (airborne > 0.5).astype(jp.float32)
     return state.replace(pipeline_state=pipeline_state, obs=obs, reward=reward, done=done, info=new_info)
 
 
