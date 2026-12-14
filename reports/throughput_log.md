@@ -136,6 +136,32 @@ T4 expectation: ~1.0x at B64 (launch-bound, kernel count unchanged), ~1.1-1.2x a
 Considered and NOT merged:
 - Fresh-memory slot windows (verified exact). They run the first ~M/(T+1) inner steps on a shrinking slot
   window: 1.5x on the 4-step gate, only ~1.1x at K=30 and ~1.04x at K=150. The cost is a ~5x larger
-  compile for the discrete scan, and compile time already dominates eval drivers (section 7).
+  compile for the discrete scan, and compile time already dominates eval drivers (section 6).
 - Static-zero-cost loss-term elision: `runtime.py` logs `y_loss`/`z_loss`, so it would change
   diagnostics. Its backward saving is already captured by section 4's head pruning.
+
+## 6. Evaluation drivers: compile once, not once per call (biggest wall-clock win for real runs)
+`eval_discovered` (used by 30 driver scripts) ran an eager `lax.scan` over closures that were rebuilt every
+call, with env arrays and seeds baked in as constants, so **every seed and env re-traced and re-compiled**
+the whole inner-training program. `eval_pg` jitted a fresh lambda per call (same effect) and then ran
+validation eagerly, op by op, in a Python loop.
+Now both are module-level `jax.jit` programs:
+- Env arrays, qtab/vtab, rule/agent params, lr and seed are arguments.
+- Python scalars (`horizon`, `num_actions`, rule flags) stay static via `_split_static`, so Python
+  control flow keeps its concrete values.
+- `eval_pg` validation runs inside the program (`lax.map` over the checkpoint rows).
+
+CPU, B32, K=30, 2 seeds x 2 calls each, same process:
+
+| | first call | every later call (other seeds/envs of the same shape) |
+|---|---|---|
+| eval_discovered (det+stoch) | 7.4 s -> 5.8 s | 4.1-5.5 s -> **0.30-0.35 s (~13x)** |
+| eval_pg | 9.4 s -> 4.4 s | 2.4-2.7 s -> **0.14-0.18 s (~16x)** |
+
+det and stoch envs have the same structure, so they share one executable.
+Values: identical NaN pattern. Curves agree to <= 1e-7 relative except one greedy-modal-regret entry,
+2.5e-4, which is an argmax near-tie in one validation state flipping under float rounding. eval_pg rows agree to <= 4.8e-7.
+T4 expectation: larger than on CPU. GPU compile plus autotune for this program is seconds, while a B32
+K150 run executes in ~1 s, so suites of many short evaluations (final_validation: 18 calls over 6 shapes)
+should speed up several-fold end to end. `nanodisco.compilecache.enable()` can additionally share
+executables across processes.

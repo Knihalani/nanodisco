@@ -7,6 +7,7 @@ the same initial agent.
 """
 from __future__ import annotations
 
+import functools
 import time
 import numpy as np
 import jax
@@ -47,8 +48,29 @@ def valvec_fn(env, qtab, vtab, num_actions, hidden):
   return f
 
 
-def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
-                    rule_impl, inner_steps=150, inner_lr=1e-2, seed=0, y_cost=0.0, z_cost=0.0):
+def _split_static(d):
+  """(traced, static): python scalars/None/str stay compile-time constants (they
+  may drive Python control flow, e.g. env["horizon"], rule flags); everything
+  else (arrays, nested pytrees) becomes a jit argument."""
+  if not isinstance(d, dict):
+    return d, ()
+  static = tuple(sorted((k, v) for k, v in d.items()
+                        if v is None or isinstance(v, (bool, int, float, str))))
+  keys = {k for k, _ in static}
+  return {k: v for k, v in d.items() if k not in keys}, static
+
+
+def _join_static(traced, static):
+  return dict(traced) | dict(static) if static else traced
+
+
+@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
+                                             "y_cost", "z_cost", "validation_stride"))
+def _eval_discovered_program(rule_params, rule_memory, agent_params, env_arrays, qtab, vtab, inner_lr, seed,
+                             *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
+                             validation_stride):
+  rule_params = _join_static(rule_params, rule_static)
+  env = _join_static(env_arrays, env_static)
   num_actions = env["num_actions"]
   hidden = int(agent_params["gru_h"]["w"].shape[0])
   batch = env["batch_size"]
@@ -58,16 +80,34 @@ def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), (inner_steps, env["horizon"]))
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
   h = compact_agent.initial_state(batch, hidden)
-  finals, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
+  return meta_train.scan_online_inner_updates_adam_curve_vec(
       agent_params, Adam.init(agent_params), rule_params, rule_memory, env_step, es, obs, h,
       rngs, num_actions, hidden, inner_lr, valvec_fn(env, qtab, vtab, num_actions, hidden),
       val_dim=3, y_cost=y_cost, z_cost=z_cost, inner_backprop=False, rule_impl=rule_impl,
+      validation_stride=validation_stride)
+
+
+def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
+                    rule_impl, inner_steps=150, inner_lr=1e-2, seed=0, y_cost=0.0, z_cost=0.0):
+  """Inner-train from agent_params with the discovered rule; returns (val curve, final carry).
+
+  One module-level jitted program per (shapes, rule_impl, inner_steps, static flags): env
+  arrays, qtab/vtab, rule/agent params, inner_lr and seed are arguments, so repeated calls
+  over seeds/envs of the same shape reuse the compiled executable instead of re-tracing and
+  re-compiling a fresh closure every call (compile was ~60% of an evaluation)."""
+  rp, rule_static = _split_static(rule_params)
+  env_arrays, env_static = _split_static(env)
+  finals, vals = _eval_discovered_program(
+      rp, rule_memory, agent_params, env_arrays, jnp.asarray(qtab), jnp.asarray(vtab),
+      jnp.float32(inner_lr), jnp.int32(seed), rule_static=rule_static, env_static=env_static,
+      rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost, z_cost=z_cost,
       validation_stride=10)
   return np.array(vals), finals
 
 
-def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
-  """Tuned REINFORCE with advantage normalization from the same initial agent."""
+@functools.partial(jax.jit, static_argnames=("env_static", "inner_steps"))
+def _eval_pg_program(agent_params, env_arrays, qtab, vtab, lr, seed, *, env_static, inner_steps):
+  env = _join_static(env_arrays, env_static)
   num_actions = env["num_actions"]
   hidden = int(agent_params["gru_h"]["w"].shape[0])
   batch = env["batch_size"]
@@ -99,15 +139,23 @@ def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
     (loss, (es2, obs2, h2)), g = jax.value_and_grad(loss_fn, has_aux=True)(p)
     p, opt = Adam.update(p, g, opt, lr=lr)
     return (p, opt, es2, obs2, h2), p
-  scan_eval = jax.jit(lambda carry, rngs: jax.lax.scan(train_step, carry, rngs))
   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), inner_steps)
   carry = (agent_params, Adam.init(agent_params), es, obs, h)
-  carry, ps = scan_eval(carry, rngs)
-  rows = []
-  for i in range(0, inner_steps, 10):
-    rows.append(np.array(vf(jax.tree.map(lambda x: x[i], ps))))
-  rows.append(np.array(vf(jax.tree.map(lambda x: x[-1], ps))))
-  return np.array(rows)
+  carry, ps = jax.lax.scan(train_step, carry, rngs)
+  # validation rows at steps 0,10,20,... and the final step, in the same program
+  idx = jnp.asarray(list(range(0, inner_steps, 10)) + [inner_steps - 1], dtype=jnp.int32)
+  return jax.lax.map(vf, jax.tree.map(lambda x: x[idx], ps))
+
+
+def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
+  """Tuned REINFORCE with advantage normalization from the same initial agent.
+
+  Compiled once per (shapes, inner_steps); env arrays, lr and seed are arguments.
+  Validation of the checkpoint rows runs inside the same program (was eager op-by-op)."""
+  env_arrays, env_static = _split_static(env)
+  return np.array(_eval_pg_program(agent_params, env_arrays, jnp.asarray(qtab), jnp.asarray(vtab),
+                                   jnp.float32(lr), jnp.int32(seed), env_static=env_static,
+                                   inner_steps=int(inner_steps)))
 
 
 
