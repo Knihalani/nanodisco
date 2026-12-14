@@ -203,3 +203,12 @@ CPU, B64, K=16, cmemory: old `curve_on_env` 13.6 s first / 3.4 s per later seed;
 compiled, then 1.3 s for 2 more seeds (0.65 s/seed, ~5x on reuse). But the vmapped program compiles
 ~3x slower, and `cont_validate` runs each kind with only 2 seeds once per process. The full battery
 was 40.0 s vs 39.4 s, so no net win. It would only pay off for sweeps that reuse one shape many times.
+
+## 11. Tooling for the T4 round
+- `bench/perf_profile.py --workload {discrete,cbandit,cmemory} [--batch N]`: profiles one gate workload
+  and prints the top ops by device time, attributed via HLO `op_name`. Runs on CPU or GPU, with mem fraction 0.1.
+- `bench/perf_ab.py --xla-flags '...'`: applies XLA flags to the current tree only, e.g. GPU command
+  buffers / CUDA graphs over the scan loops
+  (`--xla_gpu_enable_command_buffer=+WHILE,+CONDITIONAL`). Use `--base HEAD` to isolate a flag's effect.
+Current CPU discrete profile (B64): AV GEMMs 12%, softmax sum/max reductions over M 18% (strided in the
+(B,M,Q) layout on CPU; neutral on GPU), QK 6%, agent dense layers ~15%.

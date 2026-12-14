@@ -28,9 +28,11 @@ sys.path.insert(0, os.path.join(ROOT, "bench"))
 ORIGINAL = "1d73ad4"  # last commit before any throughput work
 
 
-def run_gate(tree, harness, platform, mem_fraction, args_list, out):
+def run_gate(tree, harness, platform, mem_fraction, args_list, out, xla_flags=None):
   env = dict(os.environ, JAX_PLATFORMS=platform, XLA_PYTHON_CLIENT_MEM_FRACTION=str(mem_fraction),
              XLA_PYTHON_CLIENT_PREALLOCATE="false")
+  if xla_flags:
+    env["XLA_FLAGS"] = (env.get("XLA_FLAGS", "") + " " + xla_flags).strip()
   cmd = [sys.executable, harness, "--json-out", out] + args_list
   subprocess.run(cmd, cwd=tree, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
   return json.load(open(out))
@@ -44,6 +46,10 @@ def main():
   ap.add_argument("--rounds", type=int, default=3)
   ap.add_argument("--batches", default="64", help="discrete batch sizes; continuous uses half of each")
   ap.add_argument("--only", choices=("discrete", "continuous"), default=None)
+  ap.add_argument("--xla-flags", default=None,
+                  help="XLA_FLAGS for the CURRENT tree only, e.g. GPU command-buffer/CUDA-graph experiments: "
+                       "--xla-flags='--xla_gpu_enable_command_buffer=+WHILE,+CONDITIONAL'. "
+                       "Use --base HEAD to A/B a flag alone on unchanged code.")
   args = ap.parse_args()
   from perf_gate import compare_fp
 
@@ -67,7 +73,8 @@ def main():
         for name, tree in (("base", base_tree), ("cur", ROOT)):
           out = os.path.join(work, f"{name}_{b}_{r}.json")
           rows[name].append(run_gate(tree, os.path.join(tree, "bench", "perf_gate_ab.py"), args.platform,
-                                     args.mem_fraction, gate_args, out))
+                                     args.mem_fraction, gate_args, out,
+                                     args.xla_flags if name == "cur" else None))
           d = rows[name][-1]
           print(f"B{b} round {r} {name:4s} discrete {d['discrete']['tps']:9.0f} tps  "
                 f"continuous {d['continuous']['tps']:9.0f} tps  [{d['backend']}]", flush=True)
