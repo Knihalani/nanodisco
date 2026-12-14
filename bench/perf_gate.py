@@ -4,6 +4,7 @@ Usage:
   python bench/perf_gate.py --write-baseline   # record reports/throughput_baseline.json
   python bench/perf_gate.py                    # compare against the baseline
   python bench/perf_gate.py --quick            # fewer timing repeats
+  python bench/perf_gate.py --quality-only     # fingerprint check only, no timing
 
 Needs no GPU and no Brax: discrete uses the procedural "det" MDP, continuous uses
 procedural cbandit/cmemory tasks with shipped artifacts.
@@ -47,6 +48,8 @@ RTOL, ATOL = 5e-3, 1e-3
 def _best_time(fn, repeats):
   out = fn()
   jax.block_until_ready(out)  # compile + warm
+  if repeats == 0:
+    return float("nan"), out
   ts = []
   for _ in range(repeats):
     t0 = time.perf_counter()
@@ -67,11 +70,11 @@ def ref_probe():
   return 2 * 2 * 512 ** 3 / dt / 1e9
 
 
-def discrete(repeats):
+def build_discrete(batch=64, inner_steps=4):
+  """Returns (jitted fn, args tuple, transitions per call)."""
   d = pickle.load(open(os.path.join(ROOT, "artifacts/nanodisco_rule_v1.pkl"), "rb"))
   rp, agent = d["rule"], d["agents"]["default"]
   mc = dict(d.get("memconfig", {"value_dim": 64, "slots": 512}))
-  batch, inner_steps = 64, 4
   env = make_discrete_env("det", 50001, batch=batch)
   num_actions, horizon = env["num_actions"], env["horizon"]
   hidden = int(agent["gru_h"]["w"].shape[0])
@@ -87,6 +90,11 @@ def discrete(repeats):
       num_actions, hidden, 1e-2, vf, val_dim=1, y_cost=0.0, z_cost=0.0,
       inner_backprop=False, rule_impl=rule_episodic, validation_stride=inner_steps + 1))
   carry = (agent, Adam.init(agent), mem, es, obs, h)
+  return scan, (carry, rngs), inner_steps * horizon * batch
+
+
+def discrete(repeats):
+  scan, (carry, rngs), ntrans = build_discrete()
   t0 = time.perf_counter()
   best, out = _best_time(lambda: scan(carry, rngs), repeats)
   total = time.perf_counter() - t0
@@ -96,48 +104,59 @@ def discrete(repeats):
         "leaf_norms": [float(jnp.linalg.norm(x.astype(jnp.float32))) for x in jax.tree.leaves(final[0])],
         "param_norm": float(jnp.sqrt(sum(jnp.sum(x ** 2) for x in jax.tree.leaves(final[0])))),
         "mem_norm": float(jnp.sqrt(sum(jnp.sum(x.astype(jnp.float32) ** 2) for x in jax.tree.leaves(final[5]))))}
-  return {"tps": inner_steps * horizon * batch / best, "best_s": best, "wall_incl_compile_s": total}, fp
+  return {"tps": ntrans / best, "best_s": best, "wall_incl_compile_s": total}, fp
 
 
-def continuous(repeats):
+def load_cont_rule():
   art = pickle.load(open(os.path.join(ROOT, "artifacts/contbptt_final.pkl"), "rb"))
   rp = dict(art.get("rule", art.get("best", art)))
   rp.setdefault("kernel_tau", jnp.asarray(-1.2, jnp.float32))
   for k in ("_contrast_dir", "_dirscale"):
     if k in rp:
       rp[k] = jnp.asarray(rp[k], jnp.float32)
+  return rp
+
+
+def build_continuous(kind, batch=32, inner_steps=6, epochs=2, rp=None):
+  """Returns (jitted fn, args tuple, transitions per call)."""
+  rp = load_cont_rule() if rp is None else rp
   H, LAT, KD, VD, SL, MV, NP, HOR = 96, 8, 32, 64, 128, 12, 16, 20
-  batch, inner_steps, epochs = 32, 6, 2
+  env = contmdps.make_env(kind, batch, horizon=HOR, act_dim=4, seed=0)
+  act_d, obs_dim = env["act_dim"], env["obs_dim"]
+  k1, kr = jax.random.split(jax.random.PRNGKey(0))
+  ap = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NP, hidden=H, latent=LAT, rank=8, key_dim=KD)
+  mem = rule_cont.initial_memory(MV, batch, key_dim=64, value_dim=VD, slots=SL)
+  opt = Adam.init(ap)
+  es, obs = env["reset"](kr)
+  ast = agent_cont.initial_state(batch, H)
+
+  def validation_fn(p):
+    def vstep(c, r):
+      s, o, hh = c
+      out_t, nh = agent_cont.forward(p, hh, o, act_d)
+      ns, no, rew, _ = env["step"](jax.random.split(r)[1], s, out_t["mu"])
+      return (ns, no, nh), rew
+    _, rews = jax.lax.scan(vstep, (es, obs, ast), jax.random.split(jax.random.PRNGKey(123), HOR))
+    return jnp.mean(rews)
+
+  rngs = jax.vmap(lambda r: jax.random.split(r, HOR))(jax.random.split(jax.random.PRNGKey(7), inner_steps))
+  scan = jax.jit(lambda a, o_, m: cont_train.scan_online_inner_updates_cont(
+      a, o_, rp, m, env["step"], es, obs, ast, rngs, act_d, H, 1e-3, validation_fn,
+      epochs=epochs, validation_stride=1, y_cost=0.0, z_cost=0.0))
+  return scan, (ap, opt, mem), inner_steps * HOR * batch
+
+
+def continuous(repeats):
+  rp = load_cont_rule()
   res, fps, t_total = {}, {}, 0.0
   tps_all = []
   for kind in ("cbandit", "cmemory"):
-    env = contmdps.make_env(kind, batch, horizon=HOR, act_dim=4, seed=0)
-    act_d, obs_dim = env["act_dim"], env["obs_dim"]
-    k1, kr = jax.random.split(jax.random.PRNGKey(0))
-    ap = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NP, hidden=H, latent=LAT, rank=8, key_dim=KD)
-    mem = rule_cont.initial_memory(MV, batch, key_dim=64, value_dim=VD, slots=SL)
-    opt = Adam.init(ap)
-    es, obs = env["reset"](kr)
-    ast = agent_cont.initial_state(batch, H)
-
-    def validation_fn(p, es=es, obs=obs, ast=ast, env=env, act_d=act_d):
-      def vstep(c, r):
-        s, o, hh = c
-        out_t, nh = agent_cont.forward(p, hh, o, act_d)
-        ns, no, rew, _ = env["step"](jax.random.split(r)[1], s, out_t["mu"])
-        return (ns, no, nh), rew
-      _, rews = jax.lax.scan(vstep, (es, obs, ast), jax.random.split(jax.random.PRNGKey(123), HOR))
-      return jnp.mean(rews)
-
-    rngs = jax.vmap(lambda r: jax.random.split(r, HOR))(jax.random.split(jax.random.PRNGKey(7), inner_steps))
-    scan = jax.jit(lambda a, o_, m: cont_train.scan_online_inner_updates_cont(
-        a, o_, rp, m, env["step"], es, obs, ast, rngs, act_d, H, 1e-3, validation_fn,
-        epochs=epochs, validation_stride=1, y_cost=0.0, z_cost=0.0))
+    scan, (ap, opt, mem), ntrans = build_continuous(kind, rp=rp)
     t0 = time.perf_counter()
     best, out = _best_time(lambda: scan(ap, opt, mem), repeats)
     t_total += time.perf_counter() - t0
     _, (vals, losses) = out
-    tps_all.append(inner_steps * HOR * batch / best)
+    tps_all.append(ntrans / best)
     fps[kind] = {"val_curve": np.asarray(vals).tolist(), "losses": np.asarray(losses).tolist()}
     res[kind] = {"tps": tps_all[-1], "best_s": best}
   res["tps"] = float(np.exp(np.mean(np.log(tps_all))))  # geometric mean
@@ -167,8 +186,10 @@ def main():
   ap = argparse.ArgumentParser()
   ap.add_argument("--write-baseline", action="store_true")
   ap.add_argument("--quick", action="store_true")
+  ap.add_argument("--quality-only", action="store_true",
+                  help="check the quality fingerprint only (no timing; safe under machine contention)")
   args = ap.parse_args()
-  repeats = 3 if args.quick else 7
+  repeats = 0 if args.quality_only else (3 if args.quick else 7)
   probe = ref_probe()
   d_perf, d_fp = discrete(repeats)
   c_perf, c_fp = continuous(repeats)
