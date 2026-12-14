@@ -18,8 +18,11 @@ def make_env(name: str, batch: int, horizon: int = 20):
   obs0 = benv.reset(jax.random.PRNGKey(0)).obs
   flat_dim = int(obs0.shape[-1])
 
+  import os as _os
+  _oscale = float(_os.environ.get("OBS_SCALE", "1.0"))
+
   def augment(obs, phase):
-    flat = obs.reshape((batch, -1)).astype(jnp.float32)
+    flat = obs.reshape((batch, -1)).astype(jnp.float32) / _oscale
     return jnp.concatenate([flat, phase[:, None]], axis=-1)
 
   def reset(rng):

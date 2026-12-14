@@ -135,7 +135,8 @@ def make_procedural(kind: str, batch: int, horizon: int = 20, act_dim: int = 4,
   opt_reward = jnp.ones((batch,), dtype=jnp.float32)
   return {"kind": kind, "batch_size": batch, "act_dim": act_dim, "obs_dim": full_obs_dim,
           "horizon": horizon, "reset": reset, "step": step, "continuous": True,
-          "opt_reward": opt_reward, "name": f"{kind}-{seed}"}
+          "opt_reward": opt_reward, "name": f"{kind}-{seed}",
+          "target_fn": target_fn, "latents": latents, "use_latent": use_latent}
 
 
 def make_env(name: str, batch: int, horizon: int = 20, act_dim: int = 4, seed: int = 0):

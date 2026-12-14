@@ -38,6 +38,29 @@ class Backflip(Humanoid):
 
   def reset(self, rng: jp.ndarray) -> State:
     state = super().reset(rng)
+    # assisted curriculum initialization: random backward angular velocity and
+    # slight upward boost.  Rotation experiences exist from the start so credit
+    # assignment can reach the spin/landing control problem; the takeoff jump
+    # is still rewarded separately through height/rotation shaping.
+    rng, kr = jax.random.split(rng)
+    ps = state.pipeline_state
+    qvel = getattr(ps, 'qd', None) if not hasattr(ps, 'qvel') else ps.qvel
+    if qvel is None:
+      qvel = ps.qd
+    batch = qvel.shape[0] if qvel.ndim > 1 else 1
+    keys = jax.random.split(kr, batch if qvel.ndim > 1 else 1)
+    if qvel.ndim > 1:
+      angvel = jax.vmap(lambda k: jax.random.uniform(k, (), minval=0.0, maxval=7.0))(keys)
+      upvel = jax.vmap(lambda k: jax.random.uniform(k, (), minval=0.0, maxval=3.0))(keys)
+      qvel = qvel.at[:, 2].add(upvel)   # vertical linear velocity
+      qvel = qvel.at[:, 4].add(angvel)  # pitch angular velocity (backward)
+    else:
+      angvel = jax.random.uniform(keys[0], (), minval=0.0, maxval=7.0)
+      upvel = jax.random.uniform(keys[0], (), minval=0.0, maxval=3.0)
+      qvel = qvel.at[2].add(upvel)
+      qvel = qvel.at[4].add(angvel)
+    ps = ps.replace(qd=qvel) if hasattr(ps, 'qd') else ps.replace(qvel=qvel)
+    state = state.replace(pipeline_state=ps)
     ang, ux, uz = torso_up_angle(state.pipeline_state)
     extra = jp.concatenate([
         jp.sin(ang)[None], jp.cos(ang)[None],
@@ -67,24 +90,27 @@ class Backflip(Humanoid):
     delta = jp.where(delta < -jp.pi, delta + 2 * jp.pi, delta)
     new_cum = cum + delta
 
-    # rotation progress reward (dense): encourage backward rotation
-    rot_reward = 2.0 * delta
+    # rotation progress reward (dense) -- only counts while the torso is above
+    # crouch height, so rolling on the ground is not an exploit path
+    z_pre = pipeline_state.x.pos[0, 2]
+    airborne = jp.clip((z_pre - 1.0) / 0.3, 0.0, 1.0)
+    rot_reward = 0.3 * delta * airborne
 
     # completion: full backward flip
     flip_complete = new_cum >= 2 * jp.pi
-    completion_bonus = jp.where(flip_complete & (state.info["flip_done"] < 0.5), 10.0, 0.0)
+    completion_bonus = jp.where(flip_complete & (state.info["flip_done"] < 0.5), 3.0, 0.0)
     flip_done = jp.where(flip_complete, 1.0, state.info["flip_done"])
 
     # upright landing bonus once the flip is complete: torso up aligned, height healthy
     min_z, max_z = self._healthy_z_range
     z = pipeline_state.x.pos[0, 2]
     upright = uz  # cos of angle from vertical
-    landing_bonus = jp.where(flip_done > 0.5, 2.0 * upright, 0.0)
+    landing_bonus = jp.where(flip_done > 0.5, 0.2 * upright, 0.0)
 
     # airborne encouragement: height of torso above normal stand range rewards the jump
-    height_reward = jp.clip(z - 1.4, 0.0, 1.0)
+    height_reward = 0.15 * jp.clip(z - 1.35, 0.0, 1.0)
 
-    ctrl_cost = 0.1 * jp.sum(jp.square(action))
+    ctrl_cost = 0.002 * jp.sum(jp.square(action))
 
     obs = self._get_obs(pipeline_state, action)
     extra = jp.concatenate([
@@ -93,7 +119,9 @@ class Backflip(Humanoid):
     ])
     obs = jp.concatenate([obs, extra])
 
-    reward = rot_reward + completion_bonus + landing_bonus + height_reward - ctrl_cost
+    # upright-and-alive reward: standing tall is a precondition for everything
+    alive_reward = 0.05 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 0.8) / 0.4, 0.0, 1.0)
+    reward = rot_reward + completion_bonus + landing_bonus + height_reward + alive_reward - ctrl_cost
     # terminate only on hard fall (very low), need airtime tolerance
     done = jp.where(z < 0.5, 1.0, 0.0)
 

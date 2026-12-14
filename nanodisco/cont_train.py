@@ -54,6 +54,8 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     taken_keys = jax.vmap(jax.vmap(agent_cont.encode_taken_key, in_axes=(None, 0, 0, 0)), in_axes=(None, 0, 0, 0))(
         p, outs["state_key"], outs["base_key"], actions)
 
+    outs = dict(outs)
+    outs["obs"] = observations  # expose raw observations to the rule (oracle diagnostics, obs-conditioned targets)
     outs_for_rule = jax.tree.map(jax.lax.stop_gradient, outs)
     meta_out, new_memory = rule_impl.apply_rule(
         rule_params, memory, outs_for_rule, actions, rewards, terminal, taken_keys=taken_keys)

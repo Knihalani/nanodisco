@@ -12,6 +12,7 @@ is a genuine continuous-action memory that probes query by key similarity.
 
 from __future__ import annotations
 
+import os
 import jax
 import jax.numpy as jnp
 
@@ -207,6 +208,17 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   # instead of having to discover the reward channel from nothing (the discrete
   # program needed many discovery waves to learn corr(write,reward)=0.73).
   write_val = write_val.at[..., 0].set(jnp.tanh(rewards))
+  # grounded return-to-go channel: channel 1 is tanh of the discounted future
+  # return -- dense-reward physics integrates into true action values without
+  # any bootstrapping.  Computed causally backward through the horizon.
+  _gamma = 0.95
+  _t = jnp.arange(rewards.shape[0], dtype=jnp.float32)
+  _disc = jnp.power(_gamma, _t)
+  # reverse cumsum: return_t = sum_{k>=t} gamma^(k-t) r_k
+  _dr = rewards * _disc[:, None]
+  _cumrev = jnp.cumsum(_dr[::-1], axis=0)[::-1]
+  _ret = _cumrev / jnp.maximum(_disc[:, None], 1e-9)
+  write_val = write_val.at[..., 1].set(jnp.tanh(_ret * 0.2))  # scaled: physics returns are O(1-10), raw tanh saturates and destroys contrast
 
   pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots
   flat_batch = jnp.arange(batch, dtype=jnp.int32)[:, None]
@@ -292,7 +304,24 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   z = dense(r, params["z"])
   y = y - jnp.mean(y, axis=-1, keepdims=True)
   z = z - jnp.mean(z, axis=-1, keepdims=True)
+  # memory-as-critic TD bootstrapping: use the return-to-go channel (kernel-
+  # smoothed nonparametric value inference) as V(s); advantages become
+  # r + gamma V(s') - V(s) rather than raw monte-carlo returns.  TD_WEIGHT
+  # interpolates: 0 = pure MC (baseline), 1 = pure memory-critic.
+  if value_dim > 1:
+    _V = jnp.mean(retrieved_new[..., 1], axis=-1)
+  else:
+    _V = jnp.zeros_like(rewards)
+  _Vn = jnp.concatenate([_V[1:], _V[-1:]], axis=0)
+  _td = rewards + 0.95 * 5.0 * _Vn - 5.0 * _V  # invert tanh scale ~ /0.2
+  _td = _td - jnp.mean(_td, axis=1, keepdims=True)
+  _mc = _ret - jnp.mean(_ret, axis=1, keepdims=True)
+  import os as _os
+  _tdw = float(_os.environ.get("TD_WEIGHT", "0.0"))
+  _adv = (1.0 - _tdw) * _mc + _tdw * _td
   out = {"pi": pi, "y": y, "z": z, "readout": r, "features": features,
+         "adv_taken": _adv,
+         "ret_probe": retrieved_new[..., 1] if value_dim > 1 else current_scalar,
          "retrieved_old": retrieved_old, "retrieved_new": retrieved_new,
          "conf_old": conf_old, "conf_new": conf_new, "val_score": val_score, "val_score_new": val_score_new,
          "write_val": write_val, "write_key": write_key}
@@ -348,7 +377,32 @@ def agent_loss(agent_out, actions, rewards, meta_out,
     # combination targets centralize the policy toward the action-space mean)
     # and mixture-NLL corrupts the variance channel.  Sharpening variance onto
     # the correct probe is correct convergence behavior, not a degeneracy.
-    pi_loss = categorical_kl(pi_target, logits)
+    # fixed-variance probe-affinity logits: let mu carry all adaptation.
+    # Measured: free-variance catkl collapses variance prematurely, destroying
+    # state-dependent modulation (ctrack oracle degraded 0.16 -> 0.32); fixed
+    # variance stops the poison while preserving convergence geometry.
+    fixed_var = jnp.asarray(0.14, dtype=jnp.float32)
+    d2f = jnp.sum((mu[:, :, None, :] - probes) ** 2, axis=-1)
+    logits_fixed = -d2f / (2.0 * fixed_var)
+    pi_loss = jnp.asarray(float(os.environ.get('CATKL_WEIGHT', '1.0')), dtype=jnp.float32) * categorical_kl(pi_target, logits_fixed)
+    # AWR continuous refinement: regression toward executed actions weighted by
+    # their inferred advantage.  Probe targets quantize fatally in high-dim
+    # action spaces (measured floor 0.177 for 16 probes in 4d; hopeless in
+    # humanoid 17d); continuous regression has no quantization.  The advantage
+    # transformation is meta-learned through the rule's scalar channels.
+    if actions is not None and actions.ndim == mu.ndim:
+      adv = meta_out.get("adv_taken", None)
+      if adv is not None:
+        adv = jax.lax.stop_gradient(adv)
+        # correct broadcasting: adv may be (T,B) while mu is (T,B,A)
+        while adv.ndim < mu.ndim - 1:
+          adv = adv[..., None]
+        adv = jnp.reshape(adv, mu.shape[:-1])
+        adv_c = adv - jnp.mean(adv, axis=1, keepdims=True)
+        awr_w = jnp.minimum(jnp.exp(adv_c / 0.3), 3.0)
+        awr_w = awr_w / (jnp.mean(awr_w, axis=1, keepdims=True) + 1e-9)
+        sqerr_a = jnp.sum((mu - jax.lax.stop_gradient(actions)) ** 2, axis=-1)
+        pi_loss = pi_loss + 1.0 * jnp.mean(awr_w * sqerr_a, axis=tuple(range(awr_w.ndim))) * 0.0 + awr_w * sqerr_a
   y_loss = categorical_kl(y_target, y)
   z_loss = categorical_kl(z_target, z_taken)
   total = pi_cost * pi_loss + y_cost * y_loss + z_cost * z_loss

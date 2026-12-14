@@ -16,6 +16,7 @@ import numpy as np
 
 sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
 from brax import envs
+import nanodisco.backflip_env  # registers backflip
 
 
 def init_net(rng, sizes):
@@ -56,7 +57,14 @@ def main():
 
   opt = {"m": jax.tree.map(jnp.zeros_like, params), "v": jax.tree.map(jnp.zeros_like, params), "t": 0}
 
+  def clip_grads(g, max_norm=1.0):
+    flat = jnp.concatenate([jnp.ravel(x) for x in jax.tree.leaves(g)])
+    norm = jnp.sqrt(jnp.sum(flat ** 2) + 1e-12)
+    scale = jnp.minimum(1.0, max_norm / norm)
+    return jax.tree.map(lambda x: x * scale, g)
+
   def adam(p, g, opt, lr=lr):
+    g = clip_grads(g)
     opt = dict(opt)
     opt["t"] += 1
     opt["m"] = jax.tree.map(lambda m, gg: 0.9 * m + 0.1 * gg, opt["m"], g)
@@ -72,7 +80,7 @@ def main():
       es, rr = carry
       obs = es.obs
       mean = apply_net(params["pi"], obs)[:, :act_dim]
-      std = jnp.exp(params["log_std"])
+      std = jnp.exp(jnp.clip(params["log_std"], -4.0, 1.0))
       act_rng, env_rng = jax.random.split(r)
       a = mean + std * jax.random.normal(act_rng, mean.shape)
       a = jnp.clip(a, -1.0, 1.0)
@@ -99,7 +107,7 @@ def main():
   def ppo_loss(params, batch):
     obs, acts, old_logp, advs, rets = batch
     mean = apply_net(params["pi"], obs)[:, :act_dim]
-    std = jnp.exp(params["log_std"])
+    std = jnp.exp(jnp.clip(params["log_std"], -4.0, 1.0))
     logp = -0.5 * jnp.sum(((acts - mean) / std) ** 2, axis=-1) - jnp.sum(params["log_std"]) - 0.5 * act_dim * jnp.log(2 * jnp.pi)
     ratio = jnp.exp(logp - old_logp)
     advs = (advs - jnp.mean(advs)) / (jnp.std(advs) + 1e-8)
@@ -153,6 +161,8 @@ def main():
       el = time.time() - t0
       done_steps = (it + 1) * steps_per_iter
       print(f"iter {it}: {done_steps/1e6:.2f}M steps, mean step reward {float(mr):.3f}, {done_steps/el:,.0f} trans/s", flush=True)
+      if it % 25 == 0:
+        pickle.dump({"curve": ep_rewards, "params": jax.tree.map(lambda x: np.asarray(x), params)}, open(f"artifacts/ppo_clean_{env_name}_ckpt.pkl", "wb"))
       ep_rewards.append((done_steps, float(mr)))
   pickle.dump({"curve": ep_rewards, "params": params}, open(f"artifacts/ppo_clean_{env_name}.pkl", "wb"))
   print("done", ep_rewards[-3:])

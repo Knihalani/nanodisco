@@ -1,0 +1,62 @@
+"""Deploy NanoDisco continuous on a brax env: long inner-training run IS the agent training.
+
+Usage: python bench/cont_deploy.py ENV RULE_PKL OUT_PKL [inner_steps] [batch]
+Saves trained agent params, reward curve, wall time, sample count.
+"""
+from __future__ import annotations
+
+import sys, time, pickle
+
+import jax
+import jax.numpy as jnp
+
+sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+import nanodisco.backflip_env  # register demo env
+from nanodisco import contenvs, cont_train, rule_cont, agent_cont
+from nanodisco.cont_train import Adam
+
+HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 32, 64, 128, 12, 64, 20
+
+
+def main():
+  env_name = sys.argv[1] if len(sys.argv) > 1 else "backflip"
+  rule_path = sys.argv[2]
+  out_path = sys.argv[3]
+  inner_steps = int(sys.argv[4]) if len(sys.argv) > 4 else 512
+  batch = int(sys.argv[5]) if len(sys.argv) > 5 else 32
+
+  env = contenvs.make_env(env_name, batch=batch, horizon=HORIZON)
+  obs_dim, act_d = env["obs_dim"], env["act_dim"]
+  rparams = pickle.load(open(rule_path, "rb"))
+  if isinstance(rparams, dict) and "rule" in rparams:
+    rparams = rparams["rule"]
+
+  k1, k2 = jax.random.split(jax.random.PRNGKey(0))
+  aparams = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NUM_PROBES, hidden=HIDDEN, latent=LATENT, rank=8, key_dim=KEY_DIM)
+  memory = rule_cont.initial_memory(MEMVEC, batch, key_dim=64, value_dim=VALUE_DIM, slots=SLOTS)
+  opt = Adam.init(aparams)
+  (env_state, obs) = env["reset"](k2)
+  astate = agent_cont.initial_state(batch, HIDDEN)
+
+  rngs = jax.random.split(jax.random.PRNGKey(7), inner_steps)
+  rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
+
+  t0 = time.time()
+  scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
+      ap, op, rparams, rm, env["step"], env_state, obs, astate, rngs,
+      act_d, HIDDEN, 1e-3, lambda p: jnp.asarray(0.0), epochs=2, validation_stride=inner_steps + 1, y_cost=0.0, z_cost=0.0))
+  carry, losses = scan(aparams, opt, memory)
+  jax.block_until_ready(carry)
+  dt = time.time() - t0
+
+  trained = carry[0]
+  total_samples = inner_steps * HORIZON * batch
+  pickle.dump({"agent": trained, "rule_path": rule_path, "env": env_name,
+               "inner_steps": inner_steps, "batch": batch,
+               "wall_time": dt, "samples": total_samples,
+               "samples_per_sec": total_samples / dt}, open(out_path, "wb"))
+  print(f"done: {inner_steps} inner steps, {total_samples:,} samples in {dt:.1f}s = {total_samples/dt:,.0f} samples/s")
+
+
+if __name__ == "__main__":
+  main()
