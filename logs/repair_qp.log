@@ -1,0 +1,11 @@
+REPAIR MemoryChain-bsuite seed0: final 0.0073 peak 0.1650
+REPAIR MemoryChain-bsuite seed1: final -0.0073 peak 0.1650
+REPAIR Breakout-MinAtar seed0: final 0.0000 peak 0.0433
+REPAIR Breakout-MinAtar seed1: final 0.0000 peak 0.0616
+REPAIR SpaceInvaders-MinAtar seed0: final 0.0000 peak 0.0000
+REPAIR SpaceInvaders-MinAtar seed1: final 0.0000 peak 0.0200
+REPAIR Catch-bsuite seed0: final 0.1100 peak 0.1100
+REPAIR Catch-bsuite seed1: final 0.1100 peak 0.1100
+REPAIR UmbrellaChain-bsuite seed0: final -0.0461 peak -0.0005
+REPAIR UmbrellaChain-bsuite seed1: final -0.0005 peak -0.0005
+REPAIR QUICKPROBE DONE
