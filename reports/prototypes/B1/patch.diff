@@ -1,0 +1,450 @@
+diff --git a/bench/final_bench.py b/bench/final_bench.py
+index 860a181..b68ba92 100644
+--- a/bench/final_bench.py
++++ b/bench/final_bench.py
+@@ -14,6 +14,12 @@ ENVS = ["Breakout-MinAtar", "Asterix-MinAtar", "Freeway-MinAtar", "Seaquest-MinA
+         "MNISTBandit-bsuite", "SimpleBandit-bsuite", "CartPole-v1", "Acrobot-v1", "MountainCar-v0",
+         "FourRooms-misc", "FrozenLake-misc"]
+ 
++if "--protocol" in sys.argv:
++    # Opt-in protocol A (live envs, Neyman seed counts, fresh CRN seed block per
++    # round, fresh eval key per seed).  The legacy path below is untouched.
++    import protocol_a
++    sys.exit(protocol_a.final_bench_cli(sys.argv[1:]))
++
+ art = sys.argv[1]
+ tag = sys.argv[2]
+ nseeds = int(sys.argv[3]) if len(sys.argv) > 3 else 3
+@@ -33,4 +39,8 @@ for env in ENVS:
+             print(f"FAIL {env} s{seed}: {type(ex).__name__} {str(ex)[:100]}", flush=True)
+             out[key] = {"error": str(ex)[:100]}
+         json.dump(out, open(f"bench/finalbench_{tag}.json", "w"))
++n_err = sum(1 for v in out.values() if "error" in v)
++if n_err:
++    print(f"WARNING: {n_err} run(s) FAILED: {sorted({k.rsplit('|', 1)[0] for k, v in out.items() if 'error' in v})}",
++          file=sys.stderr, flush=True)
+ print("FINAL BENCH DONE", flush=True)
+diff --git a/bench/gen_final_table.py b/bench/gen_final_table.py
+index 39e6405..6518475 100644
+--- a/bench/gen_final_table.py
++++ b/bench/gen_final_table.py
+@@ -4,9 +4,13 @@ import json, sys, collections
+ tag = sys.argv[1] if len(sys.argv) > 1 else "final"
+ nano = json.load(open(f"bench/finalbench_{tag}.json"))
+ agg = collections.defaultdict(list)
++errs = collections.defaultdict(list)
+ for k, v in nano.items():
+-    if "error" in v: continue
+     env, seed = k.rsplit("|", 1)
++    if "error" in v:
++        # previously skipped silently, so a broken env vanished from the table
++        errs[env].append((seed, v["error"]))
++        continue
+     agg[env].append(v)
+ 
+ print("| Environment | NanoDisco final (mean±std) | Nano peak | Disco103 final | Disco peak | Nano wall | Speedup |")
+@@ -31,3 +35,9 @@ for env in sorted(agg):
+         dfin, dpeak, dwall = float("nan"), float("nan"), 0
+     speedup = f"{dwall/mw:.0f}x" if dwall and mw else "—"
+     print(f"| {env} | {mf:.4f} ± {sf:.4f} | {mp:.4f} | {dfin:.4f} | {dpeak:.4f} | {mw:.0f}s | {speedup} |")
++for env in sorted(errs):
++    n_ok = len(agg.get(env, []))
++    msg = errs[env][0][1].replace("|", "/").replace("\n", " ")[:80]
++    print(f"| {env} | **ERROR** {len(errs[env])}/{len(errs[env]) + n_ok} seeds failed: {msg} | — | — | — | — | — |")
++if errs:
++    print(f"WARNING: {len(errs)} env(s) with failed runs: {', '.join(sorted(errs))}", file=sys.stderr)
+diff --git a/bench/nanodisco_pixel_bench.py b/bench/nanodisco_pixel_bench.py
+index a8f72c6..32cc13d 100644
+--- a/bench/nanodisco_pixel_bench.py
++++ b/bench/nanodisco_pixel_bench.py
+@@ -13,7 +13,10 @@ from nanodisco.core import Adam
+ 
+ 
+ def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=400,
+-              batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs", key_center=False):
++              batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs", key_center=False,
++              eval_seed=None):
++  """eval_seed=None keeps the legacy fixed eval key (PRNGKey(999) for every seed);
++  an int gives that eval stream instead (protocol A passes a fresh per-seed key)."""
+   art = pickle.load(open(artifact, "rb"))
+   rule_episodic.apply_artifact_arch(art)
+   rp = art["rule"]; memconfig = art["memconfig"]
+@@ -25,8 +28,9 @@ def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=
+                                      value_dim=memconfig["value_dim"], slots=memconfig["slots"])
+ 
+   eval_env = pixelenvs.make_env(env_name, 32, horizon)
+-  greedy_fn = pixelenvs.make_greedy_eval(eval_env, hidden, A)
+-  stoch_fn = pixelenvs.make_probe_eval(eval_env, hidden, A, greedy=False)
++  ev = 999 if eval_seed is None else int(eval_seed)
++  greedy_fn = pixelenvs.make_greedy_eval(eval_env, hidden, A, eval_seed=ev)
++  stoch_fn = pixelenvs.make_probe_eval(eval_env, hidden, A, greedy=False, eval_seed=ev)
+ 
+   # validation: greedy reward-rate primary; stochastic probe available post-hoc
+   def validation_fn(p):
+@@ -42,6 +46,9 @@ def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=
+       agent, Adam.init(agent), rp, mem, env_step, carry, obs, h, rngs, A, hidden, 1e-2,
+       validation_fn, y_cost=0.0, z_cost=0.0, inner_backprop=False, rule_impl=rule_episodic,
+       validation_stride=eval_stride)
++  # dispatch is async: block before stopping the clock (wall/throughput were
++  # previously measured on the enqueue only)
++  finals, vals = jax.block_until_ready((finals, vals))
+   total_time = time.time() - t0
+ 
+   total_interactions = inner_steps * horizon * batch
+diff --git a/bench/protocol_a.py b/bench/protocol_a.py
+new file mode 100644
+index 0000000..d3a3e45
+--- /dev/null
++++ b/bench/protocol_a.py
+@@ -0,0 +1,186 @@
++"""Protocol A for the final breadth benchmark (opt-in; the legacy final_bench path is unchanged).
++
++Design (from the R23 benchmark analysis):
++  * live envs only: the 5 envs that were constant across every rule (CartPole,
++    Acrobot, MountainCar, SimpleBandit, DiscountingChain) are dropped, and
++    Seaquest-MinAtar / FrozenLake-misc are excluded because gymnax 0.0.9 does
++    not register them (they can still be requested explicitly; they then
++    produce a loud ERROR row);
++  * Neyman-style seed allocation: 4 paired seeds per live env, 2 on MNISTBandit;
++  * a FRESH seed block per round, seed = 1000*round + k, shared by every rule
++    benched in that round (common random numbers: same env reset key, agent
++    init, rollout keys and eval key for every rule at a given (env, seed));
++  * a fresh eval key per seed (legacy uses PRNGKey(999) for every seed);
++  * output = paired per-seed differences vs a baseline rule with a
++    bootstrap-over-seeds percentile CI.
++
++Not part of protocol A: any inner_steps truncation (64k truncation is NOT
++validated; the default inner_steps stays 400 as in the legacy bench).
++"""
++from __future__ import annotations
++
++import json
++import os
++import sys
++import time
++
++import numpy as np
++
++DEAD_ENVS = ["DiscountingChain-bsuite", "SimpleBandit-bsuite", "CartPole-v1", "Acrobot-v1", "MountainCar-v0"]
++UNAVAILABLE_ENVS = ["Seaquest-MinAtar", "FrozenLake-misc"]  # not registered in gymnax 0.0.9
++LIVE_ENVS = ["Breakout-MinAtar", "Asterix-MinAtar", "Freeway-MinAtar", "SpaceInvaders-MinAtar",
++             "Catch-bsuite", "DeepSea-bsuite", "MemoryChain-bsuite", "UmbrellaChain-bsuite",
++             "MNISTBandit-bsuite", "FourRooms-misc"]
++SEEDS_PER_ENV = {e: 4 for e in LIVE_ENVS}
++SEEDS_PER_ENV["MNISTBandit-bsuite"] = 2
++DEFAULT_INNER_STEPS = 400
++
++
++def seed_block(round_: int, n: int) -> list[int]:
++  """Fresh CRN seed block for a round: 1000*round + k, k < n (n <= 1000)."""
++  if not 0 <= n <= 1000:
++    raise ValueError("at most 1000 seeds per round")
++  return [1000 * int(round_) + k for k in range(n)]
++
++
++def eval_seed_for(seed: int) -> int:
++  """Per-seed eval key.  The eval stream uses keys eval_seed and eval_seed + 1."""
++  return 7_000_001 + 2 * int(seed)
++
++
++def _score(curve):
++  vals = [v for _, v, _ in curve]
++  return float(sum(vals[-4:]) / 4), float(max(vals))
++
++
++def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFAULT_INNER_STEPS,
++               fresh_eval_key=True, log=print):
++  """Bench one artifact under protocol A.  Returns a JSON-able dict."""
++  from nanodisco_pixel_bench import run_bench
++  envs = list(envs or LIVE_ENVS)
++  runs = {}
++  for env in envs:
++    if isinstance(seeds_per_env, dict):
++      n = seeds_per_env.get(env, SEEDS_PER_ENV.get(env, 4))
++    elif seeds_per_env:
++      n = int(seeds_per_env)
++    else:
++      n = SEEDS_PER_ENV.get(env, 4)
++    for seed in seed_block(round_, n):
++      key = f"{env}|{seed}"
++      t0 = time.time()
++      try:
++        r = run_bench(env, artifact=artifact, inner_steps=inner_steps, seed=seed,
++                      eval_seed=eval_seed_for(seed) if fresh_eval_key else None)
++        fin, peak = _score(r["curve_interactions_greedyreturn"])
++        runs[key] = {"final": fin, "peak": peak, "wall": time.time() - t0, "tput": r.get("throughput_trans_s")}
++        log(f"[protoA] {os.path.basename(artifact)} {env} s{seed}: final {fin:.4f} peak {peak:.4f} "
++            f"wall {runs[key]['wall']:.0f}s")
++      except Exception as ex:  # loud: recorded as an error row, never dropped
++        runs[key] = {"error": f"{type(ex).__name__}: {str(ex)[:200]}"}
++        log(f"[protoA] FAIL {env} s{seed}: {runs[key]['error']}")
++  return {"protocol": "A", "artifact": artifact, "round": int(round_), "inner_steps": int(inner_steps),
++          "fresh_eval_key": bool(fresh_eval_key), "envs": envs, "runs": runs}
++
++
++def _by_env(result, metric):
++  d = {}
++  for k, v in result["runs"].items():
++    env, seed = k.rsplit("|", 1)
++    d.setdefault(env, {})[int(seed)] = v.get(metric) if "error" not in v else None
++  return d
++
++
++def paired_table(results: dict, baseline: str, metric="final", n_boot=10000, rng_seed=0, alpha=0.05):
++  """Paired differences (rule - baseline) per env, bootstrap over seeds.
++
++  results: {rule_name: bench_rule(...) output}.  Only seeds present without
++  error for BOTH rules are paired.  Returns a list of row dicts, one per
++  (rule, env), plus an aggregate row per rule: mean over envs of the paired
++  difference divided by a per-env scale (SD of all non-error scores of that
++  env, across rules and seeds; held fixed, not resampled), bootstrapped by
++  resampling seeds independently within each env.  Envs with zero scale are
++  excluded from the aggregate.
++  """
++  rng = np.random.default_rng(rng_seed)
++  base = _by_env(results[baseline], metric)
++  allsc = {}
++  for res in results.values():
++    for env, sd in _by_env(res, metric).items():
++      allsc.setdefault(env, []).extend(x for x in sd.values() if x is not None)
++  scale = {e: (float(np.std(v, ddof=1)) if len(v) > 1 else 0.0) for e, v in allsc.items()}
++  lo_q, hi_q = 100 * alpha / 2, 100 * (1 - alpha / 2)
++  rows = []
++  for name, res in results.items():
++    if name == baseline:
++      continue
++    cur = _by_env(res, metric)
++    agg_boot, agg_point, agg_envs = None, 0.0, 0
++    for env in sorted(set(base) | set(cur)):
++      b, c = base.get(env, {}), cur.get(env, {})
++      seeds = sorted(s for s in set(b) & set(c) if b[s] is not None and c[s] is not None)
++      n_err = sum(1 for s in set(b) | set(c) if b.get(s) is None or c.get(s) is None)
++      row = {"rule": name, "env": env, "n": len(seeds), "n_err": n_err}
++      if not seeds:
++        row.update(error=True)
++        rows.append(row)
++        continue
++      d = np.array([c[s] - b[s] for s in seeds])
++      idx = rng.integers(0, len(d), size=(n_boot, len(d)))
++      boots = d[idx].mean(axis=1)
++      row.update(base=float(np.mean([b[s] for s in seeds])), rule_mean=float(np.mean([c[s] for s in seeds])),
++                 diff=float(d.mean()), lo=float(np.percentile(boots, lo_q)), hi=float(np.percentile(boots, hi_q)))
++      rows.append(row)
++      if scale.get(env, 0.0) > 0:
++        agg_point += d.mean() / scale[env]
++        agg_boot = boots / scale[env] if agg_boot is None else agg_boot + boots / scale[env]
++        agg_envs += 1
++    if agg_envs:
++      agg_boot = agg_boot / agg_envs
++      rows.append({"rule": name, "env": "AGGREGATE(norm)", "n": agg_envs, "n_err": 0, "base": None,
++                   "rule_mean": None, "diff": float(agg_point / agg_envs),
++                   "lo": float(np.percentile(agg_boot, lo_q)), "hi": float(np.percentile(agg_boot, hi_q))})
++  return rows
++
++
++def format_table(rows, baseline, metric="final"):
++  out = [f"Paired {metric} difference vs baseline `{baseline}` (rule - baseline), 95% bootstrap-over-seeds CI",
++         "", "| Rule | Env | n seeds | Baseline | Rule | Diff | 95% CI | Sign |", "|---|---|---|---|---|---|---|---|"]
++  for r in rows:
++    if r.get("error"):
++      out.append(f"| {r['rule']} | {r['env']} | 0 | **ERROR** ({r['n_err']} failed runs) | — | — | — | — |")
++      continue
++    sign = "+" if r["lo"] > 0 else ("-" if r["hi"] < 0 else "0")
++    fmt = lambda x: "—" if x is None else f"{x:.4f}"
++    err = f" ({r['n_err']} err)" if r["n_err"] else ""
++    out.append(f"| {r['rule']} | {r['env']} | {r['n']}{err} | {fmt(r['base'])} | {fmt(r['rule_mean'])} | "
++               f"{r['diff']:+.4f} | [{r['lo']:+.4f}, {r['hi']:+.4f}] | {sign} |")
++  return "\n".join(out)
++
++
++def _parse(argv):
++  import argparse
++  ap = argparse.ArgumentParser(description="final_bench protocol A")
++  ap.add_argument("artifact")
++  ap.add_argument("tag")
++  ap.add_argument("--protocol", choices=["A"], required=True)
++  ap.add_argument("--round", type=int, required=True, help="seed block 1000*round + k (use a new round each time)")
++  ap.add_argument("--inner-steps", type=int, default=DEFAULT_INNER_STEPS)
++  ap.add_argument("--envs", default=None, help="comma list (default: protocol A live envs)")
++  ap.add_argument("--seeds-per-env", type=int, default=None, help="override Neyman allocation")
++  ap.add_argument("--legacy-eval-key", action="store_true", help="use the fixed PRNGKey(999) eval key")
++  return ap.parse_args(argv)
++
++
++def final_bench_cli(argv):
++  a = _parse(argv)
++  envs = a.envs.split(",") if a.envs else None
++  res = bench_rule(a.artifact, a.round, envs, a.seeds_per_env, a.inner_steps,
++                   fresh_eval_key=not a.legacy_eval_key, log=lambda m: print(m, flush=True))
++  path = f"bench/finalbench_{a.tag}_protoA.json"
++  json.dump(res, open(path, "w"), indent=1)
++  n_err = sum(1 for v in res["runs"].values() if "error" in v)
++  if n_err:
++    print(f"WARNING: {n_err} protocol-A run(s) FAILED", file=sys.stderr, flush=True)
++  print(f"PROTOCOL A DONE -> {path}", flush=True)
++  return 0
+diff --git a/bench/protocol_a_run.py b/bench/protocol_a_run.py
+new file mode 100644
+index 0000000..58df468
+--- /dev/null
++++ b/bench/protocol_a_run.py
+@@ -0,0 +1,77 @@
++"""Bench N rules under protocol A (shared fresh CRN seed block) and print the paired table.
++
++  python bench/protocol_a_run.py --round 7 --rules artifacts/nanodisco_rule_v10.pkl,artifacts/nanodisco_rule_v11exp.pkl
++  python bench/protocol_a_run.py --round 7 --rules a.pkl,b.pkl --envs Catch-bsuite,DeepSea-bsuite \
++      --seeds-per-env 2 --inner-steps 100 --out /tmp/protoA
++
++The first rule is the baseline unless --baseline is given.  All rules run in this
++process, sequentially (apply_artifact_arch resets per-artifact flags, see
++rule_episodic).  Per-rule results are cached in --out/<rule>.json; --reuse skips
++rules whose cached result matches the requested round/envs/inner_steps.
++"""
++import argparse
++import json
++import os
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, os.path.dirname(HERE))
++sys.path.insert(0, HERE)
++
++
++def main(argv=None):
++  ap = argparse.ArgumentParser()
++  ap.add_argument("--rules", required=True, help="comma-separated artifact paths")
++  ap.add_argument("--baseline", default=None, help="baseline rule name (default: first rule)")
++  ap.add_argument("--round", type=int, required=True)
++  ap.add_argument("--envs", default=None)
++  ap.add_argument("--seeds-per-env", type=int, default=None)
++  ap.add_argument("--inner-steps", type=int, default=None)
++  ap.add_argument("--metric", default="final", choices=["final", "peak"])
++  ap.add_argument("--n-boot", type=int, default=10000)
++  ap.add_argument("--out", default="bench/protocolA_out")
++  ap.add_argument("--reuse", action="store_true")
++  ap.add_argument("--no-compile-cache", action="store_true")
++  a = ap.parse_args(argv)
++
++  if not a.no_compile_cache:
++    import nanodisco.compilecache as _cc
++    _cc.enable()
++  from nanodisco import rule_episodic
++  rule_episodic.KEY_EMA = True    # same module flags as bench/final_bench.py
++  rule_episodic.ITER_READS = 1
++  import protocol_a as pa
++
++  rules = a.rules.split(",")
++  names = [os.path.splitext(os.path.basename(r))[0] for r in rules]
++  if len(set(names)) != len(names):
++    raise SystemExit("rule basenames must be unique")
++  envs = a.envs.split(",") if a.envs else pa.LIVE_ENVS
++  steps = a.inner_steps or pa.DEFAULT_INNER_STEPS
++  os.makedirs(a.out, exist_ok=True)
++  results = {}
++  for name, art in zip(names, rules):
++    path = os.path.join(a.out, f"{name}.json")
++    if a.reuse and os.path.exists(path):
++      cached = json.load(open(path))
++      if cached.get("round") == a.round and cached.get("envs") == envs and cached.get("inner_steps") == steps:
++        results[name] = cached
++        print(f"[protoA] reuse {path}", flush=True)
++        continue
++    results[name] = pa.bench_rule(art, a.round, envs, a.seeds_per_env, steps, log=lambda m: print(m, flush=True))
++    json.dump(results[name], open(path, "w"), indent=1)
++
++  baseline = a.baseline or names[0]
++  rows = pa.paired_table(results, baseline, metric=a.metric, n_boot=a.n_boot)
++  table = pa.format_table(rows, baseline, metric=a.metric)
++  print(table)
++  open(os.path.join(a.out, "paired_table.md"), "w").write(table + "\n")
++  json.dump(rows, open(os.path.join(a.out, "paired_rows.json"), "w"), indent=1)
++  n_err = sum(1 for r in results.values() for v in r["runs"].values() if "error" in v)
++  if n_err:
++    print(f"WARNING: {n_err} run(s) FAILED (ERROR rows above)", file=sys.stderr)
++  return 0
++
++
++if __name__ == "__main__":
++  sys.exit(main())
+diff --git a/nanodisco/pixelenvs.py b/nanodisco/pixelenvs.py
+index d05b349..8509fda 100644
+--- a/nanodisco/pixelenvs.py
++++ b/nanodisco/pixelenvs.py
+@@ -15,7 +15,12 @@ import gymnax
+ 
+ 
+ def make_env(name: str, batch: int, horizon: int = 20):
+-  env, params = gymnax.make(name)
++  try:
++    env, params = gymnax.make(name)
++  except Exception as ex:
++    # Loud, attributable failure (e.g. Seaquest-MinAtar / FrozenLake-misc are not
++    # registered in gymnax 0.0.9): callers must record an error row, not drop the env.
++    raise ValueError(f"env {name!r} unavailable in installed gymnax ({type(ex).__name__}: {ex})") from ex
+   obs0, state0 = env.reset(jax.random.PRNGKey(0), params)
+   flat_dim = int(obs0.size)
+   num_actions = int(env.num_actions)
+@@ -55,12 +60,16 @@ def make_env(name: str, batch: int, horizon: int = 20):
+   }
+ 
+ 
+-def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True):
+-  """Returns validation_fn(p) -> mean episode return over chunk, episodes counted on completion."""
++def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True, eval_seed=999):
++  """Returns validation_fn(p) -> mean episode return over chunk, episodes counted on completion.
++
++  eval_seed: PRNG seed of the evaluation stream (reset key = eval_seed, step keys
++  from eval_seed + 1).  Default 999 is the legacy fixed key, identical for every
++  training seed; pass a per-seed value for fresh eval keys (opt-in)."""
+   from nanodisco import agent as compact_agent
+   B = env["batch_size"]
+ 
+-  def eval_fn(agent_params, seed=999):
++  def eval_fn(agent_params, seed=eval_seed):
+     carry, obs = env["reset"](jax.random.PRNGKey(seed))
+     h = compact_agent.initial_state(B, hidden)
+ 
+@@ -91,5 +100,5 @@ def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True):
+   return jax.jit(eval_fn)
+ 
+ 
+-def make_greedy_eval(env, hidden, num_actions, chunk_steps=400):
+-  return make_probe_eval(env, hidden, num_actions, chunk_steps, greedy=True)
++def make_greedy_eval(env, hidden, num_actions, chunk_steps=400, eval_seed=999):
++  return make_probe_eval(env, hidden, num_actions, chunk_steps, greedy=True, eval_seed=eval_seed)
+diff --git a/nanodisco/rule_episodic.py b/nanodisco/rule_episodic.py
+index b57eae6..881cc59 100644
+--- a/nanodisco/rule_episodic.py
++++ b/nanodisco/rule_episodic.py
+@@ -126,6 +126,8 @@ KEY_EMA = False
+ import os as _os
+ CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
+ 
++_ARCH_RESTORE = None  # (CONTRAST_DIR, env snapshot) to restore before the next apply_artifact_arch
++
+ def apply_artifact_arch(art):
+   """Apply architecture flags stored in an artifact's meta/rule to module state.
+   Required because the contrast-direction scale lives in the traced computation:
+@@ -135,7 +137,21 @@ def apply_artifact_arch(art):
+   rule = art.get("rule", {}) if isinstance(art, dict) else {}
+   cd = meta.get("contrast_dir", rule.get("_contrast_dir") if isinstance(rule, dict) else None)
+   ds = meta.get("dirscale", rule.get("_dirscale") if isinstance(rule, dict) else None)
+-  global CONTRAST_DIR
++  global CONTRAST_DIR, _ARCH_RESTORE
++  # Undo whatever the PREVIOUS apply_artifact_arch call set, so flags from one
++  # artifact cannot leak into the next artifact benched in the same process
++  # (previously CONTRAST_DIR / ND_DIRSCALE were only ever set, never reset).
++  # Values set by the caller before any apply call are preserved.
++  if _ARCH_RESTORE is not None:
++    CONTRAST_DIR, prev_env = _ARCH_RESTORE
++    for k, v in prev_env.items():
++      if v is None:
++        os.environ.pop(k, None)
++      else:
++        os.environ[k] = v
++    _ARCH_RESTORE = None
++  if cd or ds:
++    _ARCH_RESTORE = (CONTRAST_DIR, {k: os.environ.get(k) for k in ("ND_CONTRAST_DIR", "ND_DIRSCALE")})
+   if cd:
+     CONTRAST_DIR = True
+     os.environ["ND_CONTRAST_DIR"] = "1"

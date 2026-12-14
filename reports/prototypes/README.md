@@ -32,6 +32,8 @@ Unless noted otherwise, every patch keeps legacy defaults: new behaviour is behi
 | LL5 | Discovery dispatch. A: rollout unroll=4. B: presample env noise (`mdps.make_env_step`). C1: reuse center validation for adversarial weights. C2: center+elite in one pop-2 call. C3: rule/agent as jit args (compile-cache hits across phases). | A/B/C1/C3 exact; C2 rounding-class | applied in sequence; **coordinator-verified bitwise** on a tiny adversarial CMA (`LL5/check_cma_bitwise.py`) | −46% kernels/gen (C1+C2); about −59% with A+B. A/B overlap LL2 P4/P1, so dedupe. Also: 21 wave scripts lack `compilecache.enable()`. |
 | LL6 | exact_auc fitness (`ND_FITNESS`, `ND_CATCH_W`); B (stride) and C (latemin) are objective changes | A exact; B/C semantic | applied | Pair with the R10 per-group z-score. |
 
+| B1 | Benchmark protocol A (opt-in: live envs, Neyman seeds, fresh CRN seed block per round, per-seed eval key, paired bootstrap table) + fixes: loud ERROR rows for unavailable envs, `run_bench` timer sync, `apply_artifact_arch` flag reset | default path exact | applied on ad7fa4c; legacy final_bench JSON byte-identical (agent); gen_final_table byte-identical on all 8 tags and CONTRAST_DIR-leak fix **coordinator-verified** (seq==fresh) | ×2.0 equal-power per R23; old timer inflated throughput ~2.8×. |
+
 Still pending: LL7, an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
 
 ## Suggested application order (exact first)
