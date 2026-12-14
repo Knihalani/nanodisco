@@ -1,0 +1,26 @@
+diff --git a/nanodisco/mdp_validate.py b/nanodisco/mdp_validate.py
+index 49cdd16..048a810 100644
+--- a/nanodisco/mdp_validate.py
++++ b/nanodisco/mdp_validate.py
+@@ -16,7 +16,9 @@ def zero_hidden_regret(agent_params, env, qtab, vtab, num_actions, hidden, strid
+   states=[]
+   for t in range(H):
+     for s in range(S):states.append((s,t))
+-  states=states[::stride]
++  # diagonal stride: (s+t)%stride==0 visits every state (at H/stride time indices)
++  # with the same row count; plain states[::stride] only ever saw s%stride==0.
++  states=[st for st in states if (st[0]+st[1])%stride==0]
+   st=jnp.array(states,dtype=jnp.int32)  # [N,2]
+   # evaluate independently for every MDP lane: [B*N,2]
+   n=len(states)
+@@ -40,7 +42,9 @@ def zero_hidden_regret_soft_hard(agent_params, env, qtab, vtab, num_actions, hid
+   states=[]
+   for t in range(H):
+     for s in range(S):states.append((s,t))
+-  states=states[::stride]
++  # diagonal stride: (s+t)%stride==0 visits every state (at H/stride time indices)
++  # with the same row count; plain states[::stride] only ever saw s%stride==0.
++  states=[st for st in states if (st[0]+st[1])%stride==0]
+   st=jnp.array(states,dtype=jnp.int32)
+   n=len(states)
+   stb=jnp.repeat(st[None,:,:],B,axis=0).reshape((-1,2))

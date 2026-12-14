@@ -1,0 +1,96 @@
+--- a/nanodisco/discovery/bench.py
++++ b/nanodisco/discovery/bench.py
+@@ -31,8 +31,7 @@
+   for B in batch_sizes:
+     env = mdps.init(B, num_states=16, num_actions=num_actions, horizon=horizon, obs_dim=16, seed=44)
+ 
+-    def env_step(rng, state, action):
+-      return mdps.step(rng, state, action, env)
++    env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
+     rm = rule_impl.initial_memory(12, B, **memconfig)
+     rng = jax.random.PRNGKey(0)
+     es, obs, _, _ = mdps.reset(rng, env)
+--- a/nanodisco/discovery/blackbox_catchfocus.py
++++ b/nanodisco/discovery/blackbox_catchfocus.py
+@@ -117,8 +117,7 @@
+       env.update({"batch_size": AB, "num_states": S, "num_actions": A, "horizon": H,
+                   "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
+ 
+-      def env_step(rng, state, action):
+-        return mdps.step(rng, state, action, env)
++      env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
+ 
+       def validation_fn(p):
+         soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, hidden, stride=4)
+--- a/nanodisco/discovery/blackbox_cma.py
++++ b/nanodisco/discovery/blackbox_cma.py
+@@ -19,7 +19,7 @@
+ from nanodisco import mdps, agent as compact_agent, meta_train
+ from nanodisco.core import Adam
+ 
+-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
++from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
+ 
+ HEAD_KEYS = ("pi_out", "pi_gain", "lr_scale", "pi_mem", "assoc_temp", "assoc_decay", "write_gate")
+ 
+@@ -125,12 +125,14 @@
+     else:
+       env["transition_probs"] = None; env["reward_noise"] = 0.0
+ 
+-    def env_step(rng, state, action):
+-      return mdps.step(rng, state, action, env)
++    env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
++
++    _soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, A, HID, stride=4)
++    _modal_returns = make_modal_returns(env, A, HID)
+ 
+     def validation_fn(p):
+-      soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
+-      mr = modal_returns(p, env, A, HID)
++      soft, hard = _soft_hard(p)
++      mr = _modal_returns(p)
+       modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr) / env["horizon"]
+       return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
+     finals, vals = meta_train.scan_online_inner_updates_adam_curve(
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -19,7 +19,7 @@
+ 
+ from nanodisco import mdps, agent as compact_agent, meta_train
+ from nanodisco.core import Adam
+-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
++from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
+ from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
+ from nanodisco.discovery.blackbox_cma import HEAD_KEYS
+ 
+@@ -156,12 +156,14 @@
+       env.update({"batch_size": B, "num_states": S, "num_actions": A, "horizon": H,
+                   "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
+ 
+-      def env_step(rng, state, action):
+-        return mdps.step(rng, state, action, env)
++      env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
++
++      _soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, A, HID, stride=4)
++      _modal_returns = make_modal_returns(env, A, HID)
+ 
+       def validation_fn(p):
+-        soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
+-        mr = modal_returns(p, env, A, HID)
++        soft, hard = _soft_hard(p)
++        mr = _modal_returns(p)
+         modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr) / env["horizon"]
+         return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
+       finals, vals = meta_train.scan_online_inner_updates_adam_curve(
+--- a/nanodisco/discovery/oracle_bootstrap.py
++++ b/nanodisco/discovery/oracle_bootstrap.py
+@@ -38,8 +38,7 @@
+   B = env["batch_size"]; T = horizon; A = env["num_actions"]
+   HID = int(agent_params["gru_h"]["w"].shape[0])
+ 
+-  def env_step(rng, state, action):
+-    return mdps.step(rng, state, action, env)
++  env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
+ 
+   def rollout(ap, rng):
+     es, obs, _, _ = mdps.reset(rng, env)

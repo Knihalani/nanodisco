@@ -1,0 +1,77 @@
+diff --git a/nanodisco/discovery/blackbox_catchfocus.py b/nanodisco/discovery/blackbox_catchfocus.py
+index 6ca401e..f390aa6 100644
+--- a/nanodisco/discovery/blackbox_catchfocus.py
++++ b/nanodisco/discovery/blackbox_catchfocus.py
+@@ -45,7 +45,7 @@ def catch_greedy_eval(p, hidden, episodes=48):
+
+
+ def strict_aggregate(vals):
+-  late = vals[-8:]
++  late = meta_train.recorded_points(vals, 5)[-8:]
+   finite = jnp.isfinite(late)
+   latemin = jnp.min(jnp.where(finite, late, -1.0))
+   return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+diff --git a/nanodisco/discovery/blackbox_cma.py b/nanodisco/discovery/blackbox_cma.py
+index 656fc61..ba70369 100644
+--- a/nanodisco/discovery/blackbox_cma.py
++++ b/nanodisco/discovery/blackbox_cma.py
+@@ -138,7 +138,7 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
+         validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+         rule_impl=rule_impl, validation_stride=5)
+     if strict:
+-      late = vals[-8:]
++      late = meta_train.recorded_points(vals, 5)[-8:]
+       finite = jnp.isfinite(late)
+       latemin = jnp.min(jnp.where(finite, late, -1.0))
+       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+diff --git a/nanodisco/discovery/blackbox_groups.py b/nanodisco/discovery/blackbox_groups.py
+index ed0d8f4..9cce508 100644
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -168,7 +168,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+           ap, os0, rp, rm, env_step, es, obs, h0, rngs, A, HID, 1e-2,
+           validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+           rule_impl=rule_impl, validation_stride=5)
+-      late = vals[-8:]
++      late = meta_train.recorded_points(vals, 5)[-8:]
+       finite = jnp.isfinite(late)
+       latemin = jnp.min(jnp.where(finite, late, -1.0))
+       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+@@ -224,7 +224,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+           cap, os0, rp, crm, env_step, es, obs, h0, rngs, CA, 64, 1e-2,
+           validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+           rule_impl=rule_impl, validation_stride=5)
+-      late = vals[-8:]
++      late = meta_train.recorded_points(vals, 5)[-8:]
+       finite = jnp.isfinite(late)
+       latemin = jnp.min(jnp.where(finite, late, -1.0))
+       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+@@ -288,7 +288,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+               pap, os0, rp, prm, env_step, carry, obs, h0, rngs, PA, 64, 1e-2,
+               validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+               rule_impl=rule_impl, validation_stride=10)
+-          late = vals[-6:]
++          late = meta_train.recorded_points(vals, 10)[-6:]
+           finite = jnp.isfinite(late)
+           latemin = jnp.min(jnp.where(finite, late, 0.0))
+           rawrate = 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-15:]) + 0.40 * latemin
+diff --git a/nanodisco/meta_train.py b/nanodisco/meta_train.py
+index ebdc193..b780239 100644
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -180,6 +180,15 @@ def scan_online_inner_updates_adam(agent_params, opt_state, rule_params, rule_me
+   return jax.lax.scan(step, init, rngs)[0]
+
+
++def recorded_points(vals, stride: int):
++  """The entries of a strided validation curve that were actually evaluated
++  (step % stride == 0, plus the final step), in order.  Indexing is static.
++  vals[-n:] on the raw curve is mostly NaN placeholders when stride > 1."""
++  n = vals.shape[0]
++  idx = sorted(set(range(0, n, stride)) | {n - 1})
++  return vals[jnp.array(idx, dtype=jnp.int32)]
++
++
+ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, rule_memory,
+                                          env_step_impl, env_state, obs, agent_state, rngs,
+                                          num_actions: int, hidden: int, inner_lr: float,

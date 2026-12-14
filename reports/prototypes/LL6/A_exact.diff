@@ -1,0 +1,71 @@
+diff --git a/nanodisco/mdp_validate.py b/nanodisco/mdp_validate.py
+index c866798..49cdd16 100644
+--- a/nanodisco/mdp_validate.py
++++ b/nanodisco/mdp_validate.py
+@@ -82,3 +82,66 @@ def modal_returns(agent_params, env, num_actions, hidden, gamma=0.99, rng=None):
+     total=total+(gamma**t)*rew
+     state=jnp.stack([ns,state[:,1]+1],axis=-1)
+   return total.reshape((B,S))
++
++
++# ---------------------------------------------------------------------------
++# Exact softmax-policy regret (ND_FITNESS=exact_auc).  semantic-by-design.
++#
++# The zero-hidden policy pi_t(a|s) = softmax(logits(embed[s], t/(H-1), h=0)) is
++# evaluated exactly on the known finite-horizon model (P, R, gamma) by backward
++# induction:  V_H = 0;  Q_t = R + gamma * P V_{t+1};  V_t = sum_a pi_t Q_t.
++# Regret is V*_t(s) - V^pi_t(s) over EVERY (lane, t, s), normalised by the
++# remaining horizon H-t so every time index is a per-step regret (same scale as
++# the one-step soft regret).  No state subsampling, so no stride aliasing.
++# Cost per validation point: one batched policy-only forward over B*H*S rows
++# (zero hidden => no recurrence) + H matvecs of [B, S*A, S] x [B, S].
++# ---------------------------------------------------------------------------
++
++def zero_hidden_policy_all(agent_params, env, num_actions, hidden):
++  """Zero-hidden softmax policy for every (lane, t, s): [B, H, S, A].
++
++  Policy-only path (cell + policy_logits): same logits as compact_agent.forward
++  but skips the y/z/key heads that the regret never reads."""
++  B = env['batch_size']; S = env['num_states']; H = env['horizon']
++  emb = env['embed']                                            # [B, S, D]
++  tf = (jnp.arange(H, dtype=jnp.float32) / jnp.maximum(1, H - 1))
++  obs = jnp.concatenate([
++      jnp.broadcast_to(emb[:, None], (B, H, S, emb.shape[-1])),
++      jnp.broadcast_to(tf[None, :, None, None], (B, H, S, 1))], axis=-1)
++  obs = obs.reshape((B * H * S, -1))
++  h0 = compact_agent.initial_state(B * H * S, hidden)
++  x, h = compact_agent.cell(agent_params, h0, obs)
++  logits = compact_agent.policy_logits(agent_params, x, h, num_actions)
++  return jax.nn.softmax(logits, axis=-1).reshape((B, H, S, num_actions))
++
++
++def policy_values(probs, P, R, gamma=0.99):
++  """Exact finite-horizon V^pi: probs [B,H,S,A], P [B,S,A,S'], R [B,S,A] -> [B,H,S]."""
++  B, H, S, A = probs.shape
++  Pf = P.reshape((B, S * A, S))
++
++  def back(v_next, pi_t):
++    q = R + gamma * jnp.einsum('bkn,bn->bk', Pf, v_next).reshape((B, S, A))
++    v = jnp.sum(pi_t * q, axis=-1)
++    return v, v
++  # V_H = 0, so Q_{H-1} = R (the gamma*P@0 term is exactly zero).
++  _, vs = jax.lax.scan(back, jnp.zeros((B, S), P.dtype), jnp.swapaxes(probs, 0, 1), reverse=True)
++  return jnp.swapaxes(vs, 0, 1)
++
++
++def exact_policy_regret(agent_params, env, vtab, num_actions, hidden, gamma=0.99, probs=None):
++  """Mean over all (lane, t, s) of (V*_t(s) - V^pi_t(s)) / (H - t).  >= 0."""
++  if probs is None:
++    probs = zero_hidden_policy_all(agent_params, env, num_actions, hidden)
++  H = env['horizon']
++  vpi = policy_values(probs, env['transition_probs'], env['reward'], gamma)
++  remaining = (H - jnp.arange(H, dtype=jnp.float32))[None, :, None]
++  return jnp.mean((jnp.asarray(vtab) - vpi) / remaining)
++
++
++def all_states_soft_hard(probs, qtab, vtab):
++  """One-step soft/hard action-value regret over ALL (lane,t,s) from shared probs."""
++  q = jnp.asarray(qtab); v = jnp.asarray(vtab)
++  soft = jnp.sum(probs * (v[..., None] - q), axis=-1)
++  hard = v - jnp.take_along_axis(q, jnp.argmax(probs, axis=-1)[..., None], axis=-1)[..., 0]
++  return jnp.mean(soft), jnp.mean(hard)

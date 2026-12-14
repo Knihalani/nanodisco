@@ -1,0 +1,33 @@
+# Prototype patches (round 2, 2026-12-14)
+
+These are prototype diffs produced by the throughput/discovery-quality analysis agents, collected and checked by the coordinating session. **None of them is applied to the code yet.** They are archived here so they outlive the scratch containers. The T4 confirmation run and the implementation phase consume them. Each one is checked against base commit `9d056a9` (the commit before this directory was added).
+
+Unless noted otherwise, every patch keeps legacy defaults: new behaviour is behind kwargs, environment flags or new files, and the default path is bitwise identical to HEAD. Per-experiment reports are in `summaries/`, and `SHA256SUMS` lists the checksums of the patch files.
+
+## Status legend
+- **applied**: `git apply` (plain, no `--recount`) succeeds on `9d056a9`.
+- **bitwise-verified**: the coordinator re-ran an exactness check locally, not just the sending agent.
+
+## Index
+
+| ID | What | Class | Status | Notes |
+|---|---|---|---|---|
+| P1a | Exact generation engine (`blackbox_cma` / `blackbox_groups`: `trace`, `exact_engine`, `batch_val_evals`) | exact | applied; agent-verified bitwise | Conflicts with LL2/P6_C12 in the drivers. |
+| P1b | Objective fixes: `late_mode`, `term_norm`, `family_rotation`, `agent_init=per_scenario`, `adv_scale_invariant`; new `discovery/objective.py` | semantic (flag-gated) | applied; syntax OK | Current objective's test-retest rho is -0.013 ± 0.06; the recommended combo gives 0.269 ± 0.039. Conflicts with P2 (both add `family_rotation`). |
+| P1c | K150, 5-group wave gate (fail-closed), plus a paired validation server | tooling | applied; sha matches sender (7bdd9b18…) | `bench/wave_gate.py`, `bench/validation_server.py`, `bench/gate_adopt.sh` (needs mode 755). |
+| P2 | Fidelity reallocation (`train_scen_per_group`, `train_inner_steps`, successive halving with exact resume, `guard_every`) and `meta_train` `step_offset` / `total_steps` | semantic (flag-gated) | applied; sha matches sender (4f6b41e4…) | 9 scen × K100 gives about 1.25x selection gain at equal compute (low confidence). The tools `collect_curves.py` and `analyze.py` are for the T4 fidelity study. |
+| P3 | Outer optimizers (RidgeTR, SNES, SepCMA, antithetic sampling, EvalDB) | semantic (opt-in) | applied; `bench/test_outer_opt.py` all pass | Not better than CMA at reduced scale. |
+| P4 | Single shared read (RA1) and glue-byte cuts in `rule_episodic` | exact (flag) | applied | Conflicts with LL1. |
+| P5 | Brax solver loop modes (`brax_fast.py`, `NANODISCO_BRAX_LS`), compile-once `cont_evaluate`, `NANODISCO_WIDE` | exact for `while` | applied | Pins mujoco==3.3.7 / mujoco-mjx==3.3.7. |
+| P6 | Compile-once deploy suite (`nanodisco/suite.py`) and vmapped seeds | exact (default) / `ND_SUITE_FAST` (not exact) | applied; sha matches sender (df3e2cc3…) | 1.53–1.67x; 2.45x with 3 workers. |
+| P7 | Native MinAtar (`minatar_fast.py`) and its check | exact vs the gymnax version used | files only | Production used gymnax 1.x; do NOT pin 0.0.9 (SpaceInvaders differs). |
+| T4P | `bench/t4_confirm.py`: one-shot T4 confirmation suite | tooling | applied; `--dry-run` OK (17 checks, about 89 T4-min) | Set `T4C_UNROLL_VALUES=1,4` and `T4C_DISCO_NEW_KW` after integration. |
+| LL1 | `rule_episodic` hot path: WKQ, COLSCATTER, NOV, PROJ (`ND_*` flags) | exact | applied | +8–13% CPU. Conflicts with P4. |
+| LL2 | Discrete inner loop, P1–P6 (env RNG hoist, validation hoist, GRU bwd broadcast, rollout unroll, eval_pg, drivers) plus optional fused-xgemm (rounding) | exact (P1–P6) | applied in sequence; coordinator `perf_gate --quality-only` PASS | −24.7% kernels. |
+| LL4 | Continuous system, steps 1–7 (A, BC, D, F, H, I, V) | A/F/V exact; others rounding | applied in sequence; coordinator gate PASS; cont_bptt meta-gradient check cos 1.0, rel 1e-7 | +8% (B32) / +14% (B128); −18% bytes. |
+| LL6 | exact_auc fitness (`ND_FITNESS`, `ND_CATCH_W`); B (stride) and C (latemin) are objective changes | A exact; B/C semantic | applied | Pair with the R10 per-group z-score. |
+
+Still pending: LL3, LL5, LL7, S2-C, S3-2, S4-0, an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
+
+## Suggested application order (exact first)
+P1a → LL2 P1–P6 → LL1 1–4 → LL4 1–7 → P6 → P5 (`while` mode) → T4P → P1c → objective/allocation flags (P1b + P2, merged) → LL6.

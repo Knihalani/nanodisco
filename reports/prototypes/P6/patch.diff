@@ -1,0 +1,554 @@
+diff --git a/bench/final_bench.py b/bench/final_bench.py
+index 860a181..5e1322f 100644
+--- a/bench/final_bench.py
++++ b/bench/final_bench.py
+@@ -1,5 +1,5 @@
+ """Final breadth benchmark: all envs x seeds for one artifact. JSON + table output."""
+-import sys, json, time
++import sys, os, json, time
+ sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+ sys.path.insert(0, "/home/ubuntu/repos/nanodisco/bench")
+ import nanodisco.compilecache as _cc
+@@ -18,7 +18,37 @@ art = sys.argv[1]
+ tag = sys.argv[2]
+ nseeds = int(sys.argv[3]) if len(sys.argv) > 3 else 3
+ out = {}
+-for env in ENVS:
++LEGACY = os.environ.get("ND_LEGACY_BENCH", "0") == "1"  # 1 = original per-seed run_bench loop
++if not LEGACY:
++    # compile-once suite path (nanodisco/suite.py): one program per env for all seeds,
++    # batched validation, ND_SUITE_WORKERS envs in flight.  Bitwise == legacy on CPU
++    # unless ND_SUITE_FAST=1 (rule-as-argument + vmapped seeds, for GPU).
++    import threading
++    from nanodisco import suite
++    lock, timings, T0 = threading.Lock(), [], time.time()
++
++    def record(env, res):
++        with lock:
++            if isinstance(res, Exception):
++                print(f"FAIL {env}: {type(res).__name__} {str(res)[:100]}", flush=True)
++                for seed in range(nseeds):
++                    out[f"{env}|{seed}"] = {"error": str(res)[:100]}
++            else:
++                t = next((t for t in timings if t["env"] == env), {})
++                wall = (t.get("compile_s", 0.0) + t.get("exec_s", 0.0)) / nseeds
++                for seed, r in enumerate(res):
++                    vals = [v for _, v, _ in r["curve_interactions_greedyreturn"]]
++                    fin = float(sum(vals[-4:]) / 4)
++                    out[f"{env}|{seed}"] = {"final": fin, "peak": float(max(vals)), "wall": wall,
++                                            "tput": r.get("throughput_trans_s")}
++                    print(f"{env} s{seed}: final {fin:.4f} peak {max(vals):.4f} wall {wall:.0f}s (amortised)", flush=True)
++            json.dump(out, open(f"bench/finalbench_{tag}.json", "w"))
++
++    suite.run_suite(ENVS, art, seeds=range(nseeds), workers=int(os.environ.get("ND_SUITE_WORKERS", "2")),
++                    on_result=record, inner_steps=400, timings=timings,
++                    exact=os.environ.get("ND_SUITE_FAST", "0") != "1")
++    print(f"suite wall {time.time() - T0:.0f}s", flush=True)
++for env in (ENVS if LEGACY else []):
+     for seed in range(nseeds):
+         key = f"{env}|{seed}"
+         try:
+diff --git a/bench/pixel_multiseed.py b/bench/pixel_multiseed.py
+index 9bab254..794c8a1 100644
+--- a/bench/pixel_multiseed.py
++++ b/bench/pixel_multiseed.py
+@@ -1,18 +1,26 @@
+ """Multi-seed pixel rebench with full curves — one env per process invocation."""
+-import sys, json, time
++import sys, os, json, time
+ sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+ sys.path.insert(0, "/home/ubuntu/repos/nanodisco/bench")
+ import nanodisco.compilecache as _cc
+ _cc.enable()
+ from nanodisco_pixel_bench import run_bench
++from nanodisco.suite import run_bench_seeds
+ 
+ env_name = sys.argv[1]
+ artifact = sys.argv[2] if len(sys.argv) > 2 else "artifacts/nanodisco_rule_v3_adv.pkl"
+ nseeds = int(sys.argv[3]) if len(sys.argv) > 3 else 8
+ out = {}
+-for seed in range(nseeds):
+-  r = run_bench(env_name, artifact=artifact, inner_steps=400, seed=seed)
+-  out[seed] = r
+-  print(f"{env_name} seed {seed}: final {r['final_greedy']:.4f} wall {r['wall_time_s']:.1f}s tput {r['throughput_trans_s']:.0f}", flush=True)
++if os.environ.get("ND_LEGACY_BENCH", "0") == "1":
++  for seed in range(nseeds):
++    r = run_bench(env_name, artifact=artifact, inner_steps=400, seed=seed)
++    out[seed] = r
++    print(f"{env_name} seed {seed}: final {r['final_greedy']:.4f} wall {r['wall_time_s']:.1f}s tput {r['throughput_trans_s']:.0f}", flush=True)
++else:
++  # compile-once suite path: all seeds in one program (wall_time_s amortised)
++  for seed, r in enumerate(run_bench_seeds(env_name, artifact=artifact, seeds=tuple(range(nseeds)), inner_steps=400,
++                                                exact=os.environ.get("ND_SUITE_FAST", "0") != "1")):
++    out[seed] = r
++    print(f"{env_name} seed {seed}: final {r['final_greedy']:.4f} wall {r['wall_time_s']:.1f}s tput {r['throughput_trans_s']:.0f}", flush=True)
+ json.dump(out, open(f"bench/pixel_ms_{env_name}.json", "w"))
+ print("DONE", env_name, flush=True)
+diff --git a/nanodisco/deploy.py b/nanodisco/deploy.py
+index 9038ef8..5bc32a7 100644
+--- a/nanodisco/deploy.py
++++ b/nanodisco/deploy.py
+@@ -36,7 +36,13 @@ def make_inner_trainer(artifact, env_step, num_actions, obs_agent="default",
+   if memory_overrides:
+     memconfig.update(memory_overrides)
+ 
+-  def run(batch_size, horizon, inner_steps, es, obs, rngs, memconfig=memconfig):
++  def run(batch_size, horizon, inner_steps, es, obs, rngs, memconfig=memconfig, rule_params=None,
++          agent_params=None):
++    # Pass rule_params / agent_params as (jit) ARGUMENTS to reuse one compiled
++    # program across artifacts and seeds; the defaults close over the artifact's
++    # values, which inlines them as constants (one compile per artifact).
++    rp = artifact["rule"] if rule_params is None else rule_params
++    ap0 = artifact["agents"][obs_agent] if agent_params is None else agent_params
+     rm = rule_mod.initial_memory(12, batch_size, **memconfig)
+     h0 = compact_agent.initial_state(batch_size, hidden)
+     if validation_fn is not None:
+diff --git a/nanodisco/meta_train.py b/nanodisco/meta_train.py
+index ebdc193..b82970a 100644
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -241,6 +241,55 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
+   return jax.lax.scan(step, init, (rngs, indices))
+ 
+ 
++def validation_indices(inner_steps: int, validation_stride: int):
++  """Static update indices at which the *_curve scans emit a (non-NaN) validation score."""
++  return [i for i in range(inner_steps) if i % validation_stride == 0 or i == inner_steps - 1]
++
++
++def scan_online_inner_updates_adam_snapshots(agent_params, opt_state, rule_params, rule_memory,
++                                             env_step_impl, env_state, obs, agent_state, rngs,
++                                             num_actions: int, hidden: int, inner_lr: float,
++                                             pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
++                                             rule_impl=None, validation_stride: int = 1):
++  """Training half of scan_online_inner_updates_adam_curve without in-loop validation.
++
++  Instead of a lax.cond(validate) inside the scan, the agent parameters at every
++  validation index are written into a carried snapshot buffer (row V is a dump
++  row for non-validation steps), so the caller can score ALL snapshots with one
++  batched (vmapped) evaluation after the scan.  Same update arithmetic as the
++  curve scan (fast path, Adam without frozen-leaf skipping), so snapshot k equals
++  the p that the curve scan validates at validation_indices(...)[k].
++  Returns (final_carry, snapshots) with snapshots leaves shaped [V, ...].
++  """
++  rule_impl = rule_impl or nano_rule
++  if not _use_fast_path(rule_impl, False):
++    raise ValueError("snapshot scan supports the inner_backprop=False fast path only")
++  n = rngs.shape[0]
++  vidx = validation_indices(n, validation_stride)
++  slot_of = [len(vidx)] * n
++  for k, i in enumerate(vidx):
++    slot_of[i] = k
++  slot_of = jnp.asarray(slot_of, dtype=jnp.int32)
++  snaps = jax.tree.map(lambda x: jnp.zeros((len(vidx) + 1,) + x.shape, x.dtype), agent_params)
++  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory, snaps)
++
++  def step(carry, scan_input):
++    step_rngs, slot = scan_input
++    p, opt_state, env_state, obs, h, memory, snaps = carry
++    _, grads, (new_env_state, new_obs, new_h, new_memory) = _rollout_then_grad(
++        p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
++        num_actions, rule_impl, pi_cost, y_cost, z_cost)
++    eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
++    grads = compact_agent.freeze_key_grads(grads)
++    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
++    snaps = jax.tree.map(lambda b, x: jax.lax.dynamic_update_index_in_dim(b, x, slot, 0), snaps, p)
++    return (p, opt_state, new_env_state, new_obs, new_h, new_memory, snaps), None
++
++  final, _ = jax.lax.scan(step, init, (rngs, slot_of))
++  snaps = jax.tree.map(lambda b: b[:-1], final[-1])
++  return final[:-1], snaps
++
++
+ def scan_online_inner_updates_adam_curve_vec(agent_params, opt_state, rule_params, rule_memory,
+                                          env_step_impl, env_state, obs, agent_state, rngs,
+                                          num_actions: int, hidden: int, inner_lr: float,
+diff --git a/nanodisco/pixelenvs.py b/nanodisco/pixelenvs.py
+index d05b349..2871947 100644
+--- a/nanodisco/pixelenvs.py
++++ b/nanodisco/pixelenvs.py
+@@ -9,41 +9,94 @@ only — the phase clock cycles independently and does not force termination).
+ 
+ from __future__ import annotations
+ 
++import copy
++
+ import jax
+ import jax.numpy as jnp
+ import gymnax
+ 
+ 
+-def make_env(name: str, batch: int, horizon: int = 20):
+-  env, params = gymnax.make(name)
++# Large per-env data tables (gymnax MNISTBandit holds ~47 MB of images as object
++# attributes).  Closed over, they become HLO constants that bloat compilation;
++# make_env exposes them as env["tables"] so jitted programs can take them as
++# ARGUMENTS and rebuild reset/step with env["bind"](tables) inside the trace.
++_TABLE_ATTRS = ("images", "labels")
++
++
++def make_env(name: str, batch: int, horizon: int = 20, reset_cond: bool = False,
++             reset_axes: tuple = (), _gymnax_env=None):
++  """Batched auto-resetting env adapter.
++
++  reset_cond: perform gymnax's auto-reset with a batch-level
++    lax.cond(any(done)) instead of computing reset_env for every lane every step
++    (bitwise identical: same key split, same select).  reset_axes names vmap
++    axes (vmap(..., axis_name=...)) the caller maps this env over; the predicate
++    is reduced across them so the cond stays a real branch under vmap.
++  """
++  if _gymnax_env is None:
++    env, params = gymnax.make(name)
++  else:
++    env, params = _gymnax_env
+   obs0, state0 = env.reset(jax.random.PRNGKey(0), params)
+   flat_dim = int(obs0.size)
+   num_actions = int(env.num_actions)
++  tables = {a: getattr(env, a) for a in _TABLE_ATTRS if hasattr(env, a) and hasattr(getattr(env, a), "shape")}
+ 
+   def augment(obs, phase):
+     flat = obs.reshape((batch, -1)).astype(jnp.float32)
+     return jnp.concatenate([flat, phase[:, None]], axis=-1)
+ 
+-  def reset(rng):
+-    keys = jax.random.split(rng, batch)
+-    obs, state = jax.vmap(lambda k: env.reset(k, params))(keys)
+-    phase = jnp.zeros((batch,), dtype=jnp.float32)
+-    return (state, phase), augment(obs, phase)
+-
+-  def step(rng, carry, action):
+-    state, phase = carry
+-    keys = jax.random.split(rng, batch)
+-    step_out = jax.vmap(
+-        lambda k, s, a: env.step(k, s, a, params))(keys, state, action)
+-    if len(step_out) == 6:
+-      obs, new_state, reward, terminated, truncated, info = step_out
+-      done = terminated | truncated
+-    else:
+-      obs, new_state, reward, done, info = step_out
+-    new_phase = jnp.mod(phase + 1.0 / horizon, 1.0)
+-    new_phase = jnp.where(done, jnp.zeros_like(phase), new_phase)
+-    return (new_state, new_phase), augment(obs, new_phase), reward.astype(jnp.float32), done
+-
++  def build(e):
++    def reset(rng):
++      keys = jax.random.split(rng, batch)
++      obs, state = jax.vmap(lambda k: e.reset(k, params))(keys)
++      phase = jnp.zeros((batch,), dtype=jnp.float32)
++      return (state, phase), augment(obs, phase)
++
++    def gym_step(keys, state, action):
++      if not reset_cond:
++        return jax.vmap(lambda k, s, a: e.step(k, s, a, params))(keys, state, action)
++      # == gymnax Environment.step, with the reset gated on any lane terminating.
++      ks = jax.vmap(jax.random.split)(keys)
++      key_step, key_reset = ks[:, 0], ks[:, 1]
++      obs_st, state_st, reward, done, info = jax.vmap(
++          lambda k, s, a: e.step_env(k, s, a, params))(key_step, state, action)
++      pred = jnp.any(done)
++      if reset_axes:
++        pred = jax.lax.psum(pred.astype(jnp.int32), reset_axes) > 0
++
++      def do_reset(_):
++        obs_re, state_re = jax.vmap(lambda k: e.reset_env(k, params))(key_reset)
++        sel = lambda x, y: jax.vmap(jax.lax.select)(done, x, y)
++        return jax.tree.map(sel, state_re, state_st), sel(obs_re, obs_st)
++
++      state_o, obs_o = jax.lax.cond(pred, do_reset, lambda _: (state_st, obs_st), None)
++      return obs_o, state_o, reward, done, info
++
++    def step(rng, carry, action):
++      state, phase = carry
++      keys = jax.random.split(rng, batch)
++      step_out = gym_step(keys, state, action)
++      if len(step_out) == 6:
++        obs, new_state, reward, terminated, truncated, info = step_out
++        done = terminated | truncated
++      else:
++        obs, new_state, reward, done, info = step_out
++      new_phase = jnp.mod(phase + 1.0 / horizon, 1.0)
++      new_phase = jnp.where(done, jnp.zeros_like(phase), new_phase)
++      return (new_state, new_phase), augment(obs, new_phase), reward.astype(jnp.float32), done
++    return reset, step
++
++  def bind(new_tables):
++    """(reset, step) reading data tables from `new_tables` (e.g. jit arguments)."""
++    if not tables:
++      return build(env)
++    e = copy.copy(env)
++    for a, v in new_tables.items():
++      setattr(e, a, v)
++    return build(e)
++
++  reset, step = build(env)
+   return {
+       "name": name,
+       "batch_size": batch,
+@@ -52,11 +105,19 @@ def make_env(name: str, batch: int, horizon: int = 20):
+       "horizon": horizon,
+       "reset": reset,
+       "step": step,
++      "tables": tables,
++      "bind": bind,
++      "gymnax": (env, params),
+   }
+ 
+ 
+ def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True):
+   """Returns validation_fn(p) -> mean episode return over chunk, episodes counted on completion."""
++  return jax.jit(probe_eval_fn(env, hidden, num_actions, chunk_steps, greedy))
++
++
++def probe_eval_fn(env, hidden, num_actions, chunk_steps=400, greedy=True):
++  """Un-jitted make_probe_eval body (for embedding/vmapping inside a larger program)."""
+   from nanodisco import agent as compact_agent
+   B = env["batch_size"]
+ 
+@@ -88,7 +149,7 @@ def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True):
+     rate = jnp.sum(tot_rew) / (B * chunk_steps)
+     return rate + 0.0 * ep_ret
+ 
+-  return jax.jit(eval_fn)
++  return eval_fn
+ 
+ 
+ def make_greedy_eval(env, hidden, num_actions, chunk_steps=400):
+diff --git a/nanodisco/suite.py b/nanodisco/suite.py
+new file mode 100644
+index 0000000..80dd5b9
+--- /dev/null
++++ b/nanodisco/suite.py
+@@ -0,0 +1,233 @@
++"""Compile-once deployment benchmark suite (multi-seed, batched validation).
++
++Drop-in replacement for looping bench/nanodisco_pixel_bench.run_bench over seeds
++and artifacts.  Per (env, shape, architecture flags) ONE jitted program is built
++and cached at module level; everything that varies between calls is an argument:
++
++  * rule params (P1, exact=False): array leaves are jit arguments; only
++    non-array artifact flags (e.g. _contrast_dir / _dirscale) are static and
++    part of the cache key, so artifacts of one architecture share a program.
++  * seeds (P3): per-seed initial agent/memory/env state and RNG streams are
++    built exactly as run_bench builds them (eagerly), stacked, and run inside
++    the one program (lax.map when exact, vmap axis "seed" otherwise).
++  * validation (P2): the inner scan only snapshots params at the validation
++    indices; ONE vmapped greedy evaluation scores all (seed, snapshot) pairs
++    after the scan.  No lax.cond in the training loop.
++  * env data tables (MNISTBandit images/labels, ~47 MB) are arguments, not
++    HLO constants.
++  * reset_cond (default "auto"): gymnax auto-reset behind a batch-level
++    lax.cond(any(done)) instead of reset_env on every lane every step
++    (skipped for float-physics classic-control envs, see CONTINUOUS_DYNAMICS).
++  * exact=True (default) closes over the rule and maps seeds sequentially,
++    which is bitwise identical to the legacy per-seed run_bench on CPU;
++    exact=False is the rule-as-argument / vmapped-seed path for GPU.
++"""
++from __future__ import annotations
++
++import hashlib
++import os
++import pickle
++import time
++
++import numpy as np
++import jax
++import jax.numpy as jnp
++
++from nanodisco import agent as compact_agent, meta_train, pixelenvs, rule_episodic
++from nanodisco.core import Adam
++
++_ENVS = {}
++_PROGRAMS = {}
++_COMPILED = {}
++_STATS = {"compiles": 0, "compile_s": 0.0}
++# gymnax envs with float physics: reset_cond="auto" keeps the legacy per-lane
++# select there (cond-gated reset is not bitwise for Acrobot-v1 on CPU).
++CONTINUOUS_DYNAMICS = frozenset({"CartPole-v1", "Acrobot-v1", "MountainCar-v0", "MountainCarContinuous-v0",
++                                 "Pendulum-v1"})
++
++
++def _is_array(x):
++  return isinstance(x, (jax.Array, np.ndarray)) or hasattr(x, "shape")
++
++
++def split_rule(rp):
++  """(array leaves as a dict pytree, hashable tuple of static non-array entries)."""
++  dyn, static = {}, []
++  for k, v in rp.items():
++    if isinstance(v, dict) or _is_array(v):
++      dyn[k] = v
++    else:
++      static.append((k, v))
++  return dyn, tuple(sorted(static))
++
++
++def _arch_flags():
++  re = rule_episodic
++  return (re.TOPK, re.ACCUM_WRITE, re.ITER_READS, re.KEY_EMA, re.CONTRAST_DIR,
++          os.environ.get("ND_DIRSCALE", "1.0"))
++
++
++def _gym(env_name):
++  if env_name not in _ENVS:
++    import gymnax
++    _ENVS[env_name] = gymnax.make(env_name)
++  return _ENVS[env_name]
++
++
++def _fingerprint(tree):
++  h = hashlib.sha1()
++  for x in jax.tree.leaves(tree):
++    a = np.asarray(x)
++    h.update(str((a.shape, a.dtype)).encode()); h.update(a.tobytes())
++  return h.hexdigest()
++
++
++def _program(env_name, batch, horizon, inner_steps, eval_stride, hidden, static_rule, reset_cond,
++             key_cfg, exact_rule=None, val_chunk=400):
++  """One jitted suite program per env/shape/architecture.
++
++  exact_rule=None (fast mode): rule arrays are arguments (compile once, reuse
++    across artifacts) and seeds are vmapped.
++  exact_rule=<rule arrays> (exact mode): rule arrays are closed over as
++    constants and seeds run through lax.map, reproducing the legacy per-seed
++    run_bench numerics bitwise on CPU (XLA constant-folds rule expressions and
++    vmap batching changes kernel choice; both perturb float rounding, which the
++    chaotic inner RL amplifies).  Still one compile per (env, artifact) for all
++    seeds, and batched snapshot validation.
++  """
++  fp = None if exact_rule is None else _fingerprint(exact_rule)
++  key = (env_name, batch, horizon, inner_steps, eval_stride, hidden, static_rule, reset_cond, key_cfg,
++         val_chunk, fp, _arch_flags())
++  if key in _PROGRAMS:
++    return _PROGRAMS[key]
++  exact = exact_rule is not None
++  g = _gym(env_name)
++  tenv = pixelenvs.make_env(env_name, batch, horizon, reset_cond=reset_cond,
++                            reset_axes=() if exact else ("seed",), _gymnax_env=g)
++  eenv = pixelenvs.make_env(env_name, 32, horizon, reset_cond=reset_cond,
++                            reset_axes=("snap",) if exact else ("seed", "snap"), _gymnax_env=g)
++  A = tenv["num_actions"]
++  static_rule = dict(static_rule)
++
++  def train_one(rule_dyn, tables, agent, mem, carry, obs, h, rngs):
++    _, step = tenv["bind"](tables)
++    rp = dict(rule_dyn) | static_rule
++    _, snaps = meta_train.scan_online_inner_updates_adam_snapshots(
++        agent, Adam.init(agent), rp, mem, step, carry, obs, h, rngs, A, hidden, 1e-2,
++        y_cost=0.0, z_cost=0.0, rule_impl=rule_episodic, validation_stride=eval_stride)
++    return snaps
++
++  def program(rule_dyn, tables, agent, mem, carry, obs, h, rngs):
++    reset, step = eenv["bind"](tables)
++    ev = pixelenvs.probe_eval_fn(dict(eenv, reset=reset, step=step), hidden, A, val_chunk, greedy=True)
++    per_seed = lambda s: jax.vmap(ev, axis_name="snap")(s)
++    if exact:
++      snaps = jax.lax.map(lambda xs: train_one(exact_rule, tables, *xs), (agent, mem, carry, obs, h, rngs))
++      return jax.lax.map(per_seed, snaps)
++    snaps = jax.vmap(train_one, in_axes=(None, None, 0, 0, 0, 0, 0, 0), axis_name="seed")(
++        rule_dyn, tables, agent, mem, carry, obs, h, rngs)
++    return jax.vmap(per_seed, axis_name="seed")(snaps)
++
++  prog = jax.jit(program)
++  _PROGRAMS[key] = (prog, tenv, eenv)
++  return _PROGRAMS[key]
++
++
++def _seed_inputs(tenv, seed, inner_steps, batch, horizon, hidden, memconfig, key_src, key_center):
++  """Exactly the per-seed initial state run_bench builds (eagerly, same ops)."""
++  agent = compact_agent.init_params(jax.random.PRNGKey(500 + seed), tenv["obs_dim"], tenv["num_actions"],
++                                    hidden=hidden, latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3,
++                                    key_src=key_src, key_center=key_center)
++  mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
++                                     value_dim=memconfig["value_dim"], slots=memconfig["slots"])
++  carry, obs = tenv["reset"](jax.random.PRNGKey(1000 + seed))
++  h = compact_agent.initial_state(batch, hidden)
++  rngs = jax.random.split(jax.random.PRNGKey(42 + seed), (inner_steps, horizon))
++  return agent, mem, carry, obs, h, rngs
++
++
++def run_bench_seeds(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", seeds=(0,), inner_steps=400,
++                    batch=32, horizon=20, eval_stride=25, key_src="obs", key_center=False,
++                    reset_cond="auto", exact=True, timings=None):
++  """run_bench for several seeds in one compiled program.
++
++  exact=True (default) reproduces run_bench(seed=s) curves bitwise on CPU (see
++  _program): one compile per (env, artifact), seeds via lax.map.  On CPU it is
++  as fast as the fast path.  exact=False: rule-as-argument (one compile per env
++  reused across artifacts) + vmapped seeds -- for GPU, where the seed batch
++  fills the device; equal up to float rounding, which the inner RL amplifies,
++  so per-seed curves differ while the distribution over seeds is unchanged.
++  reset_cond: gymnax auto-reset behind lax.cond(any(done)).  Bitwise on the
++  discrete MinAtar/bsuite/misc envs (every seed curve checked); on classic
++  control (float rk4/Euler dynamics) the different fusion around step_env can
++  change rounding (Acrobot seed 2), so "auto" enables it only off that list.
++  Returns a list of dicts with the same keys as run_bench (wall_time_s /
++  throughput are the shared program's wall time, amortised over seeds).
++  """
++  if reset_cond == "auto":
++    reset_cond = env_name not in CONTINUOUS_DYNAMICS
++  art = pickle.load(open(artifact, "rb")) if isinstance(artifact, str) else artifact
++  rule_episodic.apply_artifact_arch(art)
++  rp = art["rule"]; memconfig = art["memconfig"]
++  hidden = 64
++  rule_dyn, static_rule = split_rule(rp)
++  prog, tenv, _ = _program(env_name, batch, horizon, inner_steps, eval_stride, hidden, static_rule, reset_cond,
++                           (key_src, key_center), exact_rule=rule_dyn if exact else None)
++  per = [_seed_inputs(tenv, s, inner_steps, batch, horizon, hidden, memconfig, key_src, key_center) for s in seeds]
++  stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *per)
++  args = (rule_dyn, tenv["tables"]) + tuple(stacked)
++
++  t0 = time.time()
++  sig_key = (id(prog), str(jax.tree.structure(args)),
++             tuple((jnp.shape(x), str(jnp.result_type(x))) for x in jax.tree.leaves(args)))
++  if sig_key not in _COMPILED:
++    _COMPILED[sig_key] = prog.lower(*args).compile()
++    _STATS["compiles"] += 1; _STATS["compile_s"] += time.time() - t0
++  tcomp = time.time() - t0
++  vals = np.asarray(jax.block_until_ready(_COMPILED[sig_key](*args)))  # [S, V]
++  total = time.time() - t0
++  if timings is not None:
++    timings.append({"env": env_name, "seeds": list(seeds), "compile_s": tcomp, "exec_s": total - tcomp})
++
++  vidx = meta_train.validation_indices(inner_steps, eval_stride)
++  outs = []
++  total_interactions = inner_steps * horizon * batch
++  for si, seed in enumerate(seeds):
++    v = vals[si]
++    curve = [(int((i + 1) * horizon * batch), float(x), None) for i, x in zip(vidx, v) if np.isfinite(x)]
++    outs.append({
++        "env": env_name, "seed": seed,
++        "curve_interactions_greedyreturn": curve,
++        "total_interactions": int(total_interactions),
++        "wall_time_s": total / len(seeds),
++        "throughput_trans_s": total_interactions * len(seeds) / total,
++        "final_greedy": float(v[np.isfinite(v)][-1]) if np.isfinite(v).any() else None,
++    })
++  return outs
++
++
++def run_suite(envs, artifact, seeds=(0, 1, 2), workers=2, on_result=None, **kw):
++  """run_bench_seeds over many envs, `workers` envs in flight at once (threads).
++
++  XLA:CPU leaves cores idle on these small sequential programs and JAX releases
++  the GIL while compiling/executing, so overlapping envs (one compiling while
++  another executes) cuts wall time without touching any program: results are
++  identical to running the envs one by one.  Returns {env: list | Exception}.
++  """
++  from concurrent.futures import ThreadPoolExecutor
++  art = pickle.load(open(artifact, "rb")) if isinstance(artifact, str) else artifact
++  rule_episodic.apply_artifact_arch(art)  # module state set once, before any thread traces
++
++  def one(env):
++    try:
++      res = run_bench_seeds(env, artifact=art, seeds=tuple(seeds), **kw)
++    except Exception as ex:  # keep the suite going; caller decides
++      res = ex
++    if on_result is not None:
++      on_result(env, res)
++    return env, res
++
++  if workers <= 1:
++    return dict(one(e) for e in envs)
++  with ThreadPoolExecutor(max_workers=workers) as pool:
++    return dict(pool.map(one, envs))

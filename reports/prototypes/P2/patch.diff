@@ -1,0 +1,383 @@
+diff --git a/bench/waves/round11_wave.py b/bench/waves/round11_wave.py
+index 52a1e4e..e5d663f 100644
+--- a/bench/waves/round11_wave.py
++++ b/bench/waves/round11_wave.py
+@@ -1,6 +1,6 @@
+ """Round-11: contrast-sensitive target direction (the inversion amplifier removed
+ architecturally) + needle curriculum, head-only discovery."""
+-import sys, pickle
++import sys, os, json, pickle
+ sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+ import nanodisco.compilecache as _cc
+ _cc.enable()
+@@ -17,10 +17,17 @@ rule = dict(d.get("best_rule") or d["rule"])
+ pi_scale_pieces = [32, 32, 32, 1, 1, 1, 8, 64, 64, 64, 1, 1]
+ groups = list(GROUP_CONFIGS) + list(HIGHDIM_GROUPS)
+ families = ("det", "stoch", "noisy", "sparse", "chain_easy", "det_dense", "chain", "chain_hard")
++# Optional fidelity-allocation kwargs (see cma_refine_groups), e.g.
++#   NANODISCO_FIDELITY='{"pop": 32, "train_scen_per_group": 2, "family_rotation": true, "rotate_every": 1,
++#                        "sh_schedule": [[50, 1.0], [100, 0.5], [150, 0.25]], "guard_every": 1}'
++# Unset/empty = the original round-11 configuration.
++fid = json.loads(os.environ.get("NANODISCO_FIDELITY", "") or "{}")
++base_kw = dict(batch=24, scen_per_group=6, pop=24, iters=100, inner_steps=150)
++base_kw.update({k: fid.pop(k) for k in list(fid) if k in base_kw or k == "rotate_every"})
+ snap, info = cma_refine_groups(
+     rule_episodic, rule, {"value_dim": 64, "slots": 1024},
+-    batch=24, scen_per_group=6, pop=24, iters=100, inner_steps=150,
++    **base_kw, **fid,
+     pi_scale_pieces=pi_scale_pieces, adversarial=True, include_catch=True, log=True, seed=1313,
+     groups=groups, core_subspace_dim=0, families=families,
+-    out_path="checkpoints/round11_wave.pkl", time_limit=5400)
++    out_path=os.environ.get("NANODISCO_OUT", "checkpoints/round11_wave.pkl"), time_limit=5400)
+ print("ROUND11 WAVE DONE", info["best"], "seconds", info["seconds"], flush=True)
+diff --git a/nanodisco/discovery/blackbox_groups.py b/nanodisco/discovery/blackbox_groups.py
+index ed0d8f4..a6b6ad0 100644
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -20,7 +20,7 @@ from jax.flatten_util import ravel_pytree
+ from nanodisco import mdps, agent as compact_agent, meta_train
+ from nanodisco.core import Adam
+ from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
+-from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
++from nanodisco.envgroups import GROUP_CONFIGS, FAMILIES, make_group_batch, init_agent_for_group
+ from nanodisco.discovery.blackbox_cma import HEAD_KEYS
+ 
+ 
+@@ -32,7 +32,34 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+                       time_limit=None, out_path=None, log=True, seed=0,
+                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
+                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
+-                      families=None, train_keys=None, core_keys_subset=None):
++                      families=None, train_keys=None, core_keys_subset=None,
++                      train_scen_per_group=None, family_rotation=False, train_inner_steps=None,
++                      sh_schedule=None, sh_chunk=None, guard_every=1, eval_hook=None):
++  # Fidelity-allocation options (all default to the original behaviour):
++  #  train_scen_per_group: instances per group per generation used for RANKING
++  #    (validation/guard batches keep scen_per_group).  Decouples pop from the
++  #    instance budget (e.g. pop 48 x 1 scenario/group instead of 24 x 6).
++  #  family_rotation: rotate which families those few instances come from
++  #    across groups and generations (otherwise instance i of every group is
++  #    families[i % F], so 1 scenario/group would only ever see families[0]).
++  #  train_inner_steps: inner steps K for ranking (OS1, e.g. 50); the
++  #    center/elite guard keeps inner_steps (e.g. 150).
++  #  sh_schedule: successive halving over K, e.g. ((50, 1.0), (100, 0.5),
++  #    (150, 0.25)): rung r runs the top frac_r of members to K_r by exact
++  #    continuation of the saved inner carry (no K-prefix recompute).  Members
++  #    are ranked lexicographically by (highest rung reached, fitness there);
++  #    with the last frac >= mu/pop, CMA's truncation selection (mu = pop//4)
++  #    only ever sees top-rung fitnesses.  Catch/pixel terms (if enabled) are
++  #    evaluated once per member at their usual fidelity and added at every rung.
++  #  sh_chunk: run every inner-loop call (all rungs) at a fixed member width W
++  #    (last chunk padded).  XLA codegen depends on the vmap width, so without
++  #    this a member's curve differs from the straight run at ~1 ulp level;
++  #    with it the promoted members' K_c curves/carries are bitwise those of a
++  #    straight K_c run at width W.  None = one call per rung (fewer launches).
++  #  guard_every: evaluate center/elite on the K=inner_steps val batch only
++  #    every N generations (and on the last); best tracking happens then.
++  #  eval_hook: bench affordance -- if given, return eval_hook(api) right after
++  #    setup instead of running CMA (api exposes the per-generation evaluator).
+   # adversarial: instead of uniform averaging across groups/families, weight
+   # each group's fitness contribution inversely to the current rule's
+   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
+@@ -43,6 +70,18 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   B = batch
+   HID = hidden
+   K = inner_steps
++  n_train_scen = int(train_scen_per_group) if train_scen_per_group is not None else scen_per_group
++  if sh_schedule is not None:
++    sh_schedule = tuple((int(k), float(f)) for k, f in sh_schedule)
++    assert all(sh_schedule[i][0] < sh_schedule[i + 1][0] for i in range(len(sh_schedule) - 1))
++    assert sh_schedule[0][1] == 1.0
++    K_gen = sh_schedule[-1][0]
++  else:
++    K_gen = int(train_inner_steps) if train_inner_steps is not None else K
++  fidelity_opts = (n_train_scen != scen_per_group or family_rotation or K_gen != K
++                   or sh_schedule is not None)
++  fam_all = tuple(families or FAMILIES)
++
+ 
+   keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
+   # scalar trainables that may be absent from the base artifact: zero-init means
+@@ -182,6 +221,95 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+ 
+   group_fns = {g["name"]: make_group_fitness(g) for g in groups}
+ 
++  # ---- resumable segment path (only used when fidelity options are on) ----
++  def curve_fitness(vals):
++    late = vals[-8:]
++    finite = jnp.isfinite(late)
++    latemin = jnp.min(jnp.where(finite, late, -1.0))
++    return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
++
++  def make_group_segment(gcfg):
++    S, A, H = gcfg["num_states"], gcfg["num_actions"], gcfg["horizon"]
++    ap = agents[gcfg["name"]]
++    rm = rule_impl.initial_memory(12, B, **memconfig)
++
++    def mkenv(arrays):
++      env = dict(arrays)
++      env.update({"batch_size": B, "num_states": S, "num_actions": A, "horizon": H,
++                  "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
++      return env
++
++    def init_carry(init_obs):
++      es, obs = init_obs
++      return (ap, Adam.init(ap), es, obs, compact_agent.initial_state(B, HID), rm)
++
++    def one_seg(headv, arrays, qtab, vtab, carry, rngs, offset, total):
++      rp = with_head(headv)
++      env = mkenv(arrays)
++
++      def env_step(rng, state, action):
++        return mdps.step(rng, state, action, env)
++
++      def validation_fn(p):
++        soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
++        mr = modal_returns(p, env, A, HID)
++        modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr) / env["horizon"]
++        return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
++      p0, os0, es, obs, h0, mem = carry
++      return meta_train.scan_online_inner_updates_adam_curve(
++          p0, os0, rp, mem, env_step, es, obs, h0, rngs, A, HID, 1e-2,
++          validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
++          rule_impl=rule_impl, validation_stride=5, step_offset=offset, total_steps=total)
++
++    # want_carry=False drops the (P,n,~13 MB at B=24) carry output so XLA
++    # never materializes it (single-rung options, last SH rung).
++    def pop_fresh(headvs, arrays, qtab, vtab, init_obs, rngs, total, want_carry=True):
++      # headvs (P,D); per-scenario inputs leading dim n; carry out (P,n,...)
++      def per_member(hv):
++        return jax.vmap(lambda a, q, v, x, r: one_seg(hv, a, q, v, init_carry(x), r, 0, total))(
++            arrays, qtab, vtab, init_obs, rngs)
++      c, v = jax.vmap(per_member)(headvs)
++      return (c if want_carry else None), v
++
++    def pop_resume(headvs, arrays, qtab, vtab, carries, rngs, offset, total, want_carry=True):
++      def per_member(hv, cr):
++        return jax.vmap(lambda a, q, v, c, r: one_seg(hv, a, q, v, c, r, offset, total))(
++            arrays, qtab, vtab, cr, rngs)
++      c, v = jax.vmap(per_member)(headvs, carries)
++      return (c if want_carry else None), v
++
++    pop_fitness_from_curves = jax.vmap(jax.vmap(curve_fitness))
++    return (jax.jit(pop_fresh, static_argnums=(6, 7)), jax.jit(pop_resume, static_argnums=(6, 7, 8)),
++            jax.jit(lambda c: jnp.mean(pop_fitness_from_curves(c), axis=1)))
++
++  seg_fns = {g["name"]: make_group_segment(g) for g in groups}  # lazy jit: no cost unless used
++
++  def stitch(prev_vals, new_vals, k_prev):
++    # prev_vals (P,n,k_prev) from a run that validated its own last step;
++    # mask that step unless the straight run would also validate it.
++    if (k_prev - 1) % 5 != 0:
++      prev_vals = prev_vals.copy(); prev_vals[..., k_prev - 1] = np.nan
++    return np.concatenate([prev_vals, new_vals], axis=-1)
++
++  def take(tree, idx):
++    return jax.tree.map(lambda a: a[idx], tree)
++
++  def chunked(fn, headvs, carries, *args):
++    # fn(headvs_chunk, carries_chunk) -> (carry, vals); fixed width sh_chunk.
++    P = int(headvs.shape[0])
++    W = int(sh_chunk) if sh_chunk else P
++    if W >= P and not sh_chunk:
++      return fn(headvs, carries)
++    outs_c, outs_v = [], []
++    for s0 in range(0, P, W):
++      idx = np.arange(s0, s0 + W).clip(max=P - 1)
++      c, v = fn(headvs[idx], None if carries is None else take(carries, idx))
++      n = min(W, P - s0)
++      outs_c.append(None if c is None else jax.device_get(take(c, np.arange(n)))); outs_v.append(np.array(v)[:n])
++    cc = None if outs_c[0] is None else jax.tree.map(lambda *a: np.concatenate(a, 0), *outs_c)
++    return cc, np.concatenate(outs_v, 0)
++
++
+   catch_fns = None
+   if include_catch:
+     from nanodisco import catch as catch_mod
+@@ -311,14 +439,19 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   def make_rngs(sd, T):
+     return jax.random.split(jax.random.PRNGKey(sd), (scen_per_group, K, T))
+ 
+-  def build_gen_envs(gen):
++  def build_gen_envs(gen, seed_shift=0):
+     rotate = gen // rotate_every
+     out = {}
+     for gi, g in enumerate(groups):
++      fams = families
++      if family_rotation:
++        F = len(fam_all)
++        ofs = ((rotate * len(groups) + gi) * n_train_scen) % F
++        fams = fam_all[ofs:] + fam_all[:ofs]
+       arrays, qtab, vtab, init_obs = make_group_batch(
+-          200000 + 917 * rotate + 13 * gi + seed * 7919, g, scen_per_group, batch, families=families, chain_boost=min(rotate, 4))
++          200000 + 917 * rotate + 13 * gi + seed * 7919 + seed_shift, g, n_train_scen, batch, families=fams, chain_boost=min(rotate, 4))
+       T = g["horizon"]
+-      rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi), (scen_per_group, K, T))
++      rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi + seed_shift), (n_train_scen, K_gen, T))
+       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
+     return out
+ 
+@@ -422,6 +555,76 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+       w = np.full(nterms, 1.0 / nterms)
+     return float(combine(fg, w)), fg
+ 
++  def extra_popfitness(headvs, catch_inputs=None, pixel_inputs=None):
++    out = []
++    if include_catch and catch_inputs is not None:
++      out.append(np.array(catch_fns[0](headvs, *catch_inputs)))
++    if pixel_envs and pixel_inputs is not None:
++      for pname in pixel_envs:
++        out.append(np.array(pixel_fns[pname][0](headvs, *pixel_inputs[pname])))
++    return out
++
++  def evaluate_generation(x, envs, w=None, catch_inputs=None, pixel_inputs=None):
++    """Rank a population.  Returns (order best-first, fits, info).  `fits` is
++    each member's combined fitness at the highest fidelity it reached."""
++    headvs = jnp.array(x, dtype=jnp.float32)
++    P = int(headvs.shape[0])
++    if not fidelity_opts:
++      fits = np.array(full_popfitness(headvs, envs, catch_inputs, w=w, pixel_inputs=pixel_inputs))
++      return np.argsort(fits)[::-1], fits, {"member_steps": P * K, "rung": np.zeros(P, int)}
++    if w is None:
++      w = np.full(nterms, 1.0 / nterms)
++    sched = sh_schedule or ((K_gen, 1.0),)
++    extra = extra_popfitness(headvs, catch_inputs, pixel_inputs)
++    multi = len(sched) > 1
++    state = {}
++    rows = []
++    k0 = sched[0][0]
++    for g in groups:
++      arrays, qtab, vtab, init_obs, rngs = envs[g["name"]]
++      fresh, _, fitfn = seg_fns[g["name"]]
++      carry, vals = chunked(lambda h, _c: fresh(h, arrays, qtab, vtab, init_obs, rngs[:, :k0], k0, multi), headvs, None)
++      rows.append(np.array(fitfn(vals)))
++      if multi:
++        state[g["name"]] = (jax.device_get(carry), np.array(vals))
++      del carry
++    fits = combine(np.stack(rows + extra, axis=0), w)
++    rung = np.zeros(P, int)
++    act = np.arange(P)
++    member_steps = P * k0
++    for r in range(1, len(sched)):
++      kprev, (kr, frac) = sched[r - 1][0], sched[r]
++      n_keep = max(1, int(np.ceil(frac * P)))
++      keep = act[np.argsort(fits[act])[::-1][:n_keep]]
++      pos = np.array([int(np.where(act == m)[0][0]) for m in keep])
++      sub = headvs[keep]
++      rows = []
++      for g in groups:
++        arrays, qtab, vtab, init_obs, rngs = envs[g["name"]]
++        _, resume, fitfn = seg_fns[g["name"]]
++        carry_h, vals_h = state[g["name"]]
++        more = r + 1 < len(sched)
++        carry, vals = chunked(lambda h, c: resume(h, arrays, qtab, vtab, c, rngs[:, kprev:kr], kprev, kr, more),
++                              sub, take(carry_h, pos))
++        full = stitch(vals_h[pos], np.array(vals), kprev)
++        rows.append(np.array(fitfn(jnp.array(full))))
++        state[g["name"]] = (jax.device_get(carry) if more else None, full)
++        del carry
++      ex = [e[keep] for e in extra]
++      fits = fits.copy()
++      fits[keep] = combine(np.stack(rows + ex, axis=0), w)
++      rung[keep] = r
++      act = keep
++      member_steps += n_keep * (kr - kprev)
++    order = np.lexsort((-fits, -rung))
++    return order, fits, {"member_steps": member_steps, "rung": rung}
++
++  if eval_hook is not None:
++    return eval_hook({"evaluate": evaluate_generation, "build_gen_envs": build_gen_envs,
++                      "val_envs": val_envs, "flat0": np.array(flat0), "D": D,
++                      "full_popfitness": full_popfitness, "seg_fns": seg_fns,
++                      "group_fns": group_fns, "K_gen": K_gen, "n_train_scen": n_train_scen})
++
+   mean = np.array(flat0, dtype=np.float64); sigma = 0.08; C = np.eye(D)
+   mu = pop // 4
+   weights = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1)); weights = weights / np.sum(weights)
+@@ -457,8 +660,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+     x = mean + sigma * y
+     gen_envs = build_gen_envs(gen)
+     w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
+-    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
+-    order = np.argsort(fits)[::-1]; sel = order[:mu]
++    order, fits, _einfo = evaluate_generation(x, gen_envs, w, gen_catch_inputs(gen) if include_catch else None, gen_pixel_inputs(gen))
++    sel = order[:mu]
+     yw = np.sum(weights[:, None] * y[sel], axis=0)
+     mean = mean + sigma * yw
+     invsqrtC = (eigvecs * (1.0 / np.sqrt(eigval))) @ eigvecs.T
+@@ -468,14 +671,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+     artmp = y[sel]
+     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
+     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
+-    center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+-    hist.append(center)
+-    elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+-    if elite > best:
+-      best = elite; bestmean = x[order[0]].copy()
+-    if center > best:
+-      best = center; bestmean = mean.copy()
+-    if log and gen in (0, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200):
++    guard = (guard_every <= 1) or (gen % guard_every == 0) or (gen == iters - 1)
++    if guard:
++      center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++      hist.append(center)
++      elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++      if elite > best:
++        best = elite; bestmean = x[order[0]].copy()
++      if center > best:
++        best = center; bestmean = mean.copy()
++    if guard and log and gen in (0, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200):
+       print(gen, "center", round(center, 4), "eliteval", round(elite, 4),
+             "trainmax", round(float(fits[order[0]]), 4),
+             "meanfit", round(float(np.mean(fits)), 4), "sigma", round(sigma, 4),
+diff --git a/nanodisco/meta_train.py b/nanodisco/meta_train.py
+index ebdc193..e506b16 100644
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -186,15 +186,30 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
+                                          validation_fn,
+                                          pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                          inner_backprop: bool = True, rule_impl=None,
+-                                         validation_stride: int = 1):
++                                         validation_stride: int = 1,
++                                         step_offset: int = 0, total_steps: int | None = None):
+   """Online inner training while emitting an exact validation score each update.
+ 
+   Endpoint-only meta-objectives reward fast-then-unstable learning.  The scalar
+   curve is tiny compared with carrying parameter snapshots, so black-box and
+   gradient meta-learners can optimize the whole learning trajectory directly.
++
++  Exact continuation (successive halving over K): the returned carry
++  ``(p, opt_state, env_state, obs, h, memory)`` can be passed back in as
++  (agent_params, opt_state, env_state, obs, agent_state, rule_memory) with
++  ``rngs`` = the next slice of the same full-length rng array,
++  ``step_offset`` = number of steps already taken and ``total_steps`` = the
++  length of the straight run being emulated.  The carry is then bitwise the
++  straight run's; the emitted curve equals the straight run's slice except
++  that a segment run also validates its own last step (step_offset+n-1), which
++  the caller masks to NaN when stitching unless it is a stride multiple.
++  Defaults (0, None) are the original behaviour.
+   """
+   rule_impl = rule_impl or nano_rule
+   init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
++  last_index = (rngs.shape[0] - 1) if total_steps is None else (int(total_steps) - 1)
++  if total_steps is not None and step_offset + rngs.shape[0] > int(total_steps):
++    raise ValueError("segment runs past total_steps")
+ 
+   def step(carry, scan_input):
+     step_rngs, step_index = scan_input
+@@ -233,11 +248,13 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
+     eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+     grads = compact_agent.freeze_key_grads(grads)
+     p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+-    do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
++    do_validate = ((step_index % validation_stride) == 0) | (step_index == last_index)
+     val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.nan, p)
+     return (p, opt_state, new_env_state, new_obs, new_h, new_memory), val
+ 
+   indices = jnp.arange(rngs.shape[0])
++  if step_offset:
++    indices = indices + int(step_offset)
+   return jax.lax.scan(step, init, (rngs, indices))
+ 
+ 

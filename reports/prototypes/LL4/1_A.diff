@@ -1,0 +1,50 @@
+--- a/nanodisco/rule_cont.py
++++ b/nanodisco/rule_cont.py
+@@ -163,34 +163,31 @@
+   mean_scalar = jnp.mean(val_score, axis=-1)
+   policy_scalar = jnp.sum(probs * val_score, axis=-1)
+   max_scalar = jnp.max(val_score, axis=-1)
+-  next_probs = jnp.concatenate([probs[1:], jnp.zeros_like(probs[:1])], axis=0)
+-  next_values = jnp.concatenate([retrieved_old[1:], jnp.zeros_like(retrieved_old[:1])], axis=0)
+-  next_scalar = jnp.concatenate([val_score[1:], jnp.zeros_like(val_score[:1])], axis=0)
+-  next_prior = jnp.sum(next_probs[..., None] * next_values, axis=-2)
++  # Next-step quantities are the current-step ones shifted by one in time (zero
++  # row appended), so each reduction over the probe axis is computed once.
++  def _shift(v):
++    return jnp.concatenate([v[1:], jnp.zeros_like(v[:1])], axis=0)
++  policy_current = jnp.sum(probs[..., None] * retrieved_old, axis=-2)
++  max_current = jnp.max(retrieved_old, axis=-2)
+   live = (1.0 - terminal.astype(jnp.float32))[..., None]
+-  next_prior = next_prior * live
+-  next_policy_scalar = jnp.sum(next_probs * next_scalar, axis=-1) * live[..., 0]
+-  next_max_scalar = jnp.max(next_scalar, axis=-1) * live[..., 0]
++  next_prior = _shift(policy_current) * live
++  next_policy_scalar = _shift(policy_scalar) * live[..., 0]
++  next_max_scalar = _shift(max_scalar) * live[..., 0]
+ 
+   state_key = agent_out.get("state_key", agent_out["z"][:, :, 0, :])
+-  next_state_key = jnp.concatenate([state_key[1:], jnp.zeros_like(state_key[:1])], axis=0)
++  next_state_key = _shift(state_key)
+   next_state_key = next_state_key * live
+   value_inputs = [r, z_taken, (rewards + (params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0) * novelty)[..., None], next_state_key, current_prior, next_prior]
+   width = params["val_in"]["w"].shape[0]
+   if width >= rank + latent + state_key.shape[-1] + 1 + 4 * value_dim:
+-    next_w = jnp.concatenate([weights[1:], jnp.zeros_like(weights[:1])], axis=0)
+-    realized_next = klookup(next_values, next_w) * live
+-    max_next = jnp.max(next_values, axis=-2) * live
++    realized_next = _shift(current_prior) * live
++    max_next = _shift(max_current) * live
+     value_inputs.extend([realized_next, max_next])
+   if width >= rank + latent + state_key.shape[-1] + 1 + 7 * value_dim:
+     mean_current = jnp.mean(retrieved_old, axis=-2)
+-    policy_current = jnp.sum(probs[..., None] * retrieved_old, axis=-2)
+-    max_current = jnp.max(retrieved_old, axis=-2)
+     value_inputs.extend([mean_current, policy_current, max_current])
+   if width >= rank + latent + state_key.shape[-1] + 9 + 7 * value_dim:
+-    next_actions_scalar = jnp.concatenate([actions[1:], jnp.zeros_like(actions[:1])], axis=0)
+-    next_w2 = jnp.concatenate([weights[1:], jnp.zeros_like(weights[:1])], axis=0)
+-    next_realized_scalar = klookup(next_scalar[..., None], next_w2)[..., 0]
++    next_realized_scalar = _shift(current_scalar)
+     scalar_stats = jnp.stack([
+         current_scalar, mean_scalar, policy_scalar, max_scalar,
+         next_policy_scalar, next_max_scalar, conf_scalar, next_realized_scalar * live[..., 0]], axis=-1)

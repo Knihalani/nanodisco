@@ -1,0 +1,40 @@
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -16,7 +16,7 @@
+ 
+ from . import agent as compact_agent
+ from . import rule as nano_rule
+-from .core import Adam
++from .core import Adam, apply_mlp, dense
+ 
+ # Unroll factor of the discrete fast-path rollout scan.  Bitwise-identical results; on the
+ # T4 proxy unroll=4 removes ~17% of kernels/step (loop-carry copies, counter/condition
+@@ -67,11 +67,26 @@
+   hoist_env = hasattr(env_step_impl, "noise") and hasattr(env_step_impl, "given_noise")
+   env_in = jax.vmap(env_step_impl.noise)(step_rngs) if hoist_env else step_rngs
+ 
++  # The x-side policy-logit columns ride along with the gru_x GEMM (one (B,48)x(48,3H+A)
++  # GEMM instead of two); the weight concat/slices are loop-invariant (outside the scan).
++  ncat = p["gru_x"]["w"].shape[1]
++  has_hx = "heads_x" in p
++  if has_hx:
++    wx_cat = {"w": jnp.concatenate([p["gru_x"]["w"], p["heads_x"]["w"][:, :num_actions]], axis=1),
++              "b": jnp.concatenate([p["gru_x"]["b"], p["heads_x"]["b"][:num_actions]])}
++  pol_h = {"w": p["heads"]["w"][:, :num_actions], "b": p["heads"]["b"][:num_actions]}
++
+   def rollout_step(scan_carry, inp):
+     env_in_t, gumbel_t = inp
+     env_state_t, obs_t, h_t = scan_carry
+-    x_t, new_h = compact_agent.cell(p, h_t, obs_t)
+-    logits = compact_agent.policy_logits(p, x_t, new_h, num_actions)
++    if has_hx:
++      x_t = apply_mlp(obs_t, p["torso"])
++      xc = dense(x_t, wx_cat)
++      new_h = compact_agent.gru_from_pre(xc[:, :ncat], dense(h_t, p["gru_h"]), h_t)
++      logits = dense(new_h, pol_h) + xc[:, ncat:]
++    else:
++      x_t, new_h = compact_agent.cell(p, h_t, obs_t)
++      logits = compact_agent.policy_logits(p, x_t, new_h, num_actions)
+     action = jnp.argmax(gumbel_t + logits, axis=-1).astype(jnp.int32)
+     if hoist_env:
+       new_env_state, next_obs, reward, terminal = env_step_impl.given_noise(env_in_t, env_state_t, action)
