@@ -72,7 +72,16 @@ class Adam:
     }
 
   @staticmethod
-  def update(params, grads, state, lr=3e-4, beta1=0.9, beta2=0.999, eps=1e-8, max_norm=1.0):
+  def update(params, grads, state, lr=3e-4, beta1=0.9, beta2=0.999, eps=1e-8, max_norm=1.0,
+             frozen=()):
+    if frozen:
+      # Leaves whose gradient is identically zero (frozen key features): with the
+      # Adam.init invariant m == 0 their update is exactly p' = p, m' = 0, so skip.
+      live = [k for k in params if k not in frozen]
+      sub = lambda t: {k: t[k] for k in live}
+      np_, ns = Adam.update(sub(params), sub(grads), {"m": sub(state["m"]), "v": sub(state["v"]), "t": state["t"]},
+                            lr, beta1, beta2, eps, max_norm)
+      return dict(params) | np_, {"m": dict(state["m"]) | ns["m"], "v": dict(state["v"]) | ns["v"], "t": ns["t"]}
     t = state["t"] + 1
     m = jax.tree.map(lambda m, g: beta1 * m + (1.0 - beta1) * g, state["m"], grads)
     v = jax.tree.map(lambda v, g: beta2 * v + (1.0 - beta2) * jnp.square(g), state["v"], grads)

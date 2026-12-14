@@ -16,6 +16,8 @@ from . import agent as compact_agent
 from . import rule as nano_rule
 from .core import Adam
 
+FROZEN_DISCRETE = ("key_obs", "key_action", "time_code", "key_version", "key_gate", "key_src", "key_center")
+
 
 def discounted_returns(rewards, terminal, gamma=0.99):
   def step(ret, inp):
@@ -31,6 +33,63 @@ def unroll_batch(agent_params, observations, num_actions: int, hidden: int):
   batch = observations.shape[1]
   state = compact_agent.initial_state(batch, hidden)
   return compact_agent.unroll(agent_params, state, observations, num_actions)[0]
+
+
+def _use_fast_path(rule_impl, inner_backprop):
+  return (not inner_backprop) and not hasattr(rule_impl, "memory_policy_bias")
+
+
+def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+                       num_actions, rule_impl, pi_cost, y_cost, z_cost):
+  """Exact restructuring of value_and_grad(loss_fn) for inner_backprop=False.
+
+  Discrete actions are non-differentiable and rule inputs are stop-gradiented, so
+  the loss depends on p only through the agent's replay of the (fixed) rollout
+  observations.  The rollout therefore runs primal-only and computes just what
+  action sampling needs (torso, GRU, policy logits); everything non-recurrent
+  (heads, z mixing, memory keys, their backward and all weight gradients) is
+  evaluated as single batched (T*B)-row ops afterwards, and the recurrence
+  backward is the launch-minimal agent.gru_scan VJP seeded with the rollout's own
+  hidden states.  Same RNG stream, same sampled actions, same chain rule.
+  """
+  # jax.random.categorical(key, logits) == argmax(gumbel(key, logits.shape) + logits):
+  # draw all T gumbel tensors in one batched call before the scan (same bits).
+  gumbels = jax.vmap(lambda k: jax.random.gumbel(k, (obs.shape[0], num_actions), jnp.float32))(step_rngs)
+
+  def rollout_step(scan_carry, inp):
+    step_rng, gumbel_t = inp
+    env_state_t, obs_t, h_t = scan_carry
+    x_t, new_h = compact_agent.cell(p, h_t, obs_t)
+    logits = compact_agent.policy_logits(p, x_t, new_h, num_actions)
+    action = jnp.argmax(gumbel_t + logits, axis=-1).astype(jnp.int32)
+    new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+    h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+    return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
+
+  (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+      rollout_step, (env_state, obs, h), (step_rngs, gumbels))
+  observations, hs, actions, rewards, terminal = traj
+
+  # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get
+  # an exactly-zero gradient, so they are evaluated as aux (no backward) instead.
+  prune = tuple(k for k, c in (("y", y_cost), ("z", z_cost)) if isinstance(c, (int, float)) and c == 0)
+
+  def phi(p_inner):
+    outs, x, _ = compact_agent.replay(p_inner, observations, h, terminal, num_actions, hint=hs)
+    aux = compact_agent.keys(p_inner, x, observations, num_actions) if "key_obs" in p_inner else {}
+    aux = dict(aux) | {k: outs[k] for k in prune}
+    return {k: v for k, v in outs.items() if k not in prune}, aux
+
+  outs, vjp_fn, aux = jax.vjp(phi, p, has_aux=True)
+  outs_for_rule = jax.lax.stop_gradient(dict(outs) | aux)
+  meta_out, new_memory = rule_impl.apply_rule(
+      rule_params, memory, outs_for_rule, actions, rewards, terminal)
+  pruned = {k: outs_for_rule[k] for k in prune}
+  loss, g_outs = jax.value_and_grad(lambda o: rule_impl.agent_loss(
+      dict(o) | pruned, actions, rewards, meta_out, pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost,
+      backprop=True)[0])(outs)
+  (grads,) = vjp_fn(g_outs)
+  return loss, grads, (new_env_state, final_obs, final_h, new_memory)
 
 
 def inner_update(agent_params, rule_params, rule_memory, batch, num_actions: int,
@@ -106,8 +165,13 @@ def scan_online_inner_updates_adam(agent_params, opt_state, rule_params, rule_me
           pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
       return loss, (new_env_state, final_obs, final_h, new_memory)
 
-    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
-        loss_fn, has_aux=True)(p)
+    if _use_fast_path(rule_impl, inner_backprop):
+      _, grads, (new_env_state, new_obs, new_h, new_memory) = _rollout_then_grad(
+          p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+          num_actions, rule_impl, pi_cost, y_cost, z_cost)
+    else:
+      (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+          loss_fn, has_aux=True)(p)
     eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
     grads = compact_agent.freeze_key_grads(grads)
     p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
@@ -159,8 +223,13 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
           pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
       return loss, (new_env_state, final_obs, final_h, new_memory)
 
-    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
-        loss_fn, has_aux=True)(p)
+    if _use_fast_path(rule_impl, inner_backprop):
+      _, grads, (new_env_state, new_obs, new_h, new_memory) = _rollout_then_grad(
+          p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+          num_actions, rule_impl, pi_cost, y_cost, z_cost)
+    else:
+      (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+          loss_fn, has_aux=True)(p)
     eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
     grads = compact_agent.freeze_key_grads(grads)
     p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
@@ -210,11 +279,16 @@ def scan_online_inner_updates_adam_curve_vec(agent_params, opt_state, rule_param
           pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
       return loss, (new_env_state, final_obs, final_h, new_memory)
 
-    (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
-        loss_fn, has_aux=True)(p)
+    if _use_fast_path(rule_impl, inner_backprop):
+      _, grads, (new_env_state, new_obs, new_h, new_memory) = _rollout_then_grad(
+          p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+          num_actions, rule_impl, pi_cost, y_cost, z_cost)
+    else:
+      (_, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+          loss_fn, has_aux=True)(p)
     eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
     grads = compact_agent.freeze_key_grads(grads)
-    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr, frozen=FROZEN_DISCRETE)
     do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
     val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.full((val_dim,), jnp.nan), p)
     return (p, opt_state, new_env_state, new_obs, new_h, new_memory), val
@@ -257,8 +331,13 @@ def scan_online_inner_updates_adam_curve_loss(agent_params, opt_state, rule_para
           outs, actions, rewards, meta_out,
           pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=True)
       return loss, (new_env_state, final_obs, final_h, new_memory)
-    (inner_loss, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
-        loss_fn, has_aux=True)(p)
+    if _use_fast_path(rule_impl, inner_backprop):
+      inner_loss, grads, (new_env_state, new_obs, new_h, new_memory) = _rollout_then_grad(
+          p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+          num_actions, rule_impl, pi_cost, y_cost, z_cost)
+    else:
+      (inner_loss, (new_env_state, new_obs, new_h, new_memory)), grads = jax.value_and_grad(
+          loss_fn, has_aux=True)(p)
     eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
     grads = compact_agent.freeze_key_grads(grads)
     p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)

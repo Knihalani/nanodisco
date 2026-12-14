@@ -63,65 +63,97 @@ def initial_state(batch_size: int, hidden: int = 96):
   return jnp.zeros((batch_size, hidden), dtype=jnp.float32)
 
 
-def forward(params, state, obs, num_actions: int):
-  latent = params["z_mix"].shape[-1]
-  x = apply_mlp(obs, params["torso"])
-  xp = dense(x, params["gru_x"])
-  hp = dense(state, params["gru_h"])
+def gru_gates(params, x, state):
+  """GRU pre-activations: (xp, hp) with xp = x @ Wx + bx, hp = state @ Wh + bh."""
+  return dense(x, params["gru_x"]), dense(state, params["gru_h"])
+
+
+def gru_from_pre(xp, hp, state):
+  """Elementwise GRU update given input/recurrent pre-activations."""
   xz, xr, xn = jnp.split(xp, 3, axis=-1)
   hz, hr, hn = jnp.split(hp, 3, axis=-1)
   zgate = jax.nn.sigmoid(xz + hz)
   rgate = jax.nn.sigmoid(xr + hr)
   cand = jnp.tanh(xn + rgate * hn)
-  h = (1.0 - zgate) * state + zgate * cand
+  return (1.0 - zgate) * state + zgate * cand
 
+
+def cell(params, state, obs):
+  """Sequential part of forward: torso features x and the new recurrent state."""
+  x = apply_mlp(obs, params["torso"])
+  xp, hp = gru_gates(params, x, state)
+  return x, gru_from_pre(xp, hp, state)
+
+
+def policy_logits(params, x, h, num_actions: int):
+  """Only the policy logits (what action sampling needs); same ops as heads()."""
+  head = dense(h, params["heads"])
+  if "heads_x" in params:
+    head = head + dense(x, params["heads_x"])
+  return head[..., :num_actions]
+
+
+def heads(params, x, h, obs, num_actions: int, with_keys: bool = True):
+  """Non-recurrent part of forward.  Works on any leading batch shape, so a whole
+  rollout (T,B) can be evaluated in one batched call after the sequential scan."""
+  latent = params["z_mix"].shape[-1]
   head = dense(h, params["heads"])
   if "heads_x" in params:
     head = head + dense(x, params["heads_x"])
   logits, y, z_base, z_low = jnp.split(
       head, [num_actions, num_actions + latent, num_actions + 2 * latent], axis=-1)
-  z = z_base[:, None, :] + jnp.einsum("br,rap->bap", z_low, params["z_mix"])
+  z = z_base[..., None, :] + jnp.einsum("...r,rap->...ap", z_low, params["z_mix"])
   out = {"logits": logits, "y": y, "z": z}
-  if "key_obs" in params:
-    # JAX tracers cannot be converted to integers inside jitted callers; use the
-    # static shape of time_code as the mode marker instead.  v2 always has >1 rows.
-    if params.get("time_code", jnp.zeros((1, 1), dtype=jnp.float32)).shape[0] > 1:
-      key_in = x if params.get("key_src", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1 else obs
-      kcmode = params.get("key_center", jnp.zeros((1,), dtype=jnp.float32)).shape[0]
-      if kcmode == 2:
-        key_in = key_in - jnp.mean(key_in, axis=-1, keepdims=True)
-      elif kcmode == 3 and key_in.shape[0] > 1:
-        key_in = key_in - jnp.mean(key_in, axis=0, keepdims=True)
-      base_key = dense(key_in, params["key_obs"])
-      base_key = base_key / (jnp.linalg.norm(base_key, axis=-1, keepdims=True) + 1e-3)
-      phase = jnp.clip(obs[:, -1], 0.0, 1.0)
-      tbins = params["time_code"].shape[0]
-      tbin = jnp.floor(phase * (tbins - 1) + 0.5).astype(jnp.int32)
-      time_key = jnp.asarray(params["time_code"])[tbin]
-      state_time = base_key * time_key
-      state_time = state_time / (jnp.linalg.norm(state_time, axis=-1, keepdims=True) + 1e-3)
-      act_key = jnp.asarray(params["key_action"])
-      if params.get("key_gate", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1:
-        exact = state_time[:, None, :] * act_key[None, :, :]
-        exact = exact / (jnp.linalg.norm(exact, axis=-1, keepdims=True) + 1e-3)
-        smooth = base_key[:, None, :] * act_key[None, :, :]
-        smooth = smooth / (jnp.linalg.norm(smooth, axis=-1, keepdims=True) + 1e-3)
-        key = jnp.concatenate([exact, smooth], axis=-1)
-        state_key = state_time
-      else:
-        state_key = state_time
-        key = state_key[:, None, :] * act_key[None, :, :]
-        key = key / (jnp.linalg.norm(key, axis=-1, keepdims=True) + 1e-3)
+  if with_keys and "key_obs" in params:
+    out.update(keys(params, x, obs, num_actions))
+  return out
+
+
+def keys(params, x, obs, num_actions: int):
+  """Rule-side memory keys (frozen features; never receive inner gradients)."""
+  # JAX tracers cannot be converted to integers inside jitted callers; use the
+  # static shape of time_code as the mode marker instead.  v2 always has >1 rows.
+  if params.get("time_code", jnp.zeros((1, 1), dtype=jnp.float32)).shape[0] > 1:
+    key_in = x if params.get("key_src", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1 else obs
+    kcmode = params.get("key_center", jnp.zeros((1,), dtype=jnp.float32)).shape[0]
+    if kcmode == 2:
+      key_in = key_in - jnp.mean(key_in, axis=-1, keepdims=True)
+    elif kcmode == 3 and key_in.shape[-2] > 1:
+      # batch-axis centering is per time step (axis -2 is the env batch axis)
+      key_in = key_in - jnp.mean(key_in, axis=-2, keepdims=True)
+    base_key = dense(key_in, params["key_obs"])
+    base_key = base_key / (jnp.linalg.norm(base_key, axis=-1, keepdims=True) + 1e-3)
+    phase = jnp.clip(obs[..., -1], 0.0, 1.0)
+    tbins = params["time_code"].shape[0]
+    tbin = jnp.floor(phase * (tbins - 1) + 0.5).astype(jnp.int32)
+    time_key = jnp.asarray(params["time_code"])[tbin]
+    state_time = base_key * time_key
+    state_time = state_time / (jnp.linalg.norm(state_time, axis=-1, keepdims=True) + 1e-3)
+    act_key = jnp.asarray(params["key_action"])
+    if params.get("key_gate", jnp.zeros((1,), dtype=jnp.float32)).shape[0] > 1:
+      exact = state_time[..., None, :] * act_key
+      exact = exact / (jnp.linalg.norm(exact, axis=-1, keepdims=True) + 1e-3)
+      smooth = base_key[..., None, :] * act_key
+      smooth = smooth / (jnp.linalg.norm(smooth, axis=-1, keepdims=True) + 1e-3)
+      key = jnp.concatenate([exact, smooth], axis=-1)
+      state_key = state_time
     else:
-      state_key = jnp.tanh(dense(obs, params["key_obs"]))
-      if "key_version" in params:
-        state_key = state_key / (jnp.linalg.norm(state_key, axis=-1, keepdims=True) + 1e-3)
-      obs_key = jnp.repeat(state_key[:, None, :], num_actions, axis=1)
-      act_key = jnp.repeat(params["key_action"][None, :, :], obs.shape[0], axis=0)
-      key = jnp.concatenate([obs_key, act_key], axis=-1)
-    out["state_key"] = state_key
-    out["key"] = key
-  return out, h
+      state_key = state_time
+      key = state_key[..., None, :] * act_key
+      key = key / (jnp.linalg.norm(key, axis=-1, keepdims=True) + 1e-3)
+  else:
+    state_key = jnp.tanh(dense(obs, params["key_obs"]))
+    if "key_version" in params:
+      state_key = state_key / (jnp.linalg.norm(state_key, axis=-1, keepdims=True) + 1e-3)
+    obs_key = jnp.repeat(state_key[..., None, :], num_actions, axis=-2)
+    act_key = jnp.broadcast_to(params["key_action"], obs_key.shape[:-2] + params["key_action"].shape)
+    key = jnp.concatenate([obs_key, act_key], axis=-1)
+  return {"state_key": state_key, "key": key}
+
+
+def forward(params, state, obs, num_actions: int):
+  x, h = cell(params, state, obs)
+  return heads(params, x, h, obs, num_actions), h
 
 
 def unroll(params, state, observations, num_actions: int):
@@ -138,3 +170,126 @@ def freeze_key_grads(grads):
     if name in out:
       out[name] = jax.tree.map(jnp.zeros_like, out[name])
   return out
+
+
+# ---------------------------------------------------------------------------
+# Sequence-level GRU with a launch-minimal custom VJP.
+#
+# Autodiff of a scan whose body is the whole agent forward puts *everything*
+# (torso, heads, keys, and per-step weight-gradient accumulation dW += x^T dy)
+# inside the sequential reverse loop: ~50 kernels per time step.  Only the
+# recurrence h_{t-1} -> h_t is genuinely sequential.  gru_scan isolates it:
+#   forward : one recurrent GEMM + one elementwise fusion per step (or none at
+#             all when the caller already holds the exact hidden states, `hint`)
+#   backward: one elementwise VJP fusion + one GEMM (dhp @ Wh^T) per step; the
+#             recurrent pre-activations and all weight gradients are computed as
+#             single (T*B)-row GEMMs outside the loop.
+# Same chain rule as autodiff; only the summation order of dWh/dbh changes.
+# ---------------------------------------------------------------------------
+
+def _h_in(h0, H, rmask):
+  prev = jnp.where(rmask[:-1, :, None] > 0, jnp.zeros_like(H[:-1]), H[:-1])
+  return jnp.concatenate([h0[None], prev], axis=0)
+
+
+def _gru_scan_impl(wh, bh, xp, h0, rmask):
+  def body(h, inp):
+    xp_t, r_t = inp
+    hp = jnp.einsum("...i,io->...o", h, wh) + bh
+    h_new = gru_from_pre(xp_t, hp, h)
+    return jnp.where(r_t[:, None] > 0, jnp.zeros_like(h_new), h_new), h_new
+  _, H = jax.lax.scan(body, h0, (xp, rmask))
+  return H
+
+
+def _gru_scan_bwd_core(wh, bh, xp, h0, rmask, H, gH):
+  H_in = _h_in(h0, H, rmask)
+  HP = jnp.einsum("tbi,io->tbo", H_in, wh) + bh  # batched recurrent pre-activations
+  # All gate-local derivative factors are elementwise in (xp, hp, h_in): compute
+  # them for every step at once.  With a = dL/dh_out (total), the GRU VJP is
+  #   d(z_pre)=a*cz, d(r_pre)=a*cr, d(n_pre)=a*cn, dh_in = a*(1-z) + dhp @ Wh^T,
+  # dhp = d(pre) * [1, 1, r], dxp = d(pre).
+  xz, xr, xn = jnp.split(xp, 3, axis=-1)
+  hz, hr, hn = jnp.split(HP, 3, axis=-1)
+  z = jax.nn.sigmoid(xz + hz)
+  r = jax.nn.sigmoid(xr + hr)
+  n = jnp.tanh(xn + r * hn)
+  cz = (n - H_in) * (z * (1.0 - z))
+  cn = z * (1.0 - n * n)
+  cr = cn * hn * (r * (1.0 - r))
+  C = jnp.concatenate([cz, cr, cn], axis=-1)            # d(pre)/da
+  D = jnp.concatenate([cz, cr, cn * r], axis=-1)        # d(hp)/da
+  U = 1.0 - z
+
+  def body(carry, inp):
+    g_t, d_t, u_t, r_t = inp
+    a = g_t + jnp.where(r_t[:, None] > 0, jnp.zeros_like(carry), carry)
+    dhp = jnp.concatenate([a, a, a], axis=-1) * d_t
+    return a * u_t + jnp.einsum("bo,io->bi", dhp, wh), a
+
+  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D, U, rmask), reverse=True)
+  A3 = jnp.concatenate([A, A, A], axis=-1)
+  dXP = A3 * C
+  dHP = A3 * D
+  dwh = jnp.einsum("tbi,tbo->io", H_in, dHP)
+  dbh = jnp.sum(dHP, axis=(0, 1))
+  return dwh, dbh, dXP, dh0
+
+
+@jax.custom_vjp
+def _gru_scan(wh, bh, xp, h0, rmask):
+  return _gru_scan_impl(wh, bh, xp, h0, rmask)
+
+
+def _gru_scan_fwd(wh, bh, xp, h0, rmask):
+  H = _gru_scan_impl(wh, bh, xp, h0, rmask)
+  return H, (wh, bh, xp, h0, rmask, H)
+
+
+def _gru_scan_bwd(res, gH):
+  wh, bh, xp, h0, rmask, H = res
+  dwh, dbh, dXP, dh0 = _gru_scan_bwd_core(wh, bh, xp, h0, rmask, H, gH)
+  return dwh, dbh, dXP, dh0, jnp.zeros_like(rmask)
+
+
+_gru_scan.defvjp(_gru_scan_fwd, _gru_scan_bwd)
+
+
+@jax.custom_vjp
+def _gru_scan_hint(wh, bh, xp, h0, rmask, hint):
+  return hint
+
+
+def _gru_scan_hint_fwd(wh, bh, xp, h0, rmask, hint):
+  return hint, (wh, bh, xp, h0, rmask, hint)
+
+
+def _gru_scan_hint_bwd(res, gH):
+  wh, bh, xp, h0, rmask, H = res
+  dwh, dbh, dXP, dh0 = _gru_scan_bwd_core(wh, bh, xp, h0, rmask, H, gH)
+  return dwh, dbh, dXP, dh0, jnp.zeros_like(rmask), jnp.zeros_like(H)
+
+
+_gru_scan_hint.defvjp(_gru_scan_hint_fwd, _gru_scan_hint_bwd)
+
+
+def gru_scan(gru_h, xp, h0, reset, hint=None):
+  """Hidden states H[t] (pre-reset) of the GRU over a sequence.
+
+  xp: (T,B,3H) input pre-activations (x @ Wx + bx), h0: (B,H), reset: (T,B)
+  (state is zeroed after step t where reset[t]).  `hint`: the exact H the caller
+  already computed with the same parameters (e.g. during the rollout); it is
+  returned as the primal and only the backward pass is evaluated.
+  """
+  rmask = reset.astype(jnp.bool_).astype(jnp.float32)
+  if hint is None:
+    return _gru_scan(gru_h["w"], gru_h["b"], xp, h0, rmask)
+  return _gru_scan_hint(gru_h["w"], gru_h["b"], xp, h0, rmask, hint)
+
+
+def replay(params, obs, h0, reset, num_actions: int, hint=None, with_keys: bool = False):
+  """Batched replay of forward over a stored rollout: returns (outs, X, H)."""
+  x = apply_mlp(obs, params["torso"])
+  xp = dense(x, params["gru_x"])
+  H = gru_scan(params["gru_h"], xp, h0, reset, hint)
+  return heads(params, x, H, obs, num_actions, with_keys=with_keys), x, H

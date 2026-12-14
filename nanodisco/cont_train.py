@@ -16,9 +16,12 @@ from . import agent_cont
 from .core import Adam
 
 
+FROZEN = ("key_obs", "act_enc", "time_code", "probe_delta", "base_probes", "probe_scale")
+
+
 def freeze_key_grads(grads):
   out = dict(grads)
-  for name in ("key_obs", "act_enc", "time_code", "probe_delta", "base_probes", "probe_scale"):
+  for name in FROZEN:
     if name in out:
       out[name] = jax.tree.map(jnp.zeros_like, out[name])
   return out
@@ -37,22 +40,31 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     step_rngs, step_index = scan_input
     p, opt_state, env_state, obs, h, memory = carry
 
-    def rollout_step(scan_carry, step_rng):
+    # Rollout computes only what action sampling needs (torso, GRU, Gaussian
+    # head); probes/logits/z/keys are evaluated afterwards as one batched (T*B)
+    # call from the stored observations and hidden states (same values).
+    # All per-step action noise is drawn in one batched call before the scan
+    # (same keys, same bits as split + normal inside the loop).
+    act_rngs, env_rngs = jnp.moveaxis(jax.vmap(jax.random.split)(step_rngs), 1, 0)
+    eps_all = jax.vmap(lambda k: jax.random.normal(k, (obs.shape[0], act_dim), dtype=jnp.float32))(act_rngs)
+
+    def rollout_step(scan_carry, inp):
+      env_rng, eps = inp
       env_state_t, obs_t, h_t = scan_carry
-      out_t, new_h = agent_cont.forward(p, h_t, obs_t, act_dim)
-      act_rng, env_rng = jax.random.split(step_rng)
-      action = agent_cont.sample_action(p, out_t, act_rng)  # (B, act_dim) continuous
+      x_t, new_h = agent_cont.cell(p, h_t, obs_t)
+      pol_t = agent_cont.policy(p, x_t, new_h, act_dim)
+      action = jnp.clip(pol_t["mu"] + jnp.exp(pol_t["log_std"]) * eps, -1.0, 1.0)  # == sample_action
       new_env_state, next_obs, reward, terminal = env_step_impl(env_rng, env_state_t, action)
-      new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
-      return (new_env_state, next_obs, new_h), (obs_t, out_t, action, reward, terminal)
+      h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+      return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
 
     (new_env_state, final_obs, final_h), traj = jax.lax.scan(
-        rollout_step, (env_state, obs, h), step_rngs)
-    observations, outs, actions, rewards, terminal = traj
+        rollout_step, (env_state, obs, h), (env_rngs, eps_all))
+    observations, hs, actions, rewards, terminal = traj
+    outs = agent_cont.heads(p, agent_cont.apply_mlp(observations, p["torso"]), hs, observations, act_dim)
 
     # encode executed continuous actions into the memory key space (concat exact+smooth)
-    taken_keys = jax.vmap(jax.vmap(agent_cont.encode_taken_key, in_axes=(None, 0, 0, 0)), in_axes=(None, 0, 0, 0))(
-        p, outs["state_key"], outs["base_key"], actions)
+    taken_keys = agent_cont.encode_taken_key(p, outs["state_key"], outs["base_key"], actions)
 
     outs_for_rule = jax.tree.map(jax.lax.stop_gradient, outs)
     meta_out, new_memory = rule_impl.apply_rule(
@@ -61,28 +73,34 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     # kernel weights for the z-target mixing (same tau as the rule uses)
     tau = jnp.exp(jnp.clip(rule_params.get("kernel_tau", jnp.asarray(0.0, dtype=jnp.float32)), -4.0, 4.0)) + 1e-3
     weights = rule_impl.kernel_weights(actions, outs_for_rule["probes"], tau)
+    eff_lr = inner_lr * rule_impl.inner_lr_multiplier(rule_params)
 
-    def batch_loss(p_inner):
-      def replay_step(h_t, inp):
-        obs_t, terminal_t = inp
-        out_t, new_h = agent_cont.forward(p_inner, h_t, obs_t, act_dim)
-        new_h = jnp.where(terminal_t[:, None], jnp.zeros_like(new_h), new_h)
-        return new_h, out_t
-      _, replay_outs = jax.lax.scan(replay_step, h, (observations, terminal))
+    def batch_loss(p_inner, hint):
+      # Batched replay: only the GRU recurrence is sequential (agent.gru_scan VJP).
+      replay_outs = agent_cont.replay(p_inner, observations, h, terminal, act_dim, hint=hint)
       loss, _ = rule_impl.agent_loss(
           replay_outs, actions, rewards, meta_out,
           pi_cost=pi_cost, y_cost=y_cost, z_cost=z_cost, backprop=False, weights=weights)
       return loss
 
-    def epoch_step(carry_epoch, _):
-      p_e, opt_e = carry_epoch
-      loss, grads = jax.value_and_grad(batch_loss)(p_e)
-      eff_lr = inner_lr * rule_impl.inner_lr_multiplier(rule_params)
+    def epoch_update(p_e, opt_e, hint):
+      loss, grads = jax.value_and_grad(batch_loss)(p_e, hint)
       grads = freeze_key_grads(grads)
-      p_e, opt_e = Adam.update(p_e, grads, opt_e, lr=eff_lr)
+      p_e, opt_e = Adam.update(p_e, grads, opt_e, lr=eff_lr, frozen=FROZEN + ("key_version",))
       return (p_e, opt_e), loss
 
-    (p, opt_state), losses = jax.lax.scan(epoch_step, (p, opt_state), jnp.arange(epochs))
+    # Epoch 0 replays exactly the parameters the rollout used, so its hidden
+    # states are the rollout's own (hint: no forward recurrence needed).
+    if epochs == 0:  # same as the original scan over arange(0): no update, NaN mean loss
+      losses = jnp.zeros((0,), dtype=jnp.float32)
+    else:
+      (p, opt_state), loss0 = epoch_update(p, opt_state, hs)
+    if epochs > 1:
+      (p, opt_state), losses = jax.lax.scan(
+          lambda c, _: epoch_update(c[0], c[1], None), (p, opt_state), jnp.arange(epochs - 1))
+      losses = jnp.concatenate([loss0[None], losses])
+    elif epochs == 1:
+      losses = loss0[None]
     do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
     val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.nan, p)
     return (p, opt_state, new_env_state, final_obs, final_h, new_memory), (val, jnp.mean(losses))

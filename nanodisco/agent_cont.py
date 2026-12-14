@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 
 from .core import init_dense, dense, apply_mlp, init_mlp
+from . import agent as _dagent
 
 
 def init_params(rng, obs_dim: int, act_dim: int, num_probes: int = 32, hidden: int = 96,
@@ -69,19 +70,13 @@ def encode_action(params, a):
   return k / (jnp.linalg.norm(k, axis=-1, keepdims=True) + 1e-3)
 
 
-def forward(params, state, obs, act_dim: int):
-  latent = params["z_mix"].shape[-1]
-  num_probes = params["z_mix"].shape[1]
-  x = apply_mlp(obs, params["torso"])
-  xp = dense(x, params["gru_x"])
-  hp = dense(state, params["gru_h"])
-  xz, xr, xn = jnp.split(xp, 3, axis=-1)
-  hz, hr, hn = jnp.split(hp, 3, axis=-1)
-  zgate = jax.nn.sigmoid(xz + hz)
-  rgate = jax.nn.sigmoid(xr + hr)
-  cand = jnp.tanh(xn + rgate * hn)
-  h = (1.0 - zgate) * state + zgate * cand
+def cell(params, state, obs):
+  """Sequential part of forward (identical GRU math to the discrete agent)."""
+  return _dagent.cell(params, state, obs)
 
+
+def _split_head(params, x, h, act_dim: int):
+  latent = params["z_mix"].shape[-1]
   head = dense(h, params["heads"])
   if "heads_x" in params:
     head = head + dense(x, params["heads_x"])
@@ -89,39 +84,66 @@ def forward(params, state, obs, act_dim: int):
       head, [act_dim, 2 * act_dim, 2 * act_dim + latent, 2 * act_dim + 2 * latent], axis=-1)
   mu = jnp.tanh(mu)  # actions in [-1,1]
   log_std = jnp.clip(log_std + params["log_std_init"], -4.0, 1.0)
-  z = z_base[:, None, :] + jnp.einsum("br,rap->bap", z_low, params["z_mix"])
+  return mu, log_std, y, z_base, z_low
+
+
+def policy(params, x, h, act_dim: int):
+  """Only what action sampling needs: Gaussian mean and log-std."""
+  mu, log_std, _, _, _ = _split_head(params, x, h, act_dim)
+  return {"mu": mu, "log_std": log_std}
+
+
+def heads(params, x, h, obs, act_dim: int, with_keys: bool = True):
+  """Non-recurrent part of forward; any leading batch shape (e.g. a whole (T,B) rollout)."""
+  num_probes = params["z_mix"].shape[1]
+  mu, log_std, y, z_base, z_low = _split_head(params, x, h, act_dim)
+  z = z_base[..., None, :] + jnp.einsum("...r,rap->...ap", z_low, params["z_mix"])
 
   # state-conditioned probe positions: base + bounded refinement
-  pdelta = dense(h, params["probe_delta"]).reshape((-1, num_probes, act_dim))
+  pdelta = dense(h, params["probe_delta"]).reshape(h.shape[:-1] + (num_probes, act_dim))
   scale = jax.nn.sigmoid(params["probe_scale"][0]) * 0.5
-  probes = jnp.clip(params["base_probes"][None, :, :] + scale * jnp.tanh(pdelta), -1.0, 1.0)
+  probes = jnp.clip(params["base_probes"] + scale * jnp.tanh(pdelta), -1.0, 1.0)
 
   # probe-affinity logits induced by the Gaussian policy
   mean_var = jnp.mean(jnp.exp(2.0 * log_std), axis=-1, keepdims=True) + 1e-4
-  d2 = jnp.sum((mu[:, None, :] - probes) ** 2, axis=-1)  # (B,P)
+  d2 = jnp.sum((mu[..., None, :] - probes) ** 2, axis=-1)  # (...,P)
   logits = -d2 / (2.0 * mean_var)
+  out = {"logits": logits, "y": y, "z": z, "mu": mu, "log_std": log_std, "probes": probes}
+  if with_keys:
+    out.update(keys(params, obs, probes, act_dim))
+  return out
 
-  # keys: state-time key x encoded probe action
+
+def keys(params, obs, probes, act_dim: int):
+  """Memory keys: state-time key x encoded probe action (frozen features)."""
+  num_probes = params["z_mix"].shape[1]
   key_in = obs
   base_key = dense(key_in, params["key_obs"])
   base_key = base_key / (jnp.linalg.norm(base_key, axis=-1, keepdims=True) + 1e-3)
-  phase = jnp.clip(obs[:, -1], 0.0, 1.0)
+  phase = jnp.clip(obs[..., -1], 0.0, 1.0)
   tbins = params["time_code"].shape[0]
   tbin = jnp.floor(phase * (tbins - 1) + 0.5).astype(jnp.int32)
   time_key = jnp.asarray(params["time_code"])[tbin]
   state_key = base_key * time_key
   state_key = state_key / (jnp.linalg.norm(state_key, axis=-1, keepdims=True) + 1e-3)
-  pa_flat = probes.reshape((-1, act_dim))
-  key_dim = params["act_enc"]["w"].shape[-1]
-  act_key = encode_action(params, pa_flat).reshape((-1, num_probes, key_dim))
+  act_key = encode_action(params, probes)
   st = state_key / (jnp.linalg.norm(state_key, axis=-1, keepdims=True) + 1e-3)
-  st_rep = jnp.repeat(st[:, None, :], num_probes, axis=1)
-  key = jnp.concatenate([st_rep, act_key], axis=-1)  # (B,P,2*key_dim)
+  st_rep = jnp.repeat(st[..., None, :], num_probes, axis=-2)
+  key = jnp.concatenate([st_rep, act_key], axis=-1)  # (...,P,2*key_dim)
+  return {"key": key, "state_key": state_key, "base_key": base_key}
 
-  out = {"logits": logits, "y": y, "z": z, "key": key, "state_key": state_key,
-         "base_key": base_key, "mu": mu, "log_std": log_std, "probes": probes}
-  return out, h
 
+def forward(params, state, obs, act_dim: int):
+  x, h = cell(params, state, obs)
+  return heads(params, x, h, obs, act_dim), h
+
+
+def replay(params, obs, h0, reset, act_dim: int, hint=None, with_keys: bool = False):
+  """Batched replay over a stored rollout; only the GRU recurrence is sequential."""
+  x = apply_mlp(obs, params["torso"])
+  xp = dense(x, params["gru_x"])
+  H = _dagent.gru_scan(params["gru_h"], xp, h0, reset, hint)
+  return heads(params, x, H, obs, act_dim, with_keys=with_keys)
 
 
 def encode_taken_key(params, state_key, base_key, a):

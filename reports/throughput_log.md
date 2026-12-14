@@ -48,3 +48,57 @@ iterations per step) with loop bookkeeping ~29%, their dense dots/transposes ~20
 - Anything giving order-of-magnitude gains (low-precision storage, fewer slots, top-k) changes
   semantics or is already recorded as negative in `rule_episodic.py`; GPU-specific work (tensor-core
   dtypes, kernel fusion) can't be profiled here.
+
+---
+# Round 2 (multi-agent search + adversarial verification)
+
+Four analysis lenses (discrete rule / continuous loop / agent+optimizer+scan / system+GPU) each
+prototyped candidates in isolated worktrees, and a separate verifier per lens tried to refute each
+one (exactness, float64 references, reproduced counts). Only confirmed candidates are merged below.
+
+## 3. T4-proxy kernel metric (measurement fix, no speedup)
+`perf_counts.py` now lowers threefry unrolled, as CUDA does (bitwise-identical random bits). On CPU JAX
+rolls it into a 5-trip while loop, and that was 81% of the old discrete "kernels/step". Bytes of in-place
+dynamic-update-slice count only the update. Baseline of the original code under this metric
+(`reports/throughput_counts_baseline_t4proxy.json`): discrete 2650 kernels/step, cbandit 6108, cmemory 6435.
+All kernel numbers below use this metric.
+
+## 4. Launch-minimal agent replay: only the GRU recurrence stays sequential (both systems)
+Before: `value_and_grad` over a scan whose body was the entire agent forward, so autodiff put torso,
+heads, z-mixing, memory keys and per-step weight-gradient accumulation (`dW += x^T dy`) inside both
+the forward and the reverse sequential loop (~65 + ~49 kernels per timestep, discrete).
+After (`agent.gru_scan`, `meta_train._rollout_then_grad`, `cont_train`):
+- The rollout computes only what action sampling needs (torso, GRU cell, policy logits / Gaussian head).
+- Everything non-recurrent (heads, z, keys, their backward, all weight gradients) runs as one batched
+  (T*B)-row op after the scan.
+- A custom VJP for the GRU sequence: the backward loop is 1 elementwise fusion + 1 GEMM per step, and
+  dWh/dbh/dxp are single GEMMs outside the loop. It is seeded with the rollout's own hidden states
+  (`hint`), so the replay forward recurrence is skipped (also for continuous epoch 0).
+- RNG for the whole rollout is drawn in one batched call before the scan. Same keys, same bits:
+  `categorical == argmax(gumbel + logits)` bitwise, and the continuous Gaussian noise is identical.
+- Static zero loss weights (`y_cost=z_cost=0`) take their heads out of the backward pass (exact zero gradient).
+- Adam skips frozen key leaves (exact given the `m == 0` invariant from `Adam.init`).
+Only used when `inner_backprop=False` (all deploy/eval paths); the BPTT path is unchanged.
+
+Exactness:
+- Gate PASS.
+- Separate float32 check of the non-gate paths (`scan_online_inner_updates_adam` with y/z costs on,
+  `curve_loss`, and a meta-gradient w.r.t. all rule params through 3 inner steps).
+  - Forward drift is <= 2.4e-6 relative.
+  - Meta-gradient drift is <= 1.9e-3 relative. That equals the original code's own sensitivity to a
+    1e-7 relative perturbation of the inputs (1.6e-3), so it is float32 conditioning, not a semantic change.
+- The verifier's float64 run: final params agree to 1e-13, meta-grads to 1e-10, including mid-rollout
+  resets, nonzero h0, epochs=3, and the hint path at second order.
+- Continuous at epochs 0/1/3: <= 9e-7. `epochs=0` is guarded to keep the original no-update/NaN-loss behaviour.
+
+| T4-proxy counts | kernels/step | bytes/trans | FLOPs/trans |
+|---|---|---|---|
+| discrete | 2646 -> **1063** (2.5x) | 108.8 -> 104.9 KB | 1.419 -> 1.468 M |
+| cont cbandit | 6104 -> **1778** (3.4x) | 257 -> 201 KB | 2.850 -> 2.891 M |
+| cont cmemory | 6431 -> **2087** (3.1x) | 258 -> 202 KB | 2.857 -> 2.898 M |
+
+CPU interleaved A/B (3 pairs, same box): discrete 59.6-60.5k -> 74-88k tps (~1.3x); continuous
+21.1-23.8k -> 23.7-28.3k (~1.15x, noisy). The CPU is not launch-bound, so these understate the T4 effect.
+T4 expectation (reasoned, unmeasured): small-batch T4 is launch/latency-bound (240k tps at B64 =
+5.3 ms per inner step), so about 1.3-2x at B64 discrete and 1.5-2.5x for the continuous loop on
+procedural envs; ~0-5% at B512+. Brax end-to-end is physics-bound, so less.
