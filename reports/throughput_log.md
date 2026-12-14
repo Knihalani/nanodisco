@@ -1,5 +1,24 @@
 # Throughput log
 
+## Summary (branch claude/clever-ride-mwxu0k vs original 1d73ad4)
+Cumulative, CPU, from `bench/perf_ab.py` (interleaved, same harness, base-vs-current quality check):
+
+| workload | original tps | branch tps | speedup | quality |
+|---|---|---|---|---|
+| discrete B64 | 42.2k | 77.5k | **1.83x** | ok |
+| discrete B256 | 44.0k | 70.1k | **1.59x** | ok |
+| continuous B32 (cbandit+cmemory) | 20.6k | 25.5k | **1.23x** | ok |
+| continuous B128 | 19.7k | 31.9k | **1.62x** | ok |
+| eval_discovered, per repeat call | 4.1-5.5 s | 0.30-0.35 s | **~13x** | rounding |
+| eval_pg, per repeat call | 2.4-2.7 s | 0.14-0.18 s | **~16x** | rounding |
+
+T4-proxy kernel counts per inner step (launch-bound small-batch GPU regime) vs the original:
+discrete 2650 -> 1057 (2.5x fewer), cbandit 6108 -> 1757 (3.5x), cmemory 6435 -> 2066 (3.1x).
+Discrete FLOPs/transition -16% (1.419M -> 1.191M).
+**None of this has been measured on a GPU.** On the T4, run
+`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` to get real numbers, and
+`bench/perf_profile.py` to see where the remaining time goes.
+
 Measured on CPU (4 vCPU shared cloud container, jax 0.12.1) with `bench/perf_gate.py`.
 No T4 numbers here. Timing noise between identical runs is about ±30% (see `machine_drift`
 and `ref_probe` in the gate output), so only speedups well above 1.5x are meaningful.
