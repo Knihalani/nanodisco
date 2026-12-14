@@ -1,0 +1,83 @@
+diff --git a/nanodisco/rule_cont.py b/nanodisco/rule_cont.py
+index 4f14521..66f7739 100644
+--- a/nanodisco/rule_cont.py
++++ b/nanodisco/rule_cont.py
+@@ -17,7 +17,28 @@ import jax.numpy as jnp
+ 
+ from .core import dense, categorical_kl, sign_log
+ from .rule_episodic import (init_params, initial_memory, reverse_linear_memory,
+-                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32)
++                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32,
++                            _bm_to_tb)
++import os as _os
++
++# Shared-QK retrieval (port of rule_episodic's ND_SHARED_QK/ND_SIM_SCATTER): the
++# post-write read reuses the pre-write (B,M,Q) similarity matrix and recomputes
++# only the `steps` written slot rows.  Env toggle for A/B on other hardware.
++CONT_SHARED_QK = _os.environ.get("ND_CONT_SHARED_QK", "1") == "1"
++
++
++def _read_slots(simT, temp, logmass, vals, t, a):
++  """softmax over the slot axis of temp * slot-major (B,M,Q) similarities q.k + logmass,
++  applied to vals.  Returns time-major (T,B,P,V) values and conf = max(attn) == 1/Z
++  (exact: the arg-max slot's max-shifted exponent is exp(0) == 1, so no separate
++  max(attn) reduction over (B,M,Q) is needed).  The 1/Z normalisation is applied to the
++  (B,Q,V) output after the time-major transpose, where it fuses into that copy."""
++  scores = temp * simT + logmass[:, :, None]
++  smax = jnp.max(scores, axis=1, keepdims=True)
++  e = jnp.exp(scores - smax)
++  u = jnp.einsum("bmq,bmv->bqv", e, vals.astype(jnp.float32))
++  z = _bm_to_tb(jnp.transpose(jnp.sum(e, axis=1, keepdims=True), (0, 2, 1)), t, a)
++  return _bm_to_tb(u, t, a) / z, 1.0 / z
+ 
+ 
+ def kernel_weights(actions, probes, tau):
+@@ -147,7 +168,21 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
+   def retrieve(keys, vals, mass):
+     return attend_fp32(query, keys, vals, jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2)), temp)
+ 
+-  retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
++  _fp32 = lambda a: a.dtype not in (jnp.float16, jnp.bfloat16)
++  shared_qk = (CONT_SHARED_QK and ITER_READS == 1 and _fp32(slot_key) and _fp32(slot_val)
++               and steps <= slots)
++  if shared_qk:
++    # One (B,M,Q) similarity GEMM, slot-major so the post-write patch is a contiguous
++    # row scatter.  temp scales the scores inside the softmax fusion (same op order as
++    # attend_fp32); folding it into the queries, (temp*q).k, breaks exact score ties
++    # (duplicate keys) differently and so changes the max/conf subgradient.
++    n_p = query.shape[2]
++    qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_p, key_dim)
++    sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)
++    retrieved_old, conf_old = _read_slots(
++        sim_old, temp, jnp.log(jnp.maximum(slot_mass.astype(jnp.float32), 1e-2)), slot_val, steps, n_p)
++  else:
++    retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+   if ITER_READS > 1 and "qrefine" in params:
+     base_query = query
+     for _round in range(ITER_READS - 1):
+@@ -223,11 +258,24 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
+   decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
+   flat_pos = (flat_batch * slots + pos).reshape(-1)
+ 
++  if shared_qk:
++    # order the in-place key scatter after the similarity GEMM (no B*M*K copy)
++    slot_key, sim_old = jax.lax.optimization_barrier((slot_key, sim_old))
+   new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
+   new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
+   new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
+   new_ptr = (memory["ptr"] + steps + 1) % slots
+-  retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
++  if shared_qk:
++    # slot rows written this rollout (distinct since steps <= slots) are the only
++    # rows of the similarity matrix that change: patch them in place.
++    sim_wT = jnp.einsum("btk,bqk->btq", wk.reshape(batch, steps, key_dim).astype(jnp.float32), qb)
++    sim_old, retrieved_old = jax.lax.optimization_barrier((sim_old, retrieved_old))
++    sim_new = sim_old.reshape(batch * slots, -1).at[flat_pos].set(
++        sim_wT.reshape(batch * steps, -1)).reshape(sim_old.shape)
++    retrieved_new, conf_new = _read_slots(
++        sim_new, temp, jnp.log(jnp.maximum(new_slot_mass.astype(jnp.float32), 1e-2)), new_slot_val, steps, n_p)
++  else:
++    retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
+   val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+ 
+   action_feat = jnp.concatenate([
