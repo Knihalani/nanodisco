@@ -223,3 +223,6 @@ Systematic head-transplant grid (v7 heads × {overnight, v8r} substrates), all z
 
 ### v11exp long-horizon confirmation (06:23)
 MemoryChain 800-step validation, 4 seeds: seeds 1+2 converge to PERMANENT perfect 0.165 (frac-time-at-optimum 0.91/0.94); second-half mean 0.084 across seeds — 2x v10 (0.043), best long-horizon memory result of the program. Plus best-ever UmbrellaChain stability (final=peak 0.0537 both seeds) and best nano Freeway (0.0045). Costs: spaceinvaders/breakout weaker than v10. The interpolation artifact is the strongest memory+structured-task artifact; v10 remains the stronger arcade artifact.
+
+### Interpolation sweep final (06:34) — robustness confirmed, ceiling identified
+Memorychain longrun means: t=0.3: 0.0862, t=0.5: 0.084, t=0.7: 0.0836 — interpolation improvement is robust across the entire blend range, consistently 2/4 seeds converging permanent-perfect. Always seeds 1,2 converge; never 0,3 — the residual bimodality is invariant to head-parameter blending, evidence it is env-stream/agent-init coupled rather than head-regime dependent. Convergence probability ceiling ~50% for this artifact family; breaking it needs multi-seed discovery fitness or agent-init-aware methods.
