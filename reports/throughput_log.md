@@ -102,3 +102,40 @@ CPU interleaved A/B (3 pairs, same box): discrete 59.6-60.5k -> 74-88k tps (~1.3
 T4 expectation (reasoned, unmeasured): small-batch T4 is launch/latency-bound (240k tps at B64 =
 5.3 ms per inner step), so about 1.3-2x at B64 discrete and 1.5-2.5x for the continuous loop on
 procedural envs; ~0-5% at B512+. Brax end-to-end is physics-bound, so less.
+
+## 5. Discrete retrieval: one shared QK GEMM for both reads, block-decomposed pi_in
+`apply_rule` reads memory twice (pre-write and post-write) with the same T*A=80 queries per lane, against
+slot tables that differ only in the T written rows. Changes (`rule_episodic.py`, each has an `ND_*` env toggle
+for A/B on a GPU):
+- `ND_SHARED_QK` / `ND_SIM_SCATTER`: the (B,M,Q) similarity GEMM is computed once. After the first read,
+  only the T written rows are patched in place with a (B,T,Q) GEMM (4% of a QK).
+  `optimization_barrier`s order the patch after the first read and the slot-key scatter after the QK GEMM,
+  so XLA updates in place instead of copying (B,M,K)/(B,M,Q) buffers.
+  The mass term is recomputed, not reused, because log(decay*m+1e-6) != log(decay)+log(m+1e-6).
+- `conf = 1/Z` replaces `max(softmax)`. It is exactly equal: the arg-max slot's shifted exponent is
+  exp(0)=1, the gradient matches too (smax is differentiated), and one (B,Q,M) reduction is dropped.
+  The normalisation is applied after AV ((e@V)/Z).
+- `ND_TEMP_IN_QUERY`: temp scales the (B,Q,K) queries, not the (B,Q,M) scores.
+- `ND_PI_BLOCK`: the per-(T,B) rb / taken*rb / (1-taken)*rb rows of `pi_in` become one (T,B,R)x(R,3R) GEMM
+  plus a select (taken is one-hot). `pi_mem` and `val_read` ride along as two extra output columns of
+  the action-feature GEMM. This removes the (T,B,A,301) and (T,B,A,134) concats.
+- `ND_WRITE_KEY_GATHER`: the write key is gathered from the already-computed query rows.
+- `ND_TOP2_NOSORT`: the top-2 margin uses argmax+mask, not a sort. Values are identical, including ties.
+Fallbacks keep the original path for TOPK, ITER_READS>1, ACCUM_WRITE and fp16/bf16 storage.
+
+Exactness: gate PASS. Non-gate paths vs the previous commit: forward <= 7.8e-6 relative, meta-gradients
+w.r.t. rule params <= 9.1e-4 (noise floor 1.6e-3, see section 4). The verifier also checked ptr wraparound,
+exact score ties, tiny masses and temp=e^5, and against float64 the new path is closer than the old one.
+
+Counts (T4 proxy, discrete): FLOPs/trans 1.468M -> **1.191M (-19%)**, bytes 104.9 -> 95.5 KB, kernels 1063 -> 1057.
+CPU interleaved A/B (3 pairs): discrete 49-70k -> 69-74k tps (per-pair 1.40x / 1.19x / 1.06x). The verifier's
+CPU-time A/B was 1.28-1.31x. The unchanged continuous workload in the same runs moved 0.92-0.99x (noise reference).
+T4 expectation: ~1.0x at B64 (launch-bound, kernel count unchanged), ~1.1-1.2x at B512-B2048
+(FLOP/bandwidth-bound plateau: -25% retrieval GEMM FLOPs, one fewer (B,80,512) write, no B*M*K slot-key copies).
+
+Considered and NOT merged:
+- Fresh-memory slot windows (verified exact). They run the first ~M/(T+1) inner steps on a shrinking slot
+  window: 1.5x on the 4-step gate, only ~1.1x at K=30 and ~1.04x at K=150. The cost is a ~5x larger
+  compile for the discrete scan, and compile time already dominates eval drivers (section 7).
+- Static-zero-cost loss-term elision: `runtime.py` logs `y_loss`/`z_loss`, so it would change
+  diagnostics. Its backward saving is already captured by section 4's head pruning.

@@ -164,6 +164,53 @@ def attend_fp32(query, keys, vals, logmass, temp):
   return val, conf
 
 
+NORM_AFTER_AV = _os.environ.get("ND_NORM_AFTER_AV", "1") == "1"
+SHARED_QK = _os.environ.get("ND_SHARED_QK", "1") == "1"
+ORDER_KEY_SCATTER = _os.environ.get("ND_ORDER_KEY_SCATTER", "1") == "1"
+SIM_SCATTER = _os.environ.get("ND_SIM_SCATTER", "1") == "1"
+WRITE_KEY_GATHER = _os.environ.get("ND_WRITE_KEY_GATHER", "1") == "1"
+TOP2_NOSORT = _os.environ.get("ND_TOP2_NOSORT", "1") == "1"
+PI_BLOCK = _os.environ.get("ND_PI_BLOCK", "1") == "1"
+TEMP_IN_QUERY = _os.environ.get("ND_TEMP_IN_QUERY", "1") == "1"
+
+
+def _softmax_read(sim, temp, logmass, vals):
+  """softmax(temp*sim + logmass) @ vals over the slot axis, plus max attention.
+
+  sim: (B,Q,M) batch-major similarities.  Same op sequence as jax.nn.softmax
+  (max-shift, exp, sum, divide).  max(attn) == 1/Z exactly: the max-shifted
+  exponent of the arg-max slot is exp(0) == 1 and division is monotone, so the
+  separate reduction over (B,Q,M) is dropped.  The derivative also matches
+  (d max(attn) = attn_m*(ds_m* - sum attn ds)) because smax is differentiated.
+  """
+  scores = sim + logmass[:, None, :] if temp is None else temp * sim + logmass[:, None, :]
+  smax = jnp.max(scores, axis=-1, keepdims=True)
+  e = jnp.exp(scores - smax)
+  z = jnp.sum(e, axis=-1, keepdims=True)
+  if NORM_AFTER_AV:
+    # (e @ V) / z: divides the (B,Q,V) output instead of the (B,Q,M) weights.
+    val = jnp.einsum("bqm,bmv->bqv", e, vals.astype(jnp.float32)) / z
+  else:
+    val = jnp.einsum("bqm,bmv->bqv", e / z, vals.astype(jnp.float32))
+  return val, 1.0 / z
+
+
+def _softmax_read_mq(simT, logmass, vals):
+  """As _softmax_read (temp pre-folded) for slot-major (B,M,Q) similarities."""
+  scores = simT + logmass[:, :, None]
+  smax = jnp.max(scores, axis=1, keepdims=True)
+  e = jnp.exp(scores - smax)
+  zs = jnp.sum(e, axis=1, keepdims=True)
+  z = jnp.transpose(zs, (0, 2, 1))  # (B,Q,1)
+  val = jnp.einsum("bmq,bmv->bqv", e, vals.astype(jnp.float32)) / z
+  return val, 1.0 / z
+
+
+def _bm_to_tb(x, t, a):
+  b = x.shape[0]
+  return jnp.transpose(x.reshape(b, t, a, -1), (1, 0, 2, 3))
+
+
 def batch_lookup(x, actions):
   return jnp.take_along_axis(x, actions[..., None, None], axis=-2)[..., 0, :]
 
@@ -192,8 +239,15 @@ def build_features(agent_out, actions, rewards, terminal):
   logp_taken = jnp.take_along_axis(logp, actions[..., None], axis=-1)[..., 0]
   prob_taken = jnp.take_along_axis(probs, actions[..., None], axis=-1)[..., 0]
   max_prob = jnp.max(probs, axis=-1)
-  top2, _ = jax.lax.top_k(probs, 2)
-  margin = top2[..., 0] - top2[..., 1]
+  if TOP2_NOSORT:
+    # top_k(probs, 2) without a sort: mask the first arg-max and take the max of
+    # the rest.  Identical values incl. ties (duplicate maxima give margin 0).
+    first = jnp.argmax(probs, axis=-1)
+    second = jnp.max(jnp.where(jnp.arange(probs.shape[-1]) == first[..., None], -jnp.inf, probs), axis=-1)
+    margin = max_prob - second
+  else:
+    top2, _ = jax.lax.top_k(probs, 2)
+    margin = top2[..., 0] - top2[..., 1]
   num_actions = logits.shape[-1]
   action_scale = jnp.log(jnp.asarray(num_actions, dtype=jnp.float32)) * jnp.ones_like(entropy)
 
@@ -251,8 +305,15 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   key_taken = batch_lookup(key_source, actions)
   key_scale = params.get("key_in_scale", 1.0)
   key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
-  write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
-  raw_write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
+  query_raw = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
+  query_raw = query_raw / (jnp.linalg.norm(query_raw, axis=-1, keepdims=True) + 1e-3)
+  if WRITE_KEY_GATHER:
+    # The write key is the taken action's (uncentered) query row: gather it
+    # instead of a second key_in GEMM + tanh + norm on the gathered key.
+    raw_write_key = batch_lookup(query_raw, actions)
+  else:
+    write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
+    raw_write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
   write_key = raw_write_key
   # EMA-centered keys: subtract a per-instance running mean of past write keys
   # (kept in the memory state) from both write and query keys, then renormalize.
@@ -295,8 +356,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   rank = r.shape[-1]
   latent = z_taken.shape[-1]
 
-  query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
-  query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+  query = query_raw
   if KEY_EMA and "key_mean" in memory:
     kmq = memory["key_mean"].astype(query.dtype)  # (B,K)
     query_c = query - kmq[None, :, None, :]
@@ -350,7 +410,30 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # Read the pre-rollout memory before writing.  The writer receives both the
   # current key's prior value code and a policy-weighted next-state value code;
   # whether and how to bootstrap from them is learned rather than hard-coded.
-  retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+  # Shared-QK fast path: the post-write read uses the same queries against a slot
+  # table that differs from the pre-write one only in the `steps` circularly
+  # written slots, so the (B, T*A, M) similarity GEMM is computed once and only
+  # the written columns are recomputed (a (B, T*A, T) GEMM).  Exact up to float
+  # rounding.  The mass term is NOT reused (log(decay*m+1e-6) != log(decay)+log(m+1e-6)).
+  _fp32 = lambda x: x.dtype not in (jnp.float16, jnp.bfloat16)
+  shared_qk = (SHARED_QK and not TOPK and ITER_READS == 1 and not ACCUM_WRITE and _fp32(slot_key)
+               and _fp32(slot_val) and steps <= slots)
+  if shared_qk:
+    n_act = query.shape[2]
+    qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)
+    # temp folded into the (B,Q,K) query instead of scaling the (B,Q,M) scores.
+    qtemp = None if (TEMP_IN_QUERY or SIM_SCATTER) else temp
+    if qtemp is None:
+      qb = qb * temp
+    if SIM_SCATTER:
+      sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)  # (B,M,Q)
+      _ro, _co = _softmax_read_mq(sim_old, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+    else:
+      sim_old = jnp.einsum("bqk,bmk->bqm", qb, slot_key.astype(jnp.float32))
+      _ro, _co = _softmax_read(sim_old, qtemp, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+    retrieved_old, conf_old = _bm_to_tb(_ro, steps, n_act), _bm_to_tb(_co, steps, n_act)
+  else:
+    retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
   if ITER_READS > 1 and "qrefine" in params:
     base_query = query
     for _round in range(ITER_READS - 1):
@@ -451,11 +534,36 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   else:
     flat_pos = (flat_batch * slots + pos).reshape(-1)
 
+  if shared_qk and ORDER_KEY_SCATTER:
+    # Data-order the key scatter after the pre-write similarity GEMM so XLA can
+    # update the slot-key table in place instead of copying all B*M*K floats.
+    slot_key, sim_old = jax.lax.optimization_barrier((slot_key, sim_old))
   new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
   new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
   new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
   new_ptr = (memory["ptr"] + steps + 1) % slots
-  retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
+  if shared_qk:
+    # slot m was written at rollout step (m - ptr) mod M iff that is < steps
+    # (positions are distinct because steps <= slots).
+    wk_b = jnp.transpose(write_key, (1, 0, 2)).astype(slot_key.dtype).astype(jnp.float32)
+  if shared_qk and SIM_SCATTER:
+    # Patch the written rows of the (dead after the first read) similarity buffer
+    # in place: B*T rows of T*A floats instead of a full (B,M,Q) select pass.
+    sim_wT = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q)
+    sim_old, _ro = jax.lax.optimization_barrier((sim_old, _ro))
+    sim_new = sim_old.reshape(batch * slots, -1).at[flat_pos].set(sim_wT.reshape(batch * steps, -1)).reshape(sim_old.shape)
+    _rn, _cn = _softmax_read_mq(sim_new, jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6), new_slot_val)
+    retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
+  elif shared_qk:
+    sim_w = jnp.einsum("bqk,btk->bqt", qb, wk_b)  # (B, T*A, T)
+    off = (jnp.arange(slots, dtype=jnp.int32)[None, :] - memory["ptr"][:, None]) % slots  # (B,M)
+    is_w = off < steps
+    idx = jnp.broadcast_to(jnp.minimum(off, steps - 1)[:, None, :], sim_old.shape)
+    sim_new = jnp.where(is_w[:, None, :], jnp.take_along_axis(sim_w, idx, axis=-1), sim_old)
+    _rn, _cn = _softmax_read(sim_new, qtemp, jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6), new_slot_val)
+    retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
+  else:
+    retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
   val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
 
   action_feat = jnp.concatenate([
@@ -472,19 +580,48 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # Preserve the multiplicative credit primitives instead of forcing a shallow
   # ReLU network to synthesize them.  The sign, magnitude, timescale, and use of
   # every term remain learned; this is factorization, not a fixed update rule.
-  credit_feat = jnp.concatenate([
-      taken[..., None] * rb,
-      (1.0 - taken[..., None]) * rb,
-  ], axis=-1)
-  pi_input = jnp.concatenate([rb, credit_feat, action_feat], axis=-1)
   pi_scale = params.get("pi_in_scale", 1.0)
   pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
-  pi_h = jax.nn.relu(jnp.einsum("...i,io->...o", pi_input, pi_w) + params["pi_in"]["b"])
-  mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
-  if params["pi_mem"]["w"].shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
-    clk_conf = clk1[None, :, None, None]
-    mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
-  mem_score = dense(mem_input, params["pi_mem"])[..., 0]
+  n_af = action_feat.shape[-1]
+  mem_w = params["pi_mem"]["w"]
+  if (PI_BLOCK and pi_w.shape[0] == 3 * rank + n_af
+      and mem_w.shape[0] == 2 * value_dim + 6):
+    # Block-decomposed pi_in: the rb / taken*rb / (1-taken)*rb rows only depend on
+    # (T,B), so they are one (T,B,rank)x(rank,3*rank) GEMM instead of 3*rank of
+    # the (T,B,A,301) contraction; taken is one-hot so the credit blocks reduce
+    # to a select.  pi_mem's retrieved/conf rows and val_read on retrieved_new
+    # ride along as two extra output columns of the action-feature GEMM, removing
+    # the (T,B,A,134) concat and two N=1 GEMMs.  Exact up to summation order.
+    w_rb, w_t, w_nt, w_af = (pi_w[:rank], pi_w[rank:2 * rank], pi_w[2 * rank:3 * rank], pi_w[3 * rank:])
+    o_ro = n_af - (2 * value_dim + 2)  # action_feat ends with [ro, rn, co, cn]
+    w_mem_col = jnp.zeros((n_af, 1), jnp.float32).at[o_ro:].set(mem_w[:2 * value_dim + 2])
+    vr = params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)})
+    w_vsn_col = jnp.zeros((n_af, 1), jnp.float32).at[o_ro + value_dim:o_ro + 2 * value_dim].set(vr["w"])
+    w_af_big = jnp.concatenate([w_af, w_mem_col, w_vsn_col], axis=-1)
+    hr = jnp.einsum("...i,io->...o", r, jnp.concatenate([w_rb, w_t, w_nt], axis=-1))  # (T,B,3R)
+    h_rb, h_t, h_nt = hr[..., :rank], hr[..., rank:2 * rank], hr[..., 2 * rank:]
+    ha = jnp.einsum("...i,io->...o", action_feat, w_af_big)  # (T,B,A,R+2)
+    credit_h = jnp.where(taken[..., None] > 0, (h_rb + h_t)[..., None, :], (h_rb + h_nt)[..., None, :])
+    pi_h = jax.nn.relu(credit_h + ha[..., :rank] + params["pi_in"]["b"])
+    val_score_new = ha[..., rank + 1] + vr["b"][0]
+    mem_lin = ha[..., rank]
+    rest = mem_w[2 * value_dim + 2:, 0]
+    clk_c = clk1[None, :, None]
+    mem_lin = (mem_lin + val_score * rest[0] + val_score_new * rest[1]
+               + (conf_old[..., 0] * clk_c) * rest[2] + (conf_new[..., 0] * clk_c) * rest[3])
+    mem_score = mem_lin + params["pi_mem"]["b"][0]
+  else:
+    credit_feat = jnp.concatenate([
+        taken[..., None] * rb,
+        (1.0 - taken[..., None]) * rb,
+    ], axis=-1)
+    pi_input = jnp.concatenate([rb, credit_feat, action_feat], axis=-1)
+    pi_h = jax.nn.relu(jnp.einsum("...i,io->...o", pi_input, pi_w) + params["pi_in"]["b"])
+    mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
+    if params["pi_mem"]["w"].shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
+      clk_conf = clk1[None, :, None, None]
+      mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
+    mem_score = dense(mem_input, params["pi_mem"])[..., 0]
   pi_raw = dense(pi_h, params["pi_out"])[..., 0] + mem_score
   pi_raw = pi_raw - jnp.mean(pi_raw, axis=-1, keepdims=True)
   # Softmax targets have a meaningful inverse temperature but an uninteresting
