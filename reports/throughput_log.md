@@ -177,3 +177,15 @@ no processes running.
 
 Cumulative result on this 4-vCPU box (2 rounds, B64 discrete / B32 continuous):
 `PERF_AB B64 quality=ok discrete 43369->85037 (1.96x) continuous(B32) 20031->28048 (1.40x)`.
+
+## 8. `eval_discovered_many`: independent eval runs as one vmapped program
+Seeds/envs of one kind are stacked and the whole inner-training program is vmapped. Each run keeps its own
+agent copy, memory and RNG, so it is the same computation as separate `eval_discovered` calls; batching only
+changes float summation order. `bench/final_validation.py` now runs its three seeds per kind this way
+(smoke-tested at K=12).
+CPU, stoch, K=60, 3 seeds: sequential 1.80-2.39 s vs vmapped 1.61-2.03 s (~1.15x; 4 cores are already
+busy at B32). Curves: identical NaN pattern, final-row max relative diff 2e-3. That is chaotic float drift
+over 60 training steps, not a systematic change.
+T4 expectation (unmeasured): B32 single runs sit deep in the launch-bound regime (240k tps at B64 vs
+454k at B2048), so batching 3-18 runs per launch should approach the plateau, ~1.5-2x execution on top of
+section 6.

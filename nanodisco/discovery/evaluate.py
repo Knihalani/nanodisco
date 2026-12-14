@@ -105,6 +105,43 @@ def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
   return np.array(vals), finals
 
 
+@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
+                                             "y_cost", "z_cost", "validation_stride"))
+def _eval_discovered_many_program(rule_params, rule_memories, agent_params, env_arrays, qtabs, vtabs, inner_lr,
+                                  seeds, *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
+                                  validation_stride):
+  def one(mem, env_a, q, v, seed):
+    return _eval_discovered_program.__wrapped__(
+        rule_params, mem, agent_params, env_a, q, v, inner_lr, seed, rule_static=rule_static,
+        env_static=env_static, rule_impl=rule_impl, inner_steps=inner_steps, y_cost=y_cost,
+        z_cost=z_cost, validation_stride=validation_stride)
+  return jax.vmap(one)(rule_memories, env_arrays, qtabs, vtabs, seeds)
+
+
+def eval_discovered_many(rule_params, rule_memories, agent_params, envs, qtabs, vtabs, rule_impl,
+                         inner_steps=150, inner_lr=1e-2, seeds=(0,), y_cost=0.0, z_cost=0.0):
+  """eval_discovered for several independent runs at once (one vmapped program).
+
+  envs/qtabs/vtabs/rule_memories/seeds are per-run lists; all envs must share structure and
+  static fields (same kind, batch, horizon).  Each run is the same computation as a separate
+  eval_discovered call (independent agents, memories and RNG); batching only changes float
+  summation order.  Many short B32 runs become one wide launch, which is what a GPU needs.
+  Returns (vals[n_runs, inner_steps, 3], finals with a leading run axis)."""
+  split = [_split_static(e) for e in envs]
+  env_static = split[0][1]
+  if any(st != env_static for _, st in split):
+    raise ValueError("eval_discovered_many: envs differ in static fields; group runs by kind/shape")
+  stack = lambda xs: jax.tree.map(lambda *a: jnp.stack([jnp.asarray(x) for x in a]), *xs)
+  rp, rule_static = _split_static(rule_params)
+  finals, vals = _eval_discovered_many_program(
+      rp, stack(rule_memories), agent_params, stack([e for e, _ in split]),
+      jnp.stack([jnp.asarray(q) for q in qtabs]), jnp.stack([jnp.asarray(v) for v in vtabs]),
+      jnp.float32(inner_lr), jnp.asarray(seeds, dtype=jnp.int32), rule_static=rule_static,
+      env_static=env_static, rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost,
+      z_cost=z_cost, validation_stride=10)
+  return np.array(vals), finals
+
+
 @functools.partial(jax.jit, static_argnames=("env_static", "inner_steps"))
 def _eval_pg_program(agent_params, env_arrays, qtab, vtab, lr, seed, *, env_static, inner_steps):
   env = _join_static(env_arrays, env_static)
