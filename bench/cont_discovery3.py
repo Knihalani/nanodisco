@@ -84,12 +84,12 @@ def main():
   batch = int(sys.argv[4]) if len(sys.argv) > 4 else 64
   act_dim = int(sys.argv[5]) if len(sys.argv) > 5 else 4
   sigma0 = 0.2
-  out_path = "artifacts/contwave3_ckpt.pkl"
+  out_path = "artifacts/contwave3c_ckpt.pkl"
 
   # scenario mixture: multiple seeds per family for generalization
   scens = []
   for seed in (0, 1):
-    scens.append(("cbandit", seed))
+    scens.append(("cbanditd", seed) if seed == 0 else ("cbandit", seed))
     scens.append(("ctrack", seed))
     scens.append(("cmemory", seed))
 
@@ -153,12 +153,21 @@ def main():
     env_fns.append((f"{kind}{seed}", vf))
 
   def fitness_pop(zs, gen):
+    # noise-immune selection: identical evaluation noise across population members
+    # (common random numbers) so fitness differences reflect rule quality, not
+    # noise luck -- the measured failure mode of per-member noise.  Multiple
+    # noise seeds averaged to reduce the variance further.
     totals = jnp.zeros((pop,), dtype=jnp.float32)
-    rngs = jax.random.split(jax.random.PRNGKey(gen * 131 + 1), pop)
-    for name, vf in env_fns:
-      fits = vf(zs, rngs)
-      totals = totals + fits
-    return totals / len(env_fns)
+    nseeds_fit = 3
+    for s in range(nseeds_fit):
+      shared = jax.random.split(jax.random.PRNGKey(gen * 131 + s * 17 + 1), 1)[0]
+      rngs = jnp.repeat(shared[None], pop, axis=0) if shared.ndim == 0 else jnp.broadcast_to(shared[None], (pop,) + shared.shape)
+      # split once per member-count but identical keys: vmap evaluates same noise
+      rngs = jax.random.split(shared, pop) * 0 + shared  # (pop, 2) identical rows
+      for name, vf in env_fns:
+        fits = vf(zs, rngs)
+        totals = totals + fits
+    return totals / (len(env_fns) * nseeds_fit)
 
   rng = np.random.default_rng(0)
   mean = np.asarray(z0, dtype=np.float64)
@@ -190,7 +199,7 @@ def main():
 
   pickle.dump({"best": reconstruct(jnp.asarray(best_z, dtype=jnp.float32)),
                "center": reconstruct(jnp.asarray(mean, dtype=jnp.float32)),
-               "best_fit": best_fit, "hist": hist}, open("artifacts/contwave3_final.pkl", "wb"))
+               "best_fit": best_fit, "hist": hist}, open("artifacts/contwave3c_final.pkl", "wb"))
   print("done. best_fit", best_fit)
 
 

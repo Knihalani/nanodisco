@@ -29,12 +29,37 @@ def make_procedural(kind: str, batch: int, horizon: int = 20, act_dim: int = 4,
   rng = jax.random.PRNGKey(seed)
   keys = jax.random.split(rng, 6)
 
+  if kind == "cbanditd":
+    # dense continuous bandit: reward = 1 - ||a - c||^2/act_dim for per-instance
+    # random target point c.  Informative everywhere; the minimal test of
+    # continuous action-space inference through memory.
+    centers = jax.random.uniform(keys[0], (batch, 1, act_dim), minval=-0.7, maxval=0.7)
+    codes = jax.random.normal(keys[2], (batch, obs_dim))
+
+    def reset(rng):
+      phase = jnp.zeros((batch,), dtype=jnp.float32)
+      obs = jnp.concatenate([codes, phase[:, None]], axis=-1)
+      return (phase,), obs
+
+    def step(rng, carry, action):
+      (phase,) = carry
+      d2 = jnp.sum((action - centers[:, 0, :]) ** 2, axis=-1)
+      rew = 1.0 - d2 / act_dim
+      new_phase = jnp.mod(phase + 1.0 / horizon, 1.0)
+      obs = jnp.concatenate([codes, new_phase[:, None]], axis=-1)
+      return (new_phase,), obs, rew, jnp.zeros((batch,), dtype=jnp.float32)
+
+    opt_reward = jnp.ones((batch,), dtype=jnp.float32)
+    return {"kind": kind, "batch_size": batch, "act_dim": act_dim, "obs_dim": obs_dim + 1,
+            "horizon": horizon, "reset": reset, "step": step, "continuous": True,
+            "opt_reward": opt_reward, "name": f"cbanditd-{seed}", "centers": centers}
+
   if kind == "cbandit":
     # per-instance random bump centers in action space + instance code observation
     centers = jax.random.uniform(keys[0], (batch, nbump, act_dim), minval=-0.8, maxval=0.8)
     heights = jax.random.uniform(keys[1], (batch, nbump), minval=0.3, maxval=1.0)
     widths = jnp.full((batch, nbump), 0.15)
-    codes = jax.random.normal(keys[2], (batch, obs_dim)) * 0.0  # uninformative obs
+    codes = jax.random.normal(keys[2], (batch, obs_dim))  # uninformative obs
     best_val = jnp.max(heights, axis=-1)  # per-instance optimal reward
 
     def reset(rng):
@@ -116,8 +141,8 @@ def make_procedural(kind: str, batch: int, horizon: int = 20, act_dim: int = 4,
 def make_env(name: str, batch: int, horizon: int = 20, act_dim: int = 4, seed: int = 0):
   """Factory mirroring contenvs.make_env for procedural kinds: 'cbandit', 'ctrack', 'cmemory'."""
   base = name.split("#")[0]
-  if base == "cbandit":
-    return make_procedural("cbandit", batch, horizon, act_dim=act_dim, obs_dim=12, seed=seed)
+  if base in ("cbandit", "cbanditd"):
+    return make_procedural(base, batch, horizon, act_dim=act_dim, obs_dim=12, seed=seed)
   if base in ("ctrack", "cmemory"):
     return make_procedural(base, batch, horizon, act_dim=act_dim, obs_dim=12, seed=seed)
   raise ValueError(f"unknown procedural continuous env {name}")
