@@ -232,7 +232,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   key_scale = params.get("key_in_scale", 1.0)
   key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
   write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
-  write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
+  raw_write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
+  write_key = raw_write_key
   # EMA-centered keys: subtract a per-instance running mean of past write keys
   # (kept in the memory state) from both write and query keys, then renormalize.
   # Random projections of inputs with a dominant shared component concentrate
@@ -255,10 +256,11 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # giving the rule an exploration prior shaped entirely by discovery.  Cost is one
   # einsum already cheap relative to per-action retrieval.
   _nov_gain = params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0
+  _wsim_raw = None
   if isinstance(_nov_gain, jnp.ndarray) or _nov_gain != 0.0:
-    _wsim_n = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
+    _wsim_raw = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
     _live_slots = (slot_mass.astype(jnp.float32) > 1e-6)[None, :, :]
-    _wsim_n = jnp.where(_live_slots, _wsim_n, -1.0)
+    _wsim_n = jnp.where(_live_slots, _wsim_raw, -1.0)
     novelty = 1.0 - jnp.max(_wsim_n, axis=-1)  # (T,B)
   else:
     novelty = jnp.zeros_like(rewards)
@@ -397,7 +399,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   if ACCUM_WRITE and "accum_theta" in params:
     # content addressing: match each write key against current slots (cheap:
     # one (T,B,K)x(B,M,K) contraction, small next to the per-action retrieval).
-    wsim = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
+    wsim = _wsim_raw if _wsim_raw is not None else jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
     best = jnp.argmax(wsim, axis=-1)  # (T,B)
     best_sim = jnp.max(wsim, axis=-1)  # (T,B)
     theta = params["accum_theta"]
@@ -460,17 +462,21 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # direction and gain so discovery can rotate the target distribution without
   # first having to amplify or decompress it.
   # artifact-baked architecture flags override envvar defaults (read at trace time)
-  _contrast = bool(params.get("_contrast_dir", CONTRAST_DIR)) if isinstance(params, dict) else CONTRAST_DIR
-  if _contrast:
+  _cd_raw = params.get("_contrast_dir", CONTRAST_DIR) if isinstance(params, dict) else CONTRAST_DIR
+  _ds_raw = params.get("_dirscale", None) if isinstance(params, dict) else None
+  _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True))
+  if isinstance(_cd_raw, jax.core.Tracer) or isinstance(_ds_raw, jax.core.Tracer):
+    _scale = _ds_raw if _ds_raw is not None else float(_os.environ.get("ND_DIRSCALE", "1.0"))
+    direction = jnp.where(jnp.asarray(_cd_raw, dtype=jnp.bool_), pi_raw / (_scale + _rms), pi_raw / (_rms + 1e-3))
+  elif bool(_cd_raw):
     # contrast-sensitive direction: magnitude scales with true pi_raw contrast, so
     # targets self-attenuate when memory values homogenize (the inversion amplifier
     # removed architecturally rather than learned).  Bounded: large contrast recovers
     # approximately unit direction, so discovery retains its strong-target regime.
-    _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True))
-    _scale = float(params.get("_dirscale", _os.environ.get("ND_DIRSCALE", "1.0"))) if isinstance(params, dict) else float(_os.environ.get("ND_DIRSCALE", "1.0"))
+    _scale = float(_ds_raw) if _ds_raw is not None else float(_os.environ.get("ND_DIRSCALE", "1.0"))
     direction = pi_raw / (_scale + _rms)
   else:
-    direction = pi_raw / (jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True)) + 1e-3)
+    direction = pi_raw / (_rms + 1e-3)
   gain_input = r
   gw = params["pi_gain"]["w"].shape[0]
   if gw >= r.shape[-1] + 1:
@@ -511,9 +517,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     # rollout-time mean of this rollout's (uncentered) write keys per instance,
     # EMA-smoothed: adapts to the environment's shared observation structure
     # within the first few rollouts and drifts slowly thereafter.
-    raw_wk = jnp.tanh(jnp.einsum("...i,io->...o", batch_lookup(key_source, actions), key_w) + params["key_in"]["b"])
-    raw_wk = raw_wk / (jnp.linalg.norm(raw_wk, axis=-1, keepdims=True) + 1e-3)
-    rollout_mean = jnp.mean(raw_wk, axis=0)  # (B,K) mean over rollout time
+    rollout_mean = jnp.mean(raw_write_key, axis=0)  # (B,K) mean over rollout time
     new_key_mean = 0.9 * memory["key_mean"].astype(jnp.float32) + 0.1 * rollout_mean.astype(jnp.float32)
   else:
     new_key_mean = memory.get("key_mean", jnp.zeros((write_key.shape[1], write_key.shape[-1]), dtype=jnp.float32))
