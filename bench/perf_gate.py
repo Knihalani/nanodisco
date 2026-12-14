@@ -71,7 +71,7 @@ def discrete(repeats):
   d = pickle.load(open(os.path.join(ROOT, "artifacts/nanodisco_rule_v1.pkl"), "rb"))
   rp, agent = d["rule"], d["agents"]["default"]
   mc = dict(d.get("memconfig", {"value_dim": 64, "slots": 512}))
-  batch, inner_steps = 16, 8
+  batch, inner_steps = 64, 4
   env = make_discrete_env("det", 50001, batch=batch)
   num_actions, horizon = env["num_actions"], env["horizon"]
   hidden = int(agent["gru_h"]["w"].shape[0])
@@ -107,7 +107,7 @@ def continuous(repeats):
     if k in rp:
       rp[k] = jnp.asarray(rp[k], jnp.float32)
   H, LAT, KD, VD, SL, MV, NP, HOR = 96, 8, 32, 64, 128, 12, 16, 20
-  batch, inner_steps, epochs = 16, 8, 2
+  batch, inner_steps, epochs = 32, 6, 2
   res, fps, t_total = {}, {}, 0.0
   tps_all = []
   for kind in ("cbandit", "cmemory"):

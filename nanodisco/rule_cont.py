@@ -17,7 +17,7 @@ import jax.numpy as jnp
 
 from .core import dense, categorical_kl, sign_log
 from .rule_episodic import (init_params, initial_memory, reverse_linear_memory,
-                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA)
+                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32)
 
 
 def kernel_weights(actions, probes, tau):
@@ -145,12 +145,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
 
   def retrieve(keys, vals, mass):
-    sim = jnp.einsum("tbak,bmk->tbam", query, keys.astype(jnp.float32))
-    scores = temp * sim + jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2))[None, :, None, :]
-    attn = jax.nn.softmax(scores, axis=-1)
-    val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
-    conf = jnp.max(attn, axis=-1)[..., None]
-    return val, conf
+    return attend_fp32(query, keys, vals, jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2)), temp)
 
   retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
   if ITER_READS > 1 and "qrefine" in params:

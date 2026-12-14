@@ -144,6 +144,26 @@ def apply_artifact_arch(art):
   return cd, ds
 
 
+def attend_fp32(query, keys, vals, logmass, temp):
+  """Exact softmax retrieval in batch-major layout.
+
+  Same math as the (T,B,A,M) einsum pair, but the per-lane queries are folded into
+  one (B, T*A, K) x (B, K, M) batched GEMM.  The time-major einsum lowers to a poorly
+  tiled contraction on CPU (2.2x slower, measured); results agree to float rounding.
+  query: (T,B,A,K); keys: (B,M,K); vals: (B,M,V); logmass: (B,M) log of the slot mass term.
+  """
+  t, b, a, k = query.shape
+  qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(b, t * a, k)
+  sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
+  scores = temp * sim + logmass[:, None, :]
+  attn = jax.nn.softmax(scores, axis=-1)
+  val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
+  conf = jnp.max(attn, axis=-1)[..., None]
+  val = jnp.transpose(val.reshape(b, t, a, -1), (1, 0, 2, 3))
+  conf = jnp.transpose(conf.reshape(b, t, a, 1), (1, 0, 2, 3))
+  return val, conf
+
+
 def batch_lookup(x, actions):
   return jnp.take_along_axis(x, actions[..., None, None], axis=-2)[..., 0, :]
 
@@ -283,6 +303,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     query = query_c / (jnp.linalg.norm(query_c, axis=-1, keepdims=True) + 1e-3)
   temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
   def retrieve(keys, vals, mass):
+    if keys.dtype not in (jnp.float16, jnp.bfloat16) and vals.dtype not in (jnp.float16, jnp.bfloat16) and not TOPK:
+      return attend_fp32(query, keys, vals, jnp.log(mass.astype(jnp.float32) + 1e-6), temp)
     # Low-precision storage also computes the attention GEMMs in low precision
     # with fp32 accumulation: on tensor-core hardware this is the dominant cost
     # of the rule and fp16/bf16 keys are several times cheaper.  fp32 storage is
