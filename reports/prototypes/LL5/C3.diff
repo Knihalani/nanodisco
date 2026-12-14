@@ -1,0 +1,64 @@
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -126,7 +126,11 @@
+   def expand_pi_scale(g):
+     return jnp.concatenate([jnp.full((n,), g[i], dtype=jnp.float32) for i, n in enumerate(pi_scale_pieces)])
+ 
+-  def with_head(v):
++  def with_head(v, base=None):
++    # base: the base rule's array leaves, passed as a jit ARGUMENT by the group programs so
++    # the compiled executables do not depend on their values (persistent compile-cache
++    # hits across phases/waves/seeds whose base rule or agent init differ).
++    base = base_rule if base is None else (base_rule | base)
+     hd = unflat(jnp.array(v, dtype=jnp.float32))
+     pg = hd.pop("pi_scale_group"); kg = hd.pop("key_scale_group")
+     extra = {}
+@@ -134,21 +138,24 @@
+       extra["qrefine"] = qrecon(hd.pop("qrefine_z"))
+     if core_recon is not None:
+       extra = extra | core_recon(hd.pop("core_z"))
+-    return base_rule | hd | extra | {
++    return base | hd | extra | {
+       "pi_in_scale": expand_pi_scale(pg),
+       "key_in_scale": jnp.concatenate([jnp.full((key_scale_width,), kg[i], dtype=jnp.float32) for i in range(key_scale_groups)])}
+ 
+   agents = {g["name"]: init_agent_for_group(g, seed=100 + seed, hidden=hidden, obs_dim=obs_dim + 1)
+             for g in groups}
+ 
++  base_args = {k: jax.tree.map(jnp.asarray, v) for k, v in base_rule.items()
++               if not isinstance(v, (str, bool, int, float, type(None)))}
++
+   def make_group_fitness(gcfg):
+     S, A, H = gcfg["num_states"], gcfg["num_actions"], gcfg["horizon"]
+     T = H
+-    ap = agents[gcfg["name"]]
+     rm = rule_impl.initial_memory(12, B, **memconfig)
+ 
+-    def one_fitness(headv, arrays, qtab, vtab, init_obs, rngs):
+-      rp = with_head(headv)
++    def one_fitness(headv, arrays, qtab, vtab, init_obs, rngs, consts):
++      rp = with_head(headv, consts["base"])
++      ap = consts["ap"]
+       es, obs = init_obs
+       h0 = compact_agent.initial_state(B, HID)
+       os0 = Adam.init(ap)
+@@ -172,12 +179,14 @@
+       latemin = jnp.min(jnp.where(finite, late, -1.0))
+       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+ 
+-    def fitness(headv, env, qtab, vtab, init_obs, rngs):
+-      return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
++    def fitness(headv, env, qtab, vtab, init_obs, rngs, consts):
++      return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, e, q, v, x, r, consts))(env, qtab, vtab, init_obs, rngs))
+ 
+-    def popfitness(headvs, env, qtab, vtab, init_obs, rngs):
+-      return jax.vmap(lambda hh: fitness(hh, env, qtab, vtab, init_obs, rngs))(headvs)
+-    return jax.jit(popfitness), jax.jit(fitness), T
++    def popfitness(headvs, env, qtab, vtab, init_obs, rngs, consts):
++      return jax.vmap(lambda hh: fitness(hh, env, qtab, vtab, init_obs, rngs, consts))(headvs)
++    jp, jf = jax.jit(popfitness), jax.jit(fitness)
++    consts = {"base": base_args, "ap": agents[gcfg["name"]]}
++    return (lambda *a: jp(*a, consts)), (lambda *a: jf(*a, consts)), T
+ 
+   group_fns = {g["name"]: make_group_fitness(g) for g in groups}
+ 

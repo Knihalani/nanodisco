@@ -25,9 +25,10 @@ Unless noted otherwise, every patch keeps legacy defaults: new behaviour is behi
 | LL1 | `rule_episodic` hot path: WKQ, COLSCATTER, NOV, PROJ (`ND_*` flags) | exact | applied | +8–13% CPU. Conflicts with P4. |
 | LL2 | Discrete inner loop, P1–P6 (env RNG hoist, validation hoist, GRU bwd broadcast, rollout unroll, eval_pg, drivers) plus optional fused-xgemm (rounding) | exact (P1–P6) | applied in sequence; coordinator `perf_gate --quality-only` PASS | −24.7% kernels. |
 | LL4 | Continuous system, steps 1–7 (A, BC, D, F, H, I, V) | A/F/V exact; others rounding | applied in sequence; coordinator gate PASS; cont_bptt meta-gradient check cos 1.0, rel 1e-7 | +8% (B32) / +14% (B128); −18% bytes. |
+| LL5 | Discovery dispatch. A: rollout unroll=4. B: presample env noise (`mdps.make_env_step`). C1: reuse center validation for adversarial weights. C2: center+elite in one pop-2 call. C3: rule/agent as jit args (compile-cache hits across phases). | A/B/C1/C3 exact; C2 rounding-class | applied in sequence; **coordinator-verified bitwise** on a tiny adversarial CMA (`LL5/check_cma_bitwise.py`) | −46% kernels/gen (C1+C2); about −59% with A+B. A/B overlap LL2 P4/P1, so dedupe. Also: 21 wave scripts lack `compilecache.enable()`. |
 | LL6 | exact_auc fitness (`ND_FITNESS`, `ND_CATCH_W`); B (stride) and C (latemin) are objective changes | A exact; B/C semantic | applied | Pair with the R10 per-group z-score. |
 
-Still pending: LL3, LL5, LL7, S2-C, S3-2, S4-0, an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
+Still pending: LL3, LL7, S2-C, S3-2, S4-0, an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
 
 ## Suggested application order (exact first)
 P1a → LL2 P1–P6 → LL1 1–4 → LL4 1–7 → P6 → P5 (`while` mode) → T4P → P1c → objective/allocation flags (P1b + P2, merged) → LL6.

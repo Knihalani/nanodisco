@@ -1,0 +1,115 @@
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -63,18 +63,26 @@
+   # draw all T gumbel tensors in one batched call before the scan (same bits).
+   gumbels = jax.vmap(lambda k: jax.random.gumbel(k, (obs.shape[0], num_actions), jnp.float32))(step_rngs)
+ 
++  # Env randomness is a function of the step key only: if the env exposes that split
++  # (mdps.make_env_step), draw it for all T steps in one batched call too (same bits).
++  presample = getattr(env_step_impl, "presample", None)
++  env_xs = jax.vmap(presample)(step_rngs) if presample is not None else step_rngs
++
+   def rollout_step(scan_carry, inp):
+-    step_rng, gumbel_t = inp
++    env_in, gumbel_t = inp
+     env_state_t, obs_t, h_t = scan_carry
+     x_t, new_h = compact_agent.cell(p, h_t, obs_t)
+     logits = compact_agent.policy_logits(p, x_t, new_h, num_actions)
+     action = jnp.argmax(gumbel_t + logits, axis=-1).astype(jnp.int32)
+-    new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
++    if presample is not None:
++      new_env_state, next_obs, reward, terminal = env_step_impl.presampled(env_in, env_state_t, action)
++    else:
++      new_env_state, next_obs, reward, terminal = env_step_impl(env_in, env_state_t, action)
+     h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+     return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
+ 
+   (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+-      rollout_step, (env_state, obs, h), (step_rngs, gumbels), unroll=_ROLLOUT_UNROLL)
++      rollout_step, (env_state, obs, h), (env_xs, gumbels), unroll=_ROLLOUT_UNROLL)
+   observations, hs, actions, rewards, terminal = traj
+ 
+   # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get
+--- a/nanodisco/mdps.py
++++ b/nanodisco/mdps.py
+@@ -250,6 +250,56 @@
+   return carry, render(carry, env), reward.astype(jnp.float32), terminal
+ 
+ 
++def step_noise(rng, env):
++  """Every random draw step() makes, as a function of rng only (no state/action).
++
++  Lets a rollout draw all T steps' env randomness in one batched call before its
++  scan instead of ~6 tiny kernels per step inside the loop body.  Same keys, same
++  bits: step(rng, s, a, env) == step_presampled(step_noise(rng, env), s, a, env)."""
++  rng = rng if rng is not None else jax.random.PRNGKey(0)
++  b = env["batch_size"]
++  step_rng, noise_rng, reset_rng = jax.random.split(rng, 3)
++  out = {}
++  if env.get("transition_probs") is not None:
++    # jax.random.categorical(key, logits) == argmax(gumbel(key, logits.shape) + logits)
++    out["gumbel"] = jax.random.gumbel(step_rng, (b, env["num_states"]), jnp.float32)
++  noise = env.get("reward_noise", 0.0)
++  if not isinstance(noise, float) or noise != 0.0:
++    out["normal"] = jax.random.normal(noise_rng, (b,), dtype=jnp.float32)
++  keys = jax.random.split(reset_rng, b)
++  out["reset_s"] = jax.vmap(lambda k: jax.random.randint(k, (), 0, env["num_states"]))(keys).astype(jnp.int32)
++  return out
++
++
++def step_presampled(nz, state, action, env):
++  """step() with its random draws supplied by step_noise()."""
++  idx = jnp.arange(env["batch_size"])
++  reward = env["reward"][idx, state[:, 0], action]
++  if env.get("transition_probs") is None:
++    next_s = env["transition"][idx, state[:, 0], action]
++  else:
++    logits = jnp.log(env["transition_probs"] + 1e-12)
++    next_s = jnp.argmax(nz["gumbel"] + logits[idx, state[:, 0], action], axis=-1).astype(jnp.int32)
++  noise = env.get("reward_noise", 0.0)
++  if not isinstance(noise, float) or noise != 0.0:
++    reward = reward + noise * nz["normal"]
++  next_t = state[:, 1] + 1
++  terminal = next_t >= env["horizon"]
++  carry_s = jnp.where(terminal, nz["reset_s"], next_s)
++  carry_t = jnp.where(terminal, jnp.zeros_like(next_t), next_t)
++  carry = jnp.stack([carry_s, carry_t], axis=-1)
++  return carry, render(carry, env), reward.astype(jnp.float32), terminal
++
++
++def make_env_step(env):
++  """env_step(rng, state, action) for meta_train, exposing the hoistable random split."""
++  def env_step(rng, state, action):
++    return step(rng, state, action, env)
++  env_step.presample = lambda rng: step_noise(rng, env)
++  env_step.presampled = lambda nz, state, action: step_presampled(nz, state, action, env)
++  return env_step
++
++
+ def q_tables(env, gamma: float = 0.99):
+   """Exact finite-horizon optimal Q/V tables, returned as numpy arrays.
+ 
+--- a/nanodisco/discovery/evaluate.py
++++ b/nanodisco/discovery/evaluate.py
+@@ -75,8 +75,7 @@
+   hidden = int(agent_params["gru_h"]["w"].shape[0])
+   batch = env["batch_size"]
+ 
+-  def env_step(rng, state, action):
+-    return mdps.step(rng, state, action, env)
++  env_step = mdps.make_env_step(env)
+   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), (inner_steps, env["horizon"]))
+   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
+   h = compact_agent.initial_state(batch, hidden)
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -156,8 +156,7 @@
+       env.update({"batch_size": B, "num_states": S, "num_actions": A, "horizon": H,
+                   "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
+ 
+-      def env_step(rng, state, action):
+-        return mdps.step(rng, state, action, env)
++      env_step = mdps.make_env_step(env)
+ 
+       def validation_fn(p):
+         soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
