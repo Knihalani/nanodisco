@@ -226,3 +226,6 @@ MemoryChain 800-step validation, 4 seeds: seeds 1+2 converge to PERMANENT perfec
 
 ### Interpolation sweep final (06:34) — robustness confirmed, ceiling identified
 Memorychain longrun means: t=0.3: 0.0862, t=0.5: 0.084, t=0.7: 0.0836 — interpolation improvement is robust across the entire blend range, consistently 2/4 seeds converging permanent-perfect. Always seeds 1,2 converge; never 0,3 — the residual bimodality is invariant to head-parameter blending, evidence it is env-stream/agent-init coupled rather than head-regime dependent. Convergence probability ceiling ~50% for this artifact family; breaking it needs multi-seed discovery fitness or agent-init-aware methods.
+
+### v11exp exact-regret validation (06:44) — BEST ALL-AROUND ARTIFACT
+std K300 stoch 0.71/noisy 0.84 (near-best), **hidim stoch 0.67 — best ever measured in the program**, catch positive both seeds. Combined with memorychain longrun mean 0.084 (2x v10) and umbrella perfect stability: v11exp is the strongest single artifact of the program on balance.

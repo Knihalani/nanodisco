@@ -1,0 +1,20 @@
++ cd /home/ubuntu/repos/nanodisco
++ PY=/home/ubuntu/venvs/discorl/bin/python
++ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.45
++ XLA_PYTHON_CLIENT_MEM_FRACTION=0.45
++ CKPT=artifacts/nanodisco_rule_v11exp.pkl
++ FVALPID=487556
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python bench/fval_v4.py artifacts/nanodisco_rule_v11exp.pkl 1024
++ CHAINPID=487557
++ timeout 1500 /home/ubuntu/venvs/discorl/bin/python -
++ timeout 1200 /home/ubuntu/venvs/discorl/bin/python bench/fval_chain.py artifacts/nanodisco_rule_v11exp.pkl
++ wait 487556
++ wait 487557
++ echo '=== both done'
+=== both done
+++ basename artifacts/nanodisco_rule_v11exp.pkl .pkl
++ cp logs/chain_v11.log logs/chain_nanodisco_rule_v11exp.log
+++ basename artifacts/nanodisco_rule_v11exp.pkl .pkl
++ cp logs/fval_v11.log logs/fval_nanodisco_rule_v11exp.log
++ echo ROUND5 CHAIN DONE
+ROUND5 CHAIN DONE

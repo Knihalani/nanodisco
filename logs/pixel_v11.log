@@ -1,0 +1,27 @@
+E1214 06:34:51.949043  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 6.55GiB (7038042112 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949165  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 5.90GiB (6334237696 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949338  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 5.31GiB (5700813824 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949417  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 4.78GiB (5130732544 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949468  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 4.30GiB (4617659392 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949514  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.87GiB (4155893248 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949554  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.48GiB (3740303872 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949593  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 3.13GiB (3366273280 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949632  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.82GiB (3029645824 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949671  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.54GiB (2726681088 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949709  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.29GiB (2454012928 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949747  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 2.06GiB (2208611584 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949785  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.85GiB (1987750400 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949822  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.67GiB (1788975360 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949858  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.50GiB (1610077952 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949895  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.35GiB (1449070080 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949931  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.21GiB (1304163072 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.949967  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1.09GiB (1173746688 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+E1214 06:34:51.950004  487561 cuda_executor.cc:1182] [0] Failed to allocate device memory of 1007.43MiB (1056371968 bytes): RESOURCE_EXHAUSTED: : CUDA_ERROR_OUT_OF_MEMORY: out of memory
+Freeway-MinAtar 0 final 0.0089 peak 0.0127
+Freeway-MinAtar 1 final 0.0 peak 0.0
+Breakout-MinAtar 0 final 0.0452 peak 0.0733
+Breakout-MinAtar 1 final 0.0108 peak 0.0714
+Asterix-MinAtar 0 final 0.0047 peak 0.0067
+SpaceInvaders-MinAtar 0 final 0.0 peak 0.165
+MemoryChain-bsuite 0 final 0.0073 peak 0.165
+PIXELSUB PROBE DONE
