@@ -90,17 +90,17 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
                              concentration=1.0, reward_noise=0.15, reward_density=0.06, embed_mode=embed_mode)
   elif family == "goal":
-    e = mdps.init_goal(batch, num_states, num_actions, horizon, 24, seed,
+    e = mdps.init_goal(batch, num_states, num_actions, horizon, obs_dim, seed,
                        embed_mode=embed_mode, num_goals=1,
                        distractor_density=0.05, step_cost=0.0)
     return _det_to_probs(e, batch, num_states, num_actions)
   elif family == "goal_hard":
-    e = mdps.init_goal(batch, num_states, num_actions, horizon, 24, seed,
+    e = mdps.init_goal(batch, num_states, num_actions, horizon, obs_dim, seed,
                        embed_mode=embed_mode, num_goals=1,
                        distractor_density=0.1, step_cost=0.02)
     return _det_to_probs(e, batch, num_states, num_actions)
   elif family == "goal_stoch":
-    return mdps.init_goal(batch, num_states, num_actions, horizon, 24, seed,
+    return mdps.init_goal(batch, num_states, num_actions, horizon, obs_dim, seed,
                           embed_mode=embed_mode, num_goals=2,
                           distractor_density=0.05, stochastic=True)
 
@@ -121,7 +121,8 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
   else:  # sparse_noisy
     e = mdps.init_stochastic(batch, num_states=num_states, num_actions=num_actions,
                              horizon=horizon, obs_dim=obs_dim, seed=seed,
-                             concentration=0.7, reward_noise=0.4, reward_density=0.05)
+                             concentration=0.7, reward_noise=0.4, reward_density=0.05,
+                             embed_mode=embed_mode)
   return e
 
 

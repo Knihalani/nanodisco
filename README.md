@@ -17,8 +17,6 @@ Exact-regret validation for v10 (lower better): std det K300 1.61 (best-ever par
 
 ## Substrate update — v8: every parameter end-to-end trained
 
-## Substrate update — v8: every parameter end-to-end trained
-
 `artifacts/nanodisco_rule_v8.pkl` (= v8r, the final inversion-recovery polish) — all 64,792 parameters (heads + substrate) end-to-end shaped via constrained phased discovery: val_in (34k), pi_in, memory write formation, retrieval mixing, then head re-polish. Zero-shot on all 17 environments below; Disco103 in its own harness. Wall-clock speedup 35–630x everywhere.
 
 | Environment | NanoDisco final (mean±std) | Nano peak | Disco103 final | Disco peak | Nano wall | Speedup |
@@ -164,25 +162,13 @@ from nanodisco.deploy import load_artifact, make_inner_trainer
 art = load_artifact("artifacts/nanodisco_rule_v4.pkl")
 trainer = make_inner_trainer(
     art, env_step, num_actions=4,
-    memory_overrides={"slots": 256, "storage_dtype": jnp.bfloat16},
+    memory_overrides={"slots": 512, "storage_dtype": jnp.float32},
 )
 # trainer(batch, horizon, inner_steps, initial_state, initial_obs, rngs)
 ```
 
 The same rule weights drive agents of any hidden size and any discrete action
 count (action-invariant per-action scoring, validated zero-shot for A=2–8).
-
-
-## Overnight update (Dec 13): v5 candidate artifact
-
-`artifacts/nanodisco_rule_v5.pkl` — round-10 wave (needle curriculum + head-only discovery).
-vs v4: catch fixed (finals 0.44/0.50 both seeds vs 0.31/-0.03; onset 47k vs 54-62k), std K150 det
-improved (1.68 vs 1.80), needle chains marginally better — at the cost of hidim-cell regression
-(round-9 substrate-shaping damage it partially inherited and repaired). v4 remains the cleaner
-choice on high-dimensional-exact-regret axes; v5 is better for long-horizon stability.
-See `reports/overnight_findings.md` for the full hole-fix program log: hole-6 (no delayed credit
-assignment in training distribution — confirmed severe), the hole-5 inversion-amplifier mechanism,
-and negative results redirecting the discovery program.
 
 ## Quickstart: discovering a new rule
 
