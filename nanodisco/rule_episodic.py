@@ -527,6 +527,14 @@ RETR_DTYPE = _os.environ.get("ND_RETR_DTYPE", "fp32")
 RETR_ACC = _os.environ.get("ND_RETR_ACC", "fp32")
 RETR_ACC_CHUNK = int(_os.environ.get("ND_RETR_ACC_CHUNK", "8"))
 SLOT_DTYPE = _os.environ.get("ND_SLOT_DTYPE", "fp32")
+# ND_RETR_NATIVE=1 (with ND_RETR_DTYPE=fp16|bf16 and fp32 accumulation): run the
+# retrieval GEMMs on real half-precision inputs with an fp32 result
+# (preferred_element_type), i.e. tensor-core MMAs on a GPU (T4: 65 vs 8 TFLOPS).
+# Same value semantics as the emulation above (half x half products are exact in
+# fp32, fp32 accumulation); only the accumulation order inside the GEMM may differ.
+# Off by default; on CPU half GEMMs are slower, so this is a GPU-only switch.
+RETR_NATIVE = _os.environ.get("ND_RETR_NATIVE", "0") == "1"
+_HALF = {"bf16": jnp.bfloat16, "fp16": jnp.float16}
 
 
 def _rp(x, fmt):
@@ -541,6 +549,9 @@ def _store_round(x):
 def _lowp_einsum(eq, a, b):
   """fp32 einsum whose inputs are rounded to RETR_DTYPE (exactly one contracted axis)."""
   fmt = RETR_DTYPE
+  if RETR_NATIVE and RETR_ACC != "half":
+    dt = _HALF[fmt]
+    return jnp.einsum(eq, a.astype(dt), b.astype(dt), preferred_element_type=jnp.float32)
   a = _rp(a.astype(jnp.float32), fmt)
   b = _rp(b.astype(jnp.float32), fmt)
   if RETR_ACC != "half":
