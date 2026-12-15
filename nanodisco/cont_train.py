@@ -101,17 +101,40 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
       log_std = jnp.clip(head[..., act_dim:a2] + p["log_std_init"], -4.0, 1.0)
       return new_h, {"mu": mu, "log_std": log_std}
 
+    # scripted-launch blending (scan-side): the blended/executed action is what
+    # gets recorded in the rollout trajectory, so memory associates the TRUE
+    # torque sequence with its rewards -- the env-side override variant poisoned
+    # this association by recording pre-blend noise actions.  counter tracks
+    # per-episode step index; resets on termination.
+    import os as _osct
+    _fade = float(_osct.environ.get("LAUNCH_FADE", "0"))
+    _script = None
+    if _fade > 0.0:
+      _sp = _osct.environ.get("LAUNCH_SCRIPT_PATH", "")
+      if _sp and _osct.path.exists(_sp):
+        import numpy as _npct
+        _script = _npct.asarray(_npct.load(_sp), dtype=_npct.float32)
+
     def rollout_step(scan_carry, inp):
       env_rng, eps = inp
-      env_state_t, obs_t, h_t = scan_carry
+      env_state_t, obs_t, h_t, counter = scan_carry
       new_h, pol_t = rollout_policy(h_t, obs_t)
       action = jnp.clip(pol_t["mu"] + jnp.exp(pol_t["log_std"]) * eps, -1.0, 1.0)  # == sample_action
+      if _script is not None:
+        _sc = jnp.asarray(_script)
+        _idx = jnp.clip(counter.astype(jnp.int32), 0, _sc.shape[0] - 1)
+        _sa = _sc[_idx]
+        _inwin = (counter < _sc.shape[0]).astype(jnp.float32)[:, None]
+        _w = _fade * _inwin
+        action = (1.0 - _w) * action + _w * _sa
       new_env_state, next_obs, reward, terminal = env_step_impl(env_rng, env_state_t, action)
       h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
-      return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
+      counter_next = jnp.where(terminal > 0.5, jnp.zeros_like(counter), counter + 1.0)
+      return (new_env_state, next_obs, h_next, counter_next), (obs_t, new_h, action, reward, terminal)
 
-    (new_env_state, final_obs, final_h), traj = jax.lax.scan(
-        rollout_step, (env_state, obs, h), (env_rngs, eps_all))
+    _counter0 = jnp.zeros((obs.shape[0],), dtype=jnp.float32)
+    (new_env_state, final_obs, final_h, _counterf), traj = jax.lax.scan(
+        rollout_step, (env_state, obs, h, _counter0), (env_rngs, eps_all))
     observations, hs, actions, rewards, terminal = traj
     outs = agent_cont.heads(p, agent_cont.apply_mlp(agent_cont._clip_obs(observations), p["torso"]), hs, observations, act_dim)
 

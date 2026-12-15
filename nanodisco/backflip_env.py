@@ -154,7 +154,7 @@ class Backflip(Humanoid):
     # The agent experiences real takeoff/rotation from the start (scaffold for
     # aerial and landing control) and must reproduce the launch itself as the
     # fade decays across curriculum stages.  Env design, algorithm-agnostic.
-    fade = float(_os.environ.get("LAUNCH_FADE", "0"))
+    fade = float(_os.environ.get("LAUNCH_FADE", "0")) if _os.environ.get("ENV_SIDE_BLEND", "0") == "1" else 0.0
     if fade > 0.0:
       _sc = _load_script()
       if _sc is not None:
