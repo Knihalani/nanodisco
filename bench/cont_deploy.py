@@ -82,6 +82,9 @@ def main():
       _fade0 = float(_os.environ.get("DFADE_START", "0.0"))
       if _fade0 > 0.0:
         _os.environ["LAUNCH_FADE"] = str(_fade0 * (1.0 - frac) if st < nstages - 1 else 0.0)
+      _imit0 = float(_os.environ.get("DIMIT_START", "0.0"))
+      if _imit0 > 0.0:
+        _os.environ["IMIT_WEIGHT"] = str(_imit0 * (1.0 - frac) if st < nstages - 1 else 0.0)
       _gs = float(_os.environ.get("DGRAV_START", "0.55"))
       _os.environ["GRAVITY_SCALE"] = str(_gs + (1.0 - _gs) * frac)
       print(f"stage {st}: assist max {amax:.2f}", flush=True)

@@ -215,6 +215,22 @@ class Backflip(Humanoid):
 
     ctrl_cost = (0.002 * float(_os.environ.get('CTRL_SCALE', '1.0'))) * jp.sum(jp.square(action))
 
+    # imitation shaping: dense reward for matching the reference launch torques
+    # during the script window.  Unlike blending, the agent acts freely -- the
+    # reward itself carries the directional signal, so credit assignment is
+    # exact and per-step.  Weight decays across curriculum stages to zero.
+    imit_w = float(_os.environ.get('IMIT_WEIGHT', '0'))
+    imit_reward = jp.zeros_like(reward) if 'reward' in dir() else 0.0
+    if imit_w > 0.0:
+      _sc = _load_script()
+      if _sc is not None:
+        _t = state.info.get("script_t", jp.zeros_like(z))
+        _idx = jp.clip(_t.astype(jp.int32), 0, _sc.shape[0] - 1)
+        _sa = _sc[_idx]
+        _inwin = (_t < _sc.shape[0]).astype(jp.float32)
+        _err = jp.mean(jp.square(action - _sa), axis=-1) if action.ndim > 1 else jp.mean(jp.square(action - _sa))
+        imit_reward = imit_w * jp.clip(1.0 - 2.0 * _err, -1.0, 1.0) * _inwin
+
     obs = self._get_obs(pipeline_state, action)
     extra = jp.concatenate([
         jp.sin(ang)[None], jp.cos(ang)[None],
@@ -225,6 +241,8 @@ class Backflip(Humanoid):
     # upright-and-alive reward: standing tall is a precondition for everything
     alive_reward = 0.02 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 0.8) / 0.4, 0.0, 1.0)
     reward = rot_reward + completion_bonus + liftoff_bonus + landing_bonus + height_reward + rise_reward + alive_reward + spin_reward + control_reward + stance_reward - ctrl_cost
+    if imit_w > 0.0:
+      reward = reward + imit_reward
     # terminate only on hard fall (very low), need airtime tolerance
     done = jp.where((z < 0.5) | (~jp.isfinite(z)) | (~jp.isfinite(reward)), 1.0, 0.0)
     reward = jp.nan_to_num(reward, nan=0.0, posinf=0.0, neginf=0.0)
