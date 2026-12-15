@@ -67,7 +67,7 @@ def _arch_flags():
   # apply_artifact_arch may switch them per artifact (R33): they must key the cache.
   return (re.TOPK, re.ACCUM_WRITE, re.ITER_READS, re.KEY_EMA, re.CONTRAST_DIR,
           os.environ.get("ND_DIRSCALE", "1.0"),
-          tuple(getattr(re, k, None) for k in ("CE_PLAN", "CE_SLOTS", "CE_THETA", "CE_H", "CE_SWEEPS", "CE_ALPHA")))
+          tuple(getattr(re, k, None) for k in ("CE_PLAN", "CE_SLOTS", "CE_THETA", "CE_H", "CE_SWEEPS", "CE_ALPHA", "CE_FAST", "CE_WARM")))
 
 
 def _gym(env_name):

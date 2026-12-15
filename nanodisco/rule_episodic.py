@@ -147,11 +147,21 @@ CE_H = int(_os.environ.get("ND_CE_H", "0"))          # >0: finite horizon indexe
 CE_SWEEPS = int(_os.environ.get("ND_CE_SWEEPS", "20"))  # used when CE_H == 0 (stationary)
 CE_GAMMA = 0.99
 CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has no "ce_alpha"; 3 = R31 deploy choice
+# Speed variants of the planner (both default off; the default planner is the R30-R33 one):
+#  CE_FAST: leader clustering scores every step against the window-start centroids with one
+#    batched matmul plus a (T,T) Gram for slots opened inside the window (the scan then only
+#    selects); the transition normalisation is folded into the sweep.  Same algorithm, float
+#    rounding of the dot products differs (rounding class).
+#  CE_WARM: value iteration starts from the previous step's V (memory leaf ce_v) instead of
+#    max_a r_hat, so CE_SWEEPS can be small (stationary mode only).  Semantic change.
+CE_FAST = _os.environ.get("ND_CE_FAST", "0") == "1"
+CE_WARM = _os.environ.get("ND_CE_WARM", "0") == "1"
 _CE_CONSTS = {"CE_PLAN": bool, "CE_SLOTS": int, "CE_THETA": float, "CE_H": int, "CE_SWEEPS": int,
-              "CE_ALPHA": float}  # snapshotted/restored by apply_artifact_arch around CE artifacts
+              "CE_ALPHA": float, "CE_FAST": bool, "CE_WARM": bool}  # snapshotted/restored by apply_artifact_arch around CE artifacts
 # static rule entries recording the CE configuration of a discovery run -> module constant
 _CE_RULE_KEYS = {"_ce_slots": ("CE_SLOTS", int), "_ce_theta": ("CE_THETA", float), "_ce_h": ("CE_H", int),
-                 "_ce_sweeps": ("CE_SWEEPS", int), "_ce_alpha0": ("CE_ALPHA", float)}
+                 "_ce_sweeps": ("CE_SWEEPS", int), "_ce_alpha0": ("CE_ALPHA", float),
+                 "_ce_fast": ("CE_FAST", bool), "_ce_warm": ("CE_WARM", bool)}
 
 
 def ce_memconfig(agent_params, num_actions):
@@ -187,7 +197,8 @@ def _ce_initial_memory(batch_size, num_actions, desc_dim):
           "ce_n": jnp.zeros((batch_size, c, num_actions, c), jnp.float32),
           "ce_rs": jnp.zeros((batch_size, c, num_actions), jnp.float32),
           "ce_nr": jnp.zeros((batch_size, c, num_actions), jnp.float32),
-          "ce_t": jnp.zeros((batch_size,), jnp.int32)}
+          "ce_t": jnp.zeros((batch_size,), jnp.int32)} | (
+              {"ce_v": jnp.zeros((batch_size, c), jnp.float32)} if CE_WARM and CE_H == 0 else {})
 
 
 def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
@@ -203,42 +214,101 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
   slot_ids = jnp.arange(c)
   theta = params.get("ce_theta", CE_THETA) if isinstance(params, dict) else CE_THETA
 
-  def lead(carry, inp):
-    cent, used, t = carry
-    x, term = inp
-    sim = jnp.where(slot_ids[None] < used[:, None], jnp.einsum("bf,bcf->bc", x, cent), -jnp.inf)
-    best, bs = jnp.argmax(sim, -1), jnp.max(sim, -1)
-    new = (bs < theta) & (used < c)
-    cid = jnp.where(new, used, best).astype(jnp.int32)
-    cent = jnp.where(new[:, None, None] & (slot_ids[None, :, None] == used[:, None, None]), x[:, None, :], cent)
-    used = used + new.astype(jnp.int32)
-    t_next = jnp.where(term, 0, t + 1)
-    return (cent, used, t_next), (cid, t)
-  (cent, used, t_end), (cids, tclk) = jax.lax.scan(
-      lead, (memory["ce_cent"], memory["ce_used"], memory["ce_t"]), (dc, terminal))
+  if CE_FAST:
+    cent, used, t_end, cids, tclk = _ce_lead_fast(dc, terminal, memory, theta)
+  else:
+    def lead(carry, inp):
+      cent, used, t = carry
+      x, term = inp
+      sim = jnp.where(slot_ids[None] < used[:, None], jnp.einsum("bf,bcf->bc", x, cent), -jnp.inf)
+      best, bs = jnp.argmax(sim, -1), jnp.max(sim, -1)
+      new = (bs < theta) & (used < c)
+      cid = jnp.where(new, used, best).astype(jnp.int32)
+      cent = jnp.where(new[:, None, None] & (slot_ids[None, :, None] == used[:, None, None]), x[:, None, :], cent)
+      used = used + new.astype(jnp.int32)
+      t_next = jnp.where(term, 0, t + 1)
+      return (cent, used, t_next), (cid, t)
+    (cent, used, t_end), (cids, tclk) = jax.lax.scan(
+        lead, (memory["ce_cent"], memory["ce_used"], memory["ce_t"]), (dc, terminal))
   bidx = jnp.broadcast_to(jnp.arange(batch)[None], cids.shape)
   live = (1.0 - terminal.astype(jnp.float32))[:-1]
   n = memory["ce_n"].at[bidx[:-1], cids[:-1], actions[:-1], cids[1:]].add(live)
   rs = memory["ce_rs"].at[bidx, cids, actions].add(rewards.astype(jnp.float32))
   nr = memory["ce_nr"].at[bidx, cids, actions].add(1.0)
   tot = n.sum(-1, keepdims=True)
-  p = jnp.where(tot > 0, n / jnp.maximum(tot, 1e-9), 1.0 / c)
   rh = jnp.where(nr > 0, rs / jnp.maximum(nr, 1e-9), 0.0)
+  if CE_FAST:
+    # (n @ v) / tot instead of (n / tot) @ v: no normalised copy of the (B,C,A,C) table
+    inv = jnp.where(tot[..., 0] > 0, 1.0 / jnp.maximum(tot[..., 0], 1e-9), 0.0)
+    unif = (tot[..., 0] <= 0).astype(jnp.float32)
 
-  def sweep(v, _):
-    q = rh + CE_GAMMA * jnp.einsum("bcan,bn->bca", p, v)
-    return q.max(-1), q
+    def backup(v):
+      return rh + CE_GAMMA * (jnp.einsum("bcan,bn->bca", n, v) * inv + unif * jnp.mean(v, -1)[:, None, None])
+  else:
+    p = jnp.where(tot > 0, n / jnp.maximum(tot, 1e-9), 1.0 / c)
+
+    def backup(v):
+      return rh + CE_GAMMA * jnp.einsum("bcan,bn->bca", p, v)
+  warm = CE_WARM and CE_H == 0 and "ce_v" in memory
+  extra = {}
   if CE_H > 0:
+    def sweep(v, _):
+      q = backup(v)
+      return q.max(-1), q
     _, qs = jax.lax.scan(sweep, rh.max(-1), None, length=CE_H - 1)
     qall = jnp.concatenate([qs[::-1], rh[None]], 0)  # (CE_H,B,C,A), index = episode clock
     qt = qall[jnp.minimum(tclk, CE_H - 1), bidx, cids]
   else:
-    _, qs = jax.lax.scan(sweep, rh.max(-1), None, length=CE_SWEEPS)
-    qt = qs[-1][bidx, cids]
+    # carry the last Q instead of stacking every sweep's Q (only the last is used)
+    def sweep(carry, _):
+      q = backup(carry[0])
+      return (q.max(-1), q), None
+    v0 = memory["ce_v"] if warm else rh.max(-1)
+    (v_end, q_end), _ = jax.lax.scan(sweep, (v0, jnp.zeros_like(rh)), None, length=CE_SWEEPS)
+    qt = q_end[bidx, cids]
+    if warm:
+      extra = {"ce_v": v_end}
   qt = (qt - qt.mean(-1, keepdims=True)) / (qt.std(-1, keepdims=True) + 1e-3)
   ce_mem = {"ce_cent": cent, "ce_used": used, "ce_n": n, "ce_rs": rs, "ce_nr": nr, "ce_t": t_end,
-            "ce_kmean": 0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0)}
+            "ce_kmean": 0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0)} | extra
   return qt, ce_mem
+
+
+def _ce_lead_fast(dc, terminal, memory, theta):
+  """Leader clustering of the window dc (T,B,F) against memory["ce_cent"], CE_FAST form.
+
+  Centroids are fixed once opened (a slot's centroid is the descriptor that opened it), so
+  every similarity the sequential scan needs is either x_t . cent0[c] for slots open at the
+  window start (one batched matmul) or x_t . x_s for a slot opened at window step s (a (T,T)
+  Gram).  The scan then carries only (owner step per slot, used, clock).
+  """
+  cent0, used0, t0 = memory["ce_cent"], memory["ce_used"], memory["ce_t"]
+  steps, batch = dc.shape[0], dc.shape[1]
+  c = cent0.shape[1]
+  slot_ids = jnp.arange(c)
+  s_old = jnp.einsum("tbf,bcf->tbc", dc, cent0)
+  s_old = jnp.where(slot_ids[None, None] < used0[None, :, None], s_old, -jnp.inf)
+  gram = jnp.einsum("tbf,sbf->tbs", dc, dc)  # (T,B,T)
+
+  def lead(carry, inp):
+    own, used, t = carry
+    so, g_t, term, step = inp
+    sn = jnp.take_along_axis(g_t, jnp.maximum(own, 0), axis=1)  # (B,C) sim to in-window slots
+    sim = jnp.where(own >= 0, sn, so)
+    best, bs = jnp.argmax(sim, -1), jnp.max(sim, -1)
+    new = (bs < theta) & (used < c)
+    cid = jnp.where(new, used, best).astype(jnp.int32)
+    own = jnp.where(new[:, None] & (slot_ids[None] == used[:, None]), step, own)
+    used = used + new.astype(jnp.int32)
+    t_next = jnp.where(term, 0, t + 1)
+    return (own, used, t_next), (cid, t)
+  own0 = jnp.full((batch, c), -1, jnp.int32)
+  (own, used, t_end), (cids, tclk) = jax.lax.scan(
+      lead, (own0, used0, t0), (s_old, gram, terminal, jnp.arange(steps, dtype=jnp.int32)))
+  dcb = jnp.transpose(dc, (1, 0, 2))  # (B,T,F)
+  newc = jnp.take_along_axis(dcb, jnp.maximum(own, 0)[..., None], axis=1)  # (B,C,F)
+  cent = jnp.where((own >= 0)[..., None], newc, cent0)
+  return cent, used, t_end, cids, tclk
 
 
 
@@ -273,7 +343,7 @@ def _ce_from_rule(rule):
     if not mark:
       return False, {}
     return True, {name: typ(rule[k]) for k, (name, typ) in _CE_RULE_KEYS.items()
-                  if isinstance(rule.get(k), (int, float)) and not isinstance(rule.get(k), bool)}
+                  if isinstance(rule.get(k), (bool, int, float)) and (typ is bool) == isinstance(rule.get(k), bool)}
   if "ce_alpha" in rule:  # trained alpha leaf without a record (R33-era checkpoints)
     return True, {}
   return None, {}

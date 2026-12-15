@@ -36,7 +36,8 @@ base = consts()
 base_cd = R.CONTRAST_DIR
 v2 = pickle.load(open(os.path.join(ROOT, "artifacts/nanodisco_rule_v2.pkl"), "rb"))
 v11 = pickle.load(open(os.path.join(ROOT, "artifacts/nanodisco_rule_v11exp.pkl"), "rb"))
-rec_on = {"_ce_plan": True, "_ce_slots": 256, "_ce_theta": 0.85, "_ce_h": 0, "_ce_sweeps": 10, "_ce_alpha0": 1.0}
+rec_on = {"_ce_plan": True, "_ce_slots": 256, "_ce_theta": 0.85, "_ce_h": 0, "_ce_sweeps": 10, "_ce_alpha0": 1.0,
+          "_ce_fast": True, "_ce_warm": True}
 
 # --- ce_rule_static: the record a discovery run writes
 bs = {"_contrast_dir": True}
@@ -44,7 +45,8 @@ check("record: default CE-free path is identity", R.ce_rule_static(bs, v2["rule"
 on = R.ce_rule_static(bs, v2["rule"], True)
 check("record: active run writes _ce_plan + current constants",
       on == {"_contrast_dir": True, "_ce_plan": True, "_ce_slots": R.CE_SLOTS, "_ce_theta": R.CE_THETA,
-             "_ce_h": R.CE_H, "_ce_sweeps": R.CE_SWEEPS, "_ce_alpha0": R.CE_ALPHA})
+             "_ce_h": R.CE_H, "_ce_sweeps": R.CE_SWEEPS, "_ce_alpha0": R.CE_ALPHA,
+             "_ce_fast": R.CE_FAST, "_ce_warm": R.CE_WARM})
 check("record: only python scalars (static in CMA programs)",
       all(isinstance(v, (bool, int, float)) for v in on.values()))
 off_child = R.ce_rule_static(dict(rec_on), dict(v2["rule"]) | rec_on, False)
@@ -70,16 +72,17 @@ R.CE_PLAN = base["CE_PLAN"]
 art_r = {"rule": dict(v2["rule"]) | rec_on, "meta": {}}
 R.apply_artifact_arch(art_r)
 check("record on: constants restored",
-      (R.CE_PLAN, R.CE_SLOTS, R.CE_THETA, R.CE_H, R.CE_SWEEPS, R.CE_ALPHA) == (True, 256, 0.85, 0, 10, 1.0)
+      (R.CE_PLAN, R.CE_SLOTS, R.CE_THETA, R.CE_H, R.CE_SWEEPS, R.CE_ALPHA, R.CE_FAST, R.CE_WARM)
+      == (True, 256, 0.85, 0, 10, 1.0, True, True)
       and isinstance(R.CE_SLOTS, int) and os.environ.get("ND_CE_PLAN") == "1")
-check("suite cache key sees CE constants", suite._arch_flags()[-1] == (True, 256, 0.85, 0, 10, 1.0))
+check("suite cache key sees CE constants", suite._arch_flags()[-1] == (True, 256, 0.85, 0, 10, 1.0, True, True))
 R.apply_artifact_arch(art_r)
 check("re-applying the same artifact is a no-op", R.CE_SLOTS == 256 and R.CE_PLAN is True)
 R.apply_artifact_arch(fresh(v2))
 check("next artifact restores CE off", consts() == base and "ND_CE_PLAN" not in os.environ)
 check("contrast_dir restored", R.CONTRAST_DIR == base_cd)
 check("suite cache key back to defaults", suite._arch_flags()[-1] == tuple(base[k] for k in
-      ("CE_PLAN", "CE_SLOTS", "CE_THETA", "CE_H", "CE_SWEEPS", "CE_ALPHA")))
+      ("CE_PLAN", "CE_SLOTS", "CE_THETA", "CE_H", "CE_SWEEPS", "CE_ALPHA", "CE_FAST", "CE_WARM")))
 
 # --- bare trained ce_alpha leaf (R33-era checkpoint) -> CE on, current constants
 art_a = {"rule": dict(v2["rule"]) | {"ce_alpha": 1.2}, "meta": {}}
