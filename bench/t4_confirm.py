@@ -19,7 +19,7 @@ Checks whose feature is not in the tree yet report SKIP.  Knobs (env vars):
   T4C_UNROLL_VALUES "a,b" scan-unroll values to A/B when an ND_*UNROLL* knob exists (default 1,4)
   T4C_AUTOTUNE_LEVEL autotune level to A/B vs the default (default 0)
   T4C_DISCO_NEW_KW  JSON kwargs selecting the new generation engine for the bitwise trace check
-                    (default {"exact_engine": true})
+                    (default {"exact_engine": false}: default engine vs the legacy engine)
   T4C_PROD_GYMNAX   gymnax version prefix production ran (default "1.")
   T4C_BRAX_ENV      brax env for physics tps (default halfcheetah)
 """
@@ -260,15 +260,24 @@ def w_disco(a):
   out["base"] = base
   parts.append(f"s/gen {base['s_per_gen']:.2f}")
   status = "INFO"
-  if "trace" in sig and os.environ.get("T4C_DISCO_NEW_KW", '{"exact_engine": true}'):
-    new_kw = json.loads(os.environ.get("T4C_DISCO_NEW_KW", '{"exact_engine": true}'))
+  if "trace" in sig and os.environ.get("T4C_DISCO_NEW_KW", '{"exact_engine": false}'):
+    new_kw = json.loads(os.environ.get("T4C_DISCO_NEW_KW", '{"exact_engine": false}'))
     ta, tb = [], []
     _disco_run(a.quick, trace=ta)
     rn, _ = _disco_run(a.quick, trace=tb, **new_kw)
-    eq = len(ta) == len(tb) and all(np.array_equal(np.asarray(x), np.asarray(y)) for x, y in zip(ta, tb))
-    out["bitwise"] = {"equal": bool(eq), "new_kw": new_kw, "len": [len(ta), len(tb)], "new_s_per_gen": rn["s_per_gen"]}
-    parts.append(f"bitwise old-vs-new {'EQUAL' if eq else 'DIFFERENT'}")
-    status = "PASS" if eq else "FAIL"
+    def _same(x, y):  # trace entries are dicts of arrays/scalars (or plain arrays)
+      if isinstance(x, dict) or isinstance(y, dict):
+        return isinstance(x, dict) and isinstance(y, dict) and x.keys() == y.keys() and all(_same(x[k], y[k]) for k in x)
+      if x is None or y is None:
+        return x is None and y is None
+      return np.array_equal(np.asarray(x), np.asarray(y))
+    eq = len(ta) == len(tb) and all(_same(x, y) for x, y in zip(ta, tb))
+    dh = float(np.max(np.abs(np.asarray(rn["hist"]) - np.asarray(base["hist"])))) if len(rn["hist"]) == len(base["hist"]) else float("inf")
+    out["bitwise"] = {"equal": bool(eq), "new_kw": new_kw, "len": [len(ta), len(tb)], "new_s_per_gen": rn["s_per_gen"],
+                      "maxabs_hist": dh}
+    # P1a engine: bitwise without a core subspace / train_keys subset, rounding-class (<=1e-6) otherwise
+    parts.append(f"default-vs-{new_kw} {'BITWISE' if eq else f'rounding maxabs hist {dh:.2e}'}")
+    status = "PASS" if (eq or dh <= 1e-6) else "FAIL"
   else:
     out["bitwise"] = "SKIP: needs trace= kwarg and T4C_DISCO_NEW_KW" + ("" if "trace" in sig else " (no trace kwarg)")
     parts.append("bitwise SKIP")

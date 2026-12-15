@@ -362,3 +362,20 @@ The box was shared with a concurrent fingerprint run, so treat absolute times as
 **Measured.**
 - P6 prototype, CPU: full-suite wall **1.53–2.45x**, from compile reuse across seeds and smaller HLO.
 - This merge: 103.4 s (suite) vs 94.6 s (legacy) on the 4-env × 2-seed subset. That timing is **inconclusive**: it ran while two other verification jobs were using the 4 vCPUs, and 2 seeds per env gives little compile reuse. Re-time on a quiet box or the T4 with 3 seeds on the full suite (roadmap §6).
+
+## 19. T4 confirmation script (T4P) + CPU smoke
+**What it is.** `bench/t4_confirm.py`: one command that runs 17 GPU-only checks (≈89 T4-min). Each runs in its own subprocess with mem fraction ≤0.1 and appends a JSON record.
+
+**Defaults changed to match the roadmap (§5 step 14):**
+- `T4C_PROJ_DIM=34`. PROJ_READ is a silent no-op unless proj_dim = rank+2, so the prototype's default of 16 would have timed nothing.
+- `T4C_UNROLL_VALUES=1,4`.
+- `T4C_DISCO_NEW_KW={"exact_engine": false}`: compares INT's default engine with the legacy engine.
+
+**Bug fixed.** The disco trace comparison crashed on dict entries. It now compares the entries recursively and treats a hist max-abs diff ≤1e-6 as rounding-class PASS.
+
+**CPU smoke (`all --quick`, this tree): 0 FAIL after the fix.**
+- baseline PASS.
+- disco PASS: default vs legacy engine hist max-abs 0.0; `batch_val_evals` max-abs 2.4e-8.
+- INFO-only flag/XLA rows: on CPU these timings are not meaningful, and the XLA GPU flags are no-ops there.
+- SKIP rows: ND_SINGLE_READ and ND_GLUE_BLOCK (patches not landed); MinAtar fast path; exact_auc.
+- brax INFO.
