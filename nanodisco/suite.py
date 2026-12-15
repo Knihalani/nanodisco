@@ -120,16 +120,20 @@ def _program(env_name, batch, horizon, inner_steps, eval_stride, hidden, static_
         y_cost=0.0, z_cost=0.0, rule_impl=rule_episodic, validation_stride=eval_stride)
     return snaps
 
-  def program(rule_dyn, tables, agent, mem, carry, obs, h, rngs):
+  def program(rule_dyn, tables, agent, mem, carry, obs, h, rngs, eval_seeds):
+    # eval_seeds: [S] int32, the per-seed eval stream (reset key eval_seed, step
+    # keys from eval_seed + 1), traced so one program serves the legacy fixed key
+    # (999 for every seed) and protocol A's fresh per-seed keys.  Integer key
+    # derivation is exact, so a traced seed gives the constant-key bits.
     reset, step = eenv["bind"](tables)
     ev = pixelenvs.probe_eval_fn(dict(eenv, reset=reset, step=step), hidden, A, val_chunk, greedy=True)
-    per_seed = lambda s: jax.vmap(ev, axis_name="snap")(s)
+    per_seed = lambda s, e: jax.vmap(lambda p: ev(p, e), axis_name="snap")(s)
     if exact:
       snaps = jax.lax.map(lambda xs: train_one(exact_rule, tables, *xs), (agent, mem, carry, obs, h, rngs))
-      return jax.lax.map(per_seed, snaps)
+      return jax.lax.map(lambda xs: per_seed(*xs), (snaps, eval_seeds))
     snaps = jax.vmap(train_one, in_axes=(None, None, 0, 0, 0, 0, 0, 0), axis_name="seed")(
         rule_dyn, tables, agent, mem, carry, obs, h, rngs)
-    return jax.vmap(per_seed, axis_name="seed")(snaps)
+    return jax.vmap(per_seed, axis_name="seed")(snaps, eval_seeds)
 
   prog = jax.jit(program)
   _PROGRAMS[key] = (prog, tenv, eenv)
@@ -152,7 +156,7 @@ def _seed_inputs(tenv, seed, inner_steps, batch, horizon, hidden, memconfig, key
 
 def run_bench_seeds(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", seeds=(0,), inner_steps=400,
                     batch=32, horizon=20, eval_stride=25, key_src="obs", key_center=False,
-                    reset_cond="auto", exact=True, timings=None):
+                    reset_cond="auto", exact=True, timings=None, eval_seeds=None):
   """run_bench for several seeds in one compiled program.
 
   exact=True (default) reproduces run_bench(seed=s) curves bitwise on CPU (see
@@ -166,6 +170,8 @@ def run_bench_seeds(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", seeds=
   control (float rk4/Euler dynamics) the different fusion around step_env can
   change rounding (Acrobot seed 2), so "auto" enables it only off that list,
   and only on CPU (on GPU each cond costs a host sync per env step).
+  eval_seeds: None = run_bench's legacy fixed eval key (999) for every seed;
+  else one int per seed (run_bench(eval_seed=...), e.g. protocol A's fresh keys).
   Returns a list of dicts with the same keys as run_bench (wall_time_s /
   throughput are the shared program's wall time, amortised over seeds).
   """
@@ -184,7 +190,11 @@ def run_bench_seeds(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", seeds=
                            (key_src, key_center), exact_rule=rule_dyn if exact else None)
   per = [_seed_inputs(tenv, s, inner_steps, batch, horizon, hidden, memconfig, key_src, key_center) for s in seeds]
   stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *per)
-  args = (rule_dyn, tenv["tables"]) + tuple(stacked)
+  if eval_seeds is None:
+    eval_seeds = [999] * len(seeds)
+  if len(eval_seeds) != len(seeds):
+    raise ValueError("eval_seeds needs one entry per seed")
+  args = (rule_dyn, tenv["tables"]) + tuple(stacked) + (jnp.asarray(eval_seeds, jnp.int32),)
 
   t0 = time.time()
   sig_key = (id(prog), str(jax.tree.structure(args)),

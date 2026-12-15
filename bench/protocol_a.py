@@ -53,34 +53,73 @@ def _score(curve):
   return float(sum(vals[-4:]) / 4), float(max(vals))
 
 
+def _n_seeds(env, seeds_per_env):
+  if isinstance(seeds_per_env, dict):
+    return seeds_per_env.get(env, SEEDS_PER_ENV.get(env, 4))
+  if seeds_per_env:
+    return int(seeds_per_env)
+  return SEEDS_PER_ENV.get(env, 4)
+
+
 def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFAULT_INNER_STEPS,
-               fresh_eval_key=True, log=print):
-  """Bench one artifact under protocol A.  Returns a JSON-able dict."""
-  from nanodisco_pixel_bench import run_bench
+               fresh_eval_key=True, log=print, engine=None):
+  """Bench one artifact under protocol A.  Returns a JSON-able dict.
+
+  engine="suite" (default; ND_PROTOA_ENGINE overrides): all seeds of an env in
+    one compiled program (nanodisco.suite.run_bench_seeds, exact mode: same
+    per-seed numbers as run_bench, bitwise on CPU), one compile per env instead
+    of one per seed.  Per-seed "wall" is the env program's wall / n seeds.
+    A failing env records an error row for each of its seeds.
+  engine="legacy": one run_bench call per seed.
+  """
+  engine = engine or os.environ.get("ND_PROTOA_ENGINE", "suite")
+  if engine not in ("suite", "legacy"):
+    raise ValueError(f"unknown protocol A engine {engine!r}")
   envs = list(envs or LIVE_ENVS)
   runs = {}
+
+  def record(env, seed, r, wall):
+    key = f"{env}|{seed}"
+    fin, peak = _score(r["curve_interactions_greedyreturn"])
+    runs[key] = {"final": fin, "peak": peak, "wall": wall, "tput": r.get("throughput_trans_s")}
+    log(f"[protoA] {os.path.basename(str(artifact))} {env} s{seed}: final {fin:.4f} peak {peak:.4f} "
+        f"wall {wall:.0f}s")
+
+  def fail(env, seed, ex):
+    runs[f"{env}|{seed}"] = {"error": f"{type(ex).__name__}: {str(ex)[:200]}"}
+    log(f"[protoA] FAIL {env} s{seed}: {runs[f'{env}|{seed}']['error']}")
+
   for env in envs:
-    if isinstance(seeds_per_env, dict):
-      n = seeds_per_env.get(env, SEEDS_PER_ENV.get(env, 4))
-    elif seeds_per_env:
-      n = int(seeds_per_env)
-    else:
-      n = SEEDS_PER_ENV.get(env, 4)
-    for seed in seed_block(round_, n):
-      key = f"{env}|{seed}"
+    seeds = seed_block(round_, _n_seeds(env, seeds_per_env))
+    evs = [eval_seed_for(s) for s in seeds] if fresh_eval_key else None
+    if engine == "suite":
+      from nanodisco import suite
+      t0 = time.time()
+      try:  # loud: recorded as error rows, never dropped
+        outs = suite.run_bench_seeds(env, artifact=artifact, seeds=tuple(seeds), inner_steps=inner_steps,
+                                     eval_seeds=evs)
+      except Exception as ex:
+        for seed in seeds:
+          fail(env, seed, ex)
+        continue
+      wall = (time.time() - t0) / max(len(seeds), 1)
+      for seed, r in zip(seeds, outs):
+        try:
+          record(env, seed, r, wall)
+        except Exception as ex:
+          fail(env, seed, ex)
+      continue
+    from nanodisco_pixel_bench import run_bench
+    for i, seed in enumerate(seeds):
       t0 = time.time()
       try:
         r = run_bench(env, artifact=artifact, inner_steps=inner_steps, seed=seed,
-                      eval_seed=eval_seed_for(seed) if fresh_eval_key else None)
-        fin, peak = _score(r["curve_interactions_greedyreturn"])
-        runs[key] = {"final": fin, "peak": peak, "wall": time.time() - t0, "tput": r.get("throughput_trans_s")}
-        log(f"[protoA] {os.path.basename(artifact)} {env} s{seed}: final {fin:.4f} peak {peak:.4f} "
-            f"wall {runs[key]['wall']:.0f}s")
-      except Exception as ex:  # loud: recorded as an error row, never dropped
-        runs[key] = {"error": f"{type(ex).__name__}: {str(ex)[:200]}"}
-        log(f"[protoA] FAIL {env} s{seed}: {runs[key]['error']}")
+                      eval_seed=None if evs is None else evs[i])
+        record(env, seed, r, time.time() - t0)
+      except Exception as ex:
+        fail(env, seed, ex)
   return {"protocol": "A", "artifact": artifact, "round": int(round_), "inner_steps": int(inner_steps),
-          "fresh_eval_key": bool(fresh_eval_key), "envs": envs, "runs": runs}
+          "fresh_eval_key": bool(fresh_eval_key), "engine": engine, "envs": envs, "runs": runs}
 
 
 def _by_env(result, metric):
@@ -169,6 +208,8 @@ def _parse(argv):
   ap.add_argument("--envs", default=None, help="comma list (default: protocol A live envs)")
   ap.add_argument("--seeds-per-env", type=int, default=None, help="override Neyman allocation")
   ap.add_argument("--legacy-eval-key", action="store_true", help="use the fixed PRNGKey(999) eval key")
+  ap.add_argument("--engine", choices=["suite", "legacy"], default=None,
+                  help="suite (default): one compiled program per env; legacy: run_bench per seed")
   return ap.parse_args(argv)
 
 
@@ -176,7 +217,8 @@ def final_bench_cli(argv):
   a = _parse(argv)
   envs = a.envs.split(",") if a.envs else None
   res = bench_rule(a.artifact, a.round, envs, a.seeds_per_env, a.inner_steps,
-                   fresh_eval_key=not a.legacy_eval_key, log=lambda m: print(m, flush=True))
+                   fresh_eval_key=not a.legacy_eval_key, log=lambda m: print(m, flush=True),
+                   engine=a.engine)
   path = f"bench/finalbench_{a.tag}_protoA.json"
   json.dump(res, open(path, "w"), indent=1)
   n_err = sum(1 for v in res["runs"].values() if "error" in v)
