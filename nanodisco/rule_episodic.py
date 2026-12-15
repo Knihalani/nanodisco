@@ -173,6 +173,7 @@ TOP2_NOSORT = _os.environ.get("ND_TOP2_NOSORT", "1") == "1"
 PI_BLOCK = _os.environ.get("ND_PI_BLOCK", "1") == "1"
 TEMP_IN_QUERY = _os.environ.get("ND_TEMP_IN_QUERY", "1") == "1"
 WK_FROM_QUERY = _os.environ.get("ND_WK_FROM_QUERY", "1") == "1"
+SIM_COLSCATTER = _os.environ.get("ND_SIM_COLSCATTER", "1") == "1"
 
 
 def _softmax_read(sim, temp, logmass, vals):
@@ -434,10 +435,13 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     n_act = query.shape[2]
     qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)
     # temp folded into the (B,Q,K) query instead of scaling the (B,Q,M) scores.
-    qtemp = None if (TEMP_IN_QUERY or SIM_SCATTER) else temp
+    qtemp = None if (TEMP_IN_QUERY or SIM_SCATTER or SIM_COLSCATTER) else temp
     if qtemp is None:
       qb = qb * temp
-    if SIM_SCATTER:
+    if SIM_COLSCATTER:
+      sim_old = jnp.einsum("bqk,bmk->bqm", qb, slot_key.astype(jnp.float32))  # (B,Q,M)
+      _ro, _co = _softmax_read(sim_old, None, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+    elif SIM_SCATTER:
       sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)  # (B,M,Q)
       _ro, _co = _softmax_read_mq(sim_old, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
     else:
@@ -558,7 +562,15 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     # slot m was written at rollout step (m - ptr) mod M iff that is < steps
     # (positions are distinct because steps <= slots).
     wk_b = jnp.transpose(write_key, (1, 0, 2)).astype(slot_key.dtype).astype(jnp.float32)
-  if shared_qk and SIM_SCATTER:
+  if shared_qk and SIM_COLSCATTER:
+    # (B,Q,M) layout: softmax reductions run over the contiguous slot axis; the
+    # written slot columns are patched in place by a column scatter.
+    sim_w = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q): advanced indices first
+    sim_old, _ro = jax.lax.optimization_barrier((sim_old, _ro))
+    sim_new = sim_old.at[flat_batch, :, pos].set(sim_w)
+    _rn, _cn = _softmax_read(sim_new, None, jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6), new_slot_val)
+    retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
+  elif shared_qk and SIM_SCATTER:
     # Patch the written rows of the (dead after the first read) similarity buffer
     # in place: B*T rows of T*A floats instead of a full (B,M,Q) select pass.
     sim_wT = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q)
