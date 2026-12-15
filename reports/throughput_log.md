@@ -419,3 +419,21 @@ The R30 agent ran larger samples. At α=3:
 - T4 latency.
 
 Turning the flag on in production is the owner's decision.
+
+## 21. N1: reduced-precision retrieval emulation flags (applied, defaults exact)
+**What it is.** `reports/prototypes/N1/N1_on_INT.diff`, a hand-merge onto INT's COLSCATTER block, applied after R30. It adds three flags:
+- `ND_RETR_DTYPE` = fp32 | bf16 | fp16: GEMM inputs pass through `lax.reduce_precision`; accumulation stays fp32.
+- `ND_RETR_ACC=half`: fp16 accumulator.
+- `ND_SLOT_DTYPE`: half-precision slot storage.
+
+This is the numerics precondition for a T4 fp16 tensor-core retrieval kernel.
+
+**Checks on this tree (CPU).**
+- Defaults: `check_cma_bitwise` sha f7e45a77, unchanged.
+- `ND_RETR_DTYPE=fp16`: finite, sha 0f8edb18. Same result as the pre-merge check.
+- `perf_gate --quality-only` PASS.
+- R30 flag-on repro (base16, α=3) is unchanged: 0.5402.
+
+**Quality evidence.** From the N1 agent: all modes pass TOST at ±25% seed SD (20 cells × 12 seeds).
+
+**Speed.** 1.0x on CPU, which is expected: these flags emulate numerics only. The speedup requires the hand-written CUDA kernel (roadmap §6).
