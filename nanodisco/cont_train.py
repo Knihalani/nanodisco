@@ -53,7 +53,7 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
                                          for i, x in enumerate(live_leaves)])
 
   def adam_flat(p_e, grads, opt_e, lr, beta1=0.9, beta2=0.999, eps=1e-8, max_norm=1.0):
-    g = flat(grads)
+    g = jnp.nan_to_num(flat(grads), nan=0.0, posinf=0.0, neginf=0.0)
     t = opt_e["t"] + 1
     m = beta1 * opt_e["m"] + (1.0 - beta1) * g
     v = beta2 * opt_e["v"] + (1.0 - beta2) * jnp.square(g)

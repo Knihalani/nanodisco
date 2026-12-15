@@ -274,9 +274,9 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   if isinstance(_nw_gain, jnp.ndarray) or _nw_gain != 0.0:
     write_mass = write_mass * ((1.0 - _nw_gain) + _nw_gain * novelty)
 
-  wk = jnp.transpose(write_key, (1, 0, 2)).reshape((-1, key_dim)).astype(slot_key.dtype)
-  wv = jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)
-  wm = jnp.transpose(write_mass, (1, 0)).reshape(-1).astype(slot_mass.dtype)
+  wk = jnp.nan_to_num(jnp.transpose(write_key, (1, 0, 2)).reshape((-1, key_dim)), nan=0.0, posinf=0.0, neginf=0.0).astype(slot_key.dtype)
+  wv = jnp.nan_to_num(jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)), nan=0.0, posinf=0.0, neginf=0.0).astype(slot_val.dtype)
+  wm = jnp.nan_to_num(jnp.transpose(write_mass, (1, 0)).reshape(-1), nan=0.0, posinf=0.0, neginf=0.0).astype(slot_mass.dtype)
   decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
   flat_pos = (flat_batch * slots + pos).reshape(-1)
 
@@ -394,6 +394,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   _adv = (1.0 - _tdw) * _mc + _tdw * _td
   out = {"pi": pi, "y": y, "z": z, "readout": r, "features": features,
          "adv_taken": _adv,
+         "awr_temp": params.get("awr_temp", 0.3) if isinstance(params, dict) else 0.3,
          "ret_probe": retrieved_new[..., 1] if value_dim > 1 else current_scalar,
          "retrieved_old": retrieved_old, "retrieved_new": retrieved_new,
          "conf_old": conf_old, "conf_new": conf_new, "val_score": val_score, "val_score_new": val_score_new,
@@ -472,10 +473,11 @@ def agent_loss(agent_out, actions, rewards, meta_out,
           adv = adv[..., None]
         adv = jnp.reshape(adv, mu.shape[:-1])
         adv_c = adv - jnp.mean(adv, axis=1, keepdims=True)
-        awr_w = jnp.minimum(jnp.exp(adv_c / 0.3), 3.0)
+        _awr_temp = meta_out.get("awr_temp", 0.3)
+        awr_w = jnp.minimum(jnp.exp(adv_c / _awr_temp), 3.0)
         awr_w = awr_w / (jnp.mean(awr_w, axis=1, keepdims=True) + 1e-9)
         sqerr_a = jnp.sum((mu - jax.lax.stop_gradient(actions)) ** 2, axis=-1)
-        pi_loss = pi_loss + 1.0 * jnp.mean(awr_w * sqerr_a, axis=tuple(range(awr_w.ndim))) * 0.0 + awr_w * sqerr_a
+        pi_loss = pi_loss + awr_w * sqerr_a
   y_loss = categorical_kl(y_target, y)
   z_loss = categorical_kl(z_target, z_taken)
   total = pi_cost * pi_loss + y_cost * y_loss + z_cost * z_loss

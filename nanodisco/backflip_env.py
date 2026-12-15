@@ -226,7 +226,8 @@ class Backflip(Humanoid):
     alive_reward = 0.02 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 0.8) / 0.4, 0.0, 1.0)
     reward = rot_reward + completion_bonus + liftoff_bonus + landing_bonus + height_reward + rise_reward + alive_reward + spin_reward + control_reward + stance_reward - ctrl_cost
     # terminate only on hard fall (very low), need airtime tolerance
-    done = jp.where(z < 0.5, 1.0, 0.0)
+    done = jp.where((z < 0.5) | (~jp.isfinite(z)) | (~jp.isfinite(reward)), 1.0, 0.0)
+    reward = jp.nan_to_num(reward, nan=0.0, posinf=0.0, neginf=0.0)
 
     state.metrics.update(
         reward_rot=rot_reward,
