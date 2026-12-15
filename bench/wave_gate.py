@@ -227,6 +227,8 @@ def gate(inc, cand, *, looks=4, reps_per_look=1, rule="obf", stat="cells", min_e
 
 
 def main():
+  from nanodisco import compilecache
+  compilecache.enable_if_unset()  # bitwise-neutral; ND_COMPILE_CACHE=0 opts out
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("ckpt", nargs="?", help="wave checkpoint (initial_rule vs best_rule)")
   ap.add_argument("--cand-key", default="best_rule", help="best_rule | rule")

@@ -225,10 +225,14 @@ def seeds_needed(unit_deltas, effect=0.05, alpha=0.05, power=0.8):
   from scipy.stats import norm
   sd = float(np.nanstd(unit_deltas, ddof=1))
   z = norm.ppf(1 - alpha / 2) + norm.ppf(power)
+  if not np.isfinite(sd):  # fewer than 2 finite units: no spread estimate
+    return {"unit_sd": sd, "units": None}
   return {"unit_sd": sd, "units": int(np.ceil((z * sd / effect) ** 2))}
 
 
 def main():
+  from nanodisco import compilecache
+  compilecache.enable_if_unset()  # bitwise-neutral; ND_COMPILE_CACHE=0 opts out
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("rules", nargs="+", help="pkl[:key]; first is the reference")
   ap.add_argument("--reps", type=int, default=1)
