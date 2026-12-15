@@ -21,6 +21,7 @@ from nanodisco.core import Adam
 
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
 from nanodisco.discovery import lineage
+from nanodisco.discovery.objective import curve_fitness
 
 HEAD_KEYS = ("pi_out", "pi_gain", "lr_scale", "pi_mem", "assoc_temp", "assoc_decay", "write_gate")
 
@@ -78,7 +79,7 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
                mixed=False, pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                y_cost=0.0, z_cost=0.0, strict=True,
                time_limit=None, out_path=None, log=True, exact_engine=True,
-               snapshot_meta=None, parent_info=None):
+               snapshot_meta=None, parent_info=None, late_mode="legacy", late_points=6):
   """CMA-ES refinement of the rule head.  Returns (result_dict, history).
 
   exact_engine=True passes the base rule/agent/memory as jit arguments
@@ -86,6 +87,9 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
   constants are then not constant-folded, a rounding-level change in general.
   exact_engine=False closes over them as before and is bitwise to the
   pre-engine code.
+
+  late_mode != "legacy" replaces the strict late-min term (a NaN-fill constant at
+  validation_stride 5) with a working statistic; see objective.curve_fitness.
 
   snapshot_meta (S3-2, default None -> env ND_SNAPSHOT_META, off): add a provenance
   "meta" dict to every snapshot; host-side only, trajectory unchanged."""
@@ -162,6 +166,8 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
         agent_params, os0, rp, rm, env_step, es, obs, h0, rngs, A, HID, 1e-2,
         validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
         rule_impl=rule_impl, validation_stride=5)
+    if strict and late_mode != "legacy":
+      return curve_fitness(vals, late_mode, stride=5, late_points=late_points, fill=-1.0)
     if strict:
       late = vals[-8:]
       finite = jnp.isfinite(late)

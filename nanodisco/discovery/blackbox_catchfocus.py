@@ -19,6 +19,7 @@ from nanodisco.core import Adam
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
 from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
 from nanodisco.discovery.blackbox_cma import HEAD_KEYS
+from nanodisco.discovery.objective import curve_fitness
 
 CATCH_K = 150
 
@@ -44,7 +45,11 @@ def catch_greedy_eval(p, hidden, episodes=48):
   return jnp.mean(jax.vmap(one)(keys))
 
 
-def strict_aggregate(vals):
+def strict_aggregate(vals, late_mode="legacy", late_points=6):
+  # late_mode != "legacy": working late term over validated points (stride 5);
+  # the legacy late-min is the NaN fill constant (see objective.curve_fitness).
+  if late_mode != "legacy":
+    return curve_fitness(vals, late_mode, stride=5, late_points=late_points, fill=-1.0)
   late = vals[-8:]
   finite = jnp.isfinite(late)
   latemin = jnp.min(jnp.where(finite, late, -1.0))
@@ -56,7 +61,8 @@ def cma_catchfocus(rule_impl, base_rule, memconfig,
                    anchor_groups=("base16", "chainlike"), scen_per_group=4,
                    inner_steps=50, rotate_every=3,
                    pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
-                   catch_weight=0.6, time_limit=None, out_path=None, log=True, seed=0):
+                   catch_weight=0.6, time_limit=None, out_path=None, log=True, seed=0,
+                   late_mode="legacy"):
   B = batch
   CA = 3
 
@@ -96,7 +102,7 @@ def cma_catchfocus(rule_impl, base_rule, memconfig,
         cap, os0, rp, crm, env_step, es, obs, h0, rngs, CA, 64, 1e-2,
         validation_fn, y_cost=0.0, z_cost=0.0, inner_backprop=False,
         rule_impl=rule_impl, validation_stride=5)
-    return strict_aggregate(vals)
+    return strict_aggregate(vals, late_mode)
 
   def catch_popfitness(headvs, init_esobs, rngs):
     return jax.vmap(lambda hh: catch_fitness(hh, init_esobs, rngs))(headvs)
@@ -128,7 +134,7 @@ def cma_catchfocus(rule_impl, base_rule, memconfig,
           ap, os0, rp, rm, env_step, es, obs, h0, rngs, A, hidden, 1e-2,
           validation_fn, y_cost=0.0, z_cost=0.0, inner_backprop=False,
           rule_impl=rule_impl, validation_stride=5)
-      return strict_aggregate(vals)
+      return strict_aggregate(vals, late_mode)
 
     def popfit(headvs, env, qtab, vtab, init_obs, rngs):
       return jax.vmap(lambda hh: jnp.mean(jax.vmap(

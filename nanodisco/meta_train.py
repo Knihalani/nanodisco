@@ -200,15 +200,30 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
                                          validation_fn,
                                          pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
                                          inner_backprop: bool = True, rule_impl=None,
-                                         validation_stride: int = 1):
+                                         validation_stride: int = 1,
+                                         step_offset: int = 0, total_steps: int | None = None):
   """Online inner training while emitting an exact validation score each update.
 
   Endpoint-only meta-objectives reward fast-then-unstable learning.  The scalar
   curve is tiny compared with carrying parameter snapshots, so black-box and
   gradient meta-learners can optimize the whole learning trajectory directly.
+
+  Exact continuation (successive halving over K): the returned carry
+  ``(p, opt_state, env_state, obs, h, memory)`` can be passed back in as
+  (agent_params, opt_state, env_state, obs, agent_state, rule_memory) with
+  ``rngs`` = the next slice of the same full-length rng array,
+  ``step_offset`` = number of steps already taken and ``total_steps`` = the
+  length of the straight run being emulated.  The carry is then bitwise the
+  straight run's; the emitted curve equals the straight run's slice except
+  that a segment run also validates its own last step (step_offset+n-1), which
+  the caller masks to NaN when stitching unless it is a stride multiple.
+  Defaults (0, None) are the original behaviour.
   """
   rule_impl = rule_impl or nano_rule
   init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
+  last_index = (rngs.shape[0] - 1) if total_steps is None else (int(total_steps) - 1)
+  if total_steps is not None and step_offset + rngs.shape[0] > int(total_steps):
+    raise ValueError("segment runs past total_steps")
 
   def step(carry, scan_input):
     step_rngs, step_index = scan_input
@@ -247,11 +262,13 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
     eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
     grads = compact_agent.freeze_key_grads(grads)
     p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
-    do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
+    do_validate = ((step_index % validation_stride) == 0) | (step_index == last_index)
     val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.nan, p)
     return (p, opt_state, new_env_state, new_obs, new_h, new_memory), val
 
   indices = jnp.arange(rngs.shape[0])
+  if step_offset:
+    indices = indices + int(step_offset)
   return jax.lax.scan(step, init, (rngs, indices))
 
 

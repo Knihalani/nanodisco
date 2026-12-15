@@ -121,12 +121,17 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
   return e
 
 
-def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, chain_boost=0):
-  """One shape-homogeneous group: `scen` scenario batches cycling families."""
+def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, chain_boost=0,
+                     family_offset=0):
+  """One shape-homogeneous group: `scen` scenario batches cycling families.
+
+  family_offset shifts the cycle start; with scen < len(families) a fixed 0
+  offset never samples the tail families, so callers rotate it.
+  """
   families = families or FAMILIES
   env_list = []
   for i in range(scen):
-    family = families[i % len(families)]
+    family = families[(i + family_offset) % len(families)]
     e = make_one_env(family, int(seed + 1000 * i), batch, group_cfg["num_states"],
                      group_cfg["num_actions"], group_cfg["horizon"],
                      group_cfg.get("obs_dim", obs_dim), group_cfg.get("embed_mode", "unit"), chain_boost=chain_boost)
@@ -142,6 +147,12 @@ def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, ch
   lst = [mdps.reset(keys[i], env_list[i])[:2] for i in range(len(env_list))]
   init_obs = (jnp.stack([x[0] for x in lst]), jnp.stack([x[1] for x in lst]))
   return arrays, qtab, vtab, init_obs
+
+
+def init_agents_for_group(group_cfg, seeds, hidden=64, obs_dim=17):
+  """Stacked per-scenario agent inits (leading axis = len(seeds)) for vmapping."""
+  aps = [init_agent_for_group(group_cfg, seed=int(s), hidden=hidden, obs_dim=obs_dim) for s in seeds]
+  return jax.tree.map(lambda *xs: jnp.stack(xs), *aps)
 
 
 def init_agent_for_group(group_cfg, seed=0, hidden=64, obs_dim=17):

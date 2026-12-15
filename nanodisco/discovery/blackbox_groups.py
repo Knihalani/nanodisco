@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 import pickle
+import functools
 import numpy as np
 import jax
 import jax.numpy as jnp
@@ -20,9 +21,10 @@ from jax.flatten_util import ravel_pytree
 from nanodisco import mdps, agent as compact_agent, meta_train
 from nanodisco.core import Adam
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
-from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
+from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group, init_agents_for_group
 from nanodisco.discovery.blackbox_cma import HEAD_KEYS
 from nanodisco.discovery import lineage
+from nanodisco.discovery import objective
 
 
 def cma_refine_groups(rule_impl, base_rule, memconfig,
@@ -35,7 +37,58 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
                       families=None, train_keys=None, core_keys_subset=None, trace=None,
                       exact_engine=True, batch_val_evals=False, snapshot_meta=None, parent_info=None,
-                      resume_state=None, save_cma_state=False, diag=False):
+                      resume_state=None, save_cma_state=False, diag=False,
+                      late_mode="legacy", late_points=6, late_temp=0.25,
+                      family_rotation=False, agent_init="fixed",
+                      term_norm=None, term_reliability=False, reliability_default=0.5,
+                      adv_scale_invariant=False,
+                      train_scen_per_group=None, train_inner_steps=None,
+                      sh_schedule=None, sh_chunk=None, guard_every=1, eval_hook=None):
+  # Objective-correctness flags (defaults reproduce the legacy objective bitwise):
+  #   late_mode: "legacy" keeps the strict late-min term, which is the NaN fill
+  #     constant whenever validation_stride > 1 (see objective.curve_fitness);
+  #     "min" / "softmin" / "drawdown" compute it over validated points only.
+  #   family_rotation: offset the family cycle by (rotation + group) * n_train_scen
+  #     so every family is sampled when scen < len(families); val_envs offset
+  #     by group * scen_per_group so the fixed validation set covers all families.
+  #   agent_init: "fixed" = one frozen init per group for the whole wave;
+  #     "per_scenario" = a fresh init per scenario per rotation (catch: per
+  #     rotation), passed as a vmapped argument; shared by all members (CRN).
+  #   term_norm: None | "rank" | "z" -- standardize each term across the
+  #     population before weighting so the noisiest raw scale cannot dominate.
+  #   term_reliability: further scale term weights by signal/(signal+noise)
+  #     estimated from member x scenario replicates (terms without scenario
+  #     replicates use reliability_default).
+  #   adv_scale_invariant: adversarial weights from per-term progress in units
+  #     of that term's population spread instead of raw cross-term levels.
+  # Fidelity-allocation options (all default to the original behaviour):
+  #  train_scen_per_group: instances per group per generation used for RANKING
+  #    (validation/guard batches keep scen_per_group).  Decouples pop from the
+  #    instance budget.
+  #  (family_rotation: see above; with few instances it also matters here,
+  #    otherwise 1 scenario/group would only ever see families[0].)
+  #  train_inner_steps: inner steps K for ranking; the center/elite guard keeps
+  #    inner_steps.
+  #  sh_schedule: successive halving over K, a sequence of (K_r, frac_r) with
+  #    increasing K_r and frac_0 == 1: rung r runs the top frac_r of members to
+  #    K_r by exact continuation of the saved inner carry (no K-prefix
+  #    recompute).  Members are ranked lexicographically by (highest rung
+  #    reached, fitness there); with the last frac >= mu/pop, CMA's truncation
+  #    selection (mu = pop//4) only ever sees top-rung fitnesses.  Catch/pixel
+  #    terms (if enabled) are evaluated once per member at their usual fidelity
+  #    and added at every rung.  Experimental: not a recommended setting (no
+  #    measured gain over a single rung; high host RAM for the saved carries).
+  #  sh_chunk: run every inner-loop call (all rungs) at a fixed member width W
+  #    (last chunk padded).  XLA codegen depends on the vmap width, so without
+  #    this a member's curve differs from the straight run at ~1 ulp level;
+  #    with it the promoted members' K_c curves/carries are bitwise those of a
+  #    straight K_c run at width W.  None = one call per rung (fewer launches).
+  #  guard_every: evaluate center/elite on the K=inner_steps val batch only
+  #    every N generations (and on the last); best tracking happens then.
+  #  eval_hook: bench affordance -- if given, return eval_hook(api) right after
+  #    setup instead of running CMA (api exposes the per-generation evaluator;
+  #    its callables take D-dim CMA vectors, see the eval_hook block below).
+  #
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -98,11 +151,32 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   # fits it returns stay bitwise identical.  Catch/pixel terms have no
   # replicate axis (their reliability entries are not computed).
   _call_args = dict(locals())  # before any local binding: call arguments only
+  assert late_mode in objective.LATE_MODES, late_mode
+  assert agent_init in ("fixed", "per_scenario"), agent_init
+  per_scen_init = agent_init == "per_scenario"
+  _flag_defaults = dict(late_mode="legacy", family_rotation=False, agent_init="fixed", term_norm=None,
+                        term_reliability=False, adv_scale_invariant=False)
+  _flag_values = dict(late_mode=late_mode, family_rotation=family_rotation, agent_init=agent_init,
+                      term_norm=term_norm, term_reliability=term_reliability, adv_scale_invariant=adv_scale_invariant)
+  objective_flags = ({k: v for k, v in _flag_values.items()} | dict(late_points=late_points, late_temp=late_temp)
+                     if _flag_values != _flag_defaults else None)
   from nanodisco import compilecache as _cc
   _cc.enable_if_unset()  # waves recompile ~16 large programs per phase/restart
   B = batch
   HID = hidden
   K = inner_steps
+  n_train_scen = int(train_scen_per_group) if train_scen_per_group is not None else scen_per_group
+  if sh_schedule is not None:
+    sh_schedule = tuple((int(k), float(f)) for k, f in sh_schedule)
+    assert all(sh_schedule[i][0] < sh_schedule[i + 1][0] for i in range(len(sh_schedule) - 1))
+    assert sh_schedule[0][1] == 1.0
+    K_gen = sh_schedule[-1][0]
+  else:
+    K_gen = int(train_inner_steps) if train_inner_steps is not None else K
+  # family_rotation is handled by build_gen_envs on both paths, so it alone
+  # does not route ranking through the segment evaluator.
+  fidelity_opts = (n_train_scen != scen_per_group or K_gen != K
+                   or sh_schedule is not None)
 
   keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
   _meta0 = None
@@ -273,36 +347,161 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
           ap, os0, rp, rm, env_step, es, obs, h0, rngs, A, HID, 1e-2,
           validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
           rule_impl=rule_impl, validation_stride=5)
-      late = vals[-8:]
-      finite = jnp.isfinite(late)
-      latemin = jnp.min(jnp.where(finite, late, -1.0))
-      fit = 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+      fit = objective.curve_fitness(vals, late_mode, stride=5, late_points=late_points,
+                                    fill=-1.0, legacy_late=8, tail=25, temp=late_temp)
       return (fit, vals) if return_vals else fit
 
-    def fitness(headv, c, ap, env, qtab, vtab, init_obs, rngs):
-      return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, c, ap, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
+    if not per_scen_init:
+      def scen_fitness(headv, c, ap, env, qtab, vtab, init_obs, rngs):
+        return jax.vmap(lambda e, q, v, x, r: one_fitness(headv, c, ap, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs)
 
-    def popfitness(headvs, c, ap, env, qtab, vtab, init_obs, rngs):
-      return jax.vmap(lambda hh: fitness(hh, c, ap, env, qtab, vtab, init_obs, rngs))(headvs)
+      def fitness(headv, c, ap, env, qtab, vtab, init_obs, rngs):
+        return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, c, ap, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
+    else:
+      # per-scenario agent inits arrive as a 6th env input (leading dim scen);
+      # the group's fixed agent argument is unused.
+      def scen_fitness(headv, c, ap, env, qtab, vtab, init_obs, rngs, aps):
+        return jax.vmap(lambda e, q, v, x, r, a: one_fitness(headv, c, a, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs, aps)
 
-    def popfitness_rep(headvs, c, ap, env, qtab, vtab, init_obs, rngs):
+      def fitness(headv, c, ap, *args):
+        return jnp.mean(scen_fitness(headv, c, ap, *args))
+
+    def popfitness(headvs, c, ap, *args):
+      return jax.vmap(lambda hh: fitness(hh, c, ap, *args))(headvs)
+
+    def popfitness_scen(headvs, c, ap, *args):  # (pop, scen); only used for term_reliability
+      return jax.vmap(lambda hh: scen_fitness(hh, c, ap, *args))(headvs)
+
+    def popfitness_rep(headvs, c, ap, env, qtab, vtab, init_obs, rngs, *aps):
       # diag: popfitness plus the raw validation curves (pop, scen, K).  The
       # curves are the inner scan's stacked output, a buffer the legacy
       # program materializes anyway, so exposing them leaves the fused
       # fitness/mean arithmetic (and the fits) bitwise unchanged; exposing the
       # per-scenario fitness itself does not (1-ulp FMA/fusion drift on CPU).
       # Per-replicate fitness is recomputed host-side from the curves.
+      # aps: per-scenario agent inits (agent_init="per_scenario").
       def fit_rep(hh):
-        f, v = jax.vmap(lambda e, q, v, x, rr: one_fitness(hh, c, ap, e, q, v, x, rr, return_vals=True))(env, qtab, vtab, init_obs, rngs)
+        if aps:
+          f, v = jax.vmap(lambda e, q, v, x, rr, a: one_fitness(hh, c, a, e, q, v, x, rr, return_vals=True))(env, qtab, vtab, init_obs, rngs, aps[0])
+        else:
+          f, v = jax.vmap(lambda e, q, v, x, rr: one_fitness(hh, c, ap, e, q, v, x, rr, return_vals=True))(env, qtab, vtab, init_obs, rngs)
         return jnp.mean(f), v
       return jax.vmap(fit_rep)(headvs)
     ap = agents[gcfg["name"]]
     if diag:
       group_rep_fns[gcfg["name"]] = _program(popfitness_rep, ap)
-    return _program(popfitness, ap), _program(fitness, ap), T
+    return _program(popfitness, ap), _program(fitness, ap), T, _program(popfitness_scen, ap)
 
   group_rep_fns = {}
   group_fns = {g["name"]: make_group_fitness(g) for g in groups}
+
+  # ---- resumable segment path (only used when fidelity options are on) ----
+  def curve_fitness(vals):
+    return objective.curve_fitness(vals, late_mode, stride=5, late_points=late_points,
+                                   fill=-1.0, legacy_late=8, tail=25, temp=late_temp)
+
+  def make_group_segment(gcfg):
+    S, A, H = gcfg["num_states"], gcfg["num_actions"], gcfg["horizon"]
+    ap_fixed = agents[gcfg["name"]]
+
+    def mkenv(arrays):
+      env = dict(arrays)
+      env.update({"batch_size": B, "num_states": S, "num_actions": A, "horizon": H,
+                  "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
+      return env
+
+    def init_carry(init_obs, a, c):
+      # a: per-scenario agent init (agent_init="per_scenario") or the fixed one
+      es, obs = init_obs
+      return (a, Adam.init(a), es, obs, compact_agent.initial_state(B, HID), _with_ce(c["rm"], B, a, A))
+
+    def one_seg(headv, c, arrays, qtab, vtab, carry, rngs, offset, total):
+      rp = with_head(headv, c)
+      env = mkenv(arrays)
+      env_step = mdps.Stepper(env)
+      _soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, A, HID, stride=4)
+      _modal_returns = make_modal_returns(env, A, HID)
+
+      def validation_fn(p):
+        soft, hard = _soft_hard(p)
+        mr = _modal_returns(p)
+        modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr) / env["horizon"]
+        return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
+      p0, os0, es, obs, h0, mem = carry
+      return meta_train.scan_online_inner_updates_adam_curve(
+          p0, os0, rp, mem, env_step, es, obs, h0, rngs, A, HID, 1e-2,
+          validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+          rule_impl=rule_impl, validation_stride=5, step_offset=offset, total_steps=total)
+
+    # want_carry=False drops the (P,n,~13 MB at B=24) carry output so XLA
+    # never materializes it (single-rung options, last SH rung).
+    def pop_fresh(headvs, c, ap, arrays, qtab, vtab, init_obs, rngs, aps, total=None, want_carry=True):
+      # headvs (P,Dsup); per-scenario inputs leading dim n; carry out (P,n,...)
+      # aps: optional stacked per-scenario agent inits (leading dim n), shared by members
+      if aps is None:
+        def per_member(hv):
+          return jax.vmap(lambda a, q, v, x, r: one_seg(hv, c, a, q, v, init_carry(x, ap, c), r, 0, total))(
+              arrays, qtab, vtab, init_obs, rngs)
+      else:
+        def per_member(hv):
+          return jax.vmap(lambda a, q, v, x, r, ag: one_seg(hv, c, a, q, v, init_carry(x, ag, c), r, 0, total))(
+              arrays, qtab, vtab, init_obs, rngs, aps)
+      cr, v = jax.vmap(per_member)(headvs)
+      return (cr if want_carry else None), v
+
+    def pop_resume(headvs, c, ap, arrays, qtab, vtab, carries, rngs, offset=None, total=None, want_carry=True):
+      def per_member(hv, cr):
+        return jax.vmap(lambda a, q, v, cc, r: one_seg(hv, c, a, q, v, cc, r, offset, total))(
+            arrays, qtab, vtab, cr, rngs)
+      cr, v = jax.vmap(per_member)(headvs, carries)
+      return (cr if want_carry else None), v
+
+    progs = {}  # one program per static (offset, total, want_carry)
+
+    def fresh(headvs, arrays, qtab, vtab, init_obs, rngs, total, want_carry=True, aps=None):
+      key = ("fresh", int(total), bool(want_carry))
+      if key not in progs:
+        progs[key] = _program(functools.partial(pop_fresh, total=int(total), want_carry=bool(want_carry)), ap_fixed)
+      return progs[key](headvs, consts, ap_fixed, arrays, qtab, vtab, init_obs, rngs, aps)
+
+    def resume(headvs, arrays, qtab, vtab, carries, rngs, offset, total, want_carry=True):
+      key = ("resume", int(offset), int(total), bool(want_carry))
+      if key not in progs:
+        progs[key] = _program(functools.partial(pop_resume, offset=int(offset), total=int(total),
+                                                want_carry=bool(want_carry)), ap_fixed)
+      return progs[key](headvs, consts, ap_fixed, arrays, qtab, vtab, carries, rngs)
+
+    pop_fitness_from_curves = jax.vmap(jax.vmap(curve_fitness))
+    return (fresh, resume,
+            jax.jit(lambda cv: jnp.mean(pop_fitness_from_curves(cv), axis=1)),
+            jax.jit(pop_fitness_from_curves))  # (P, n) per-scenario, for term_reliability
+
+  seg_fns = {g["name"]: make_group_segment(g) for g in groups}  # lazy jit: no cost unless used
+
+  def stitch(prev_vals, new_vals, k_prev):
+    # prev_vals (P,n,k_prev) from a run that validated its own last step;
+    # mask that step unless the straight run would also validate it.
+    if (k_prev - 1) % 5 != 0:
+      prev_vals = prev_vals.copy(); prev_vals[..., k_prev - 1] = np.nan
+    return np.concatenate([prev_vals, new_vals], axis=-1)
+
+  def take(tree, idx):
+    return jax.tree.map(lambda a: a[idx], tree)
+
+  def chunked(fn, headvs, carries, *args):
+    # fn(headvs_chunk, carries_chunk) -> (carry, vals); fixed width sh_chunk.
+    P = int(headvs.shape[0])
+    W = int(sh_chunk) if sh_chunk else P
+    if W >= P and not sh_chunk:
+      return fn(headvs, carries)
+    outs_c, outs_v = [], []
+    for s0 in range(0, P, W):
+      idx = np.arange(s0, s0 + W).clip(max=P - 1)
+      cr, v = fn(headvs[idx], None if carries is None else take(carries, idx))
+      n = min(W, P - s0)
+      outs_c.append(None if cr is None else jax.device_get(take(cr, np.arange(n)))); outs_v.append(np.array(v)[:n])
+    cc = None if outs_c[0] is None else jax.tree.map(lambda *a: np.concatenate(a, 0), *outs_c)
+    return cc, np.concatenate(outs_v, 0)
 
   catch_fns = None
   catch_agent = None
@@ -348,26 +547,32 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
           cap, os0, rp, crm, env_step, es, obs, h0, rngs, CA, 64, 1e-2,
           validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
           rule_impl=rule_impl, validation_stride=5)
-      late = vals[-8:]
-      finite = jnp.isfinite(late)
-      latemin = jnp.min(jnp.where(finite, late, -1.0))
-      return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
+      return objective.curve_fitness(vals, late_mode, stride=5, late_points=late_points,
+                                     fill=-1.0, legacy_late=8, tail=25, temp=late_temp)
 
-    def catch_popfitness(headvs, c, cap, init_esobs, rngs):
-      return jax.vmap(lambda hh: catch_one(hh, c, cap, init_esobs, rngs))(headvs)
+    # cap_arg: optional per-rotation catch agent init (agent_init="per_scenario"),
+    # appended to the catch inputs; it replaces the fixed agent argument.
+    def catch_popfitness(headvs, c, cap, init_esobs, rngs, *cap_arg):
+      a = cap_arg[0] if cap_arg else cap
+      return jax.vmap(lambda hh: catch_one(hh, c, a, init_esobs, rngs))(headvs)
 
-    def catch_fitness(headv, c, cap, init_esobs, rngs):
-      return catch_one(headv, c, cap, init_esobs, rngs)
+    def catch_fitness(headv, c, cap, init_esobs, rngs, *cap_arg):
+      a = cap_arg[0] if cap_arg else cap
+      return catch_one(headv, c, a, init_esobs, rngs)
 
     catch_fns = (_program(catch_popfitness, cap), _program(catch_fitness, cap))
 
-    def make_catch_inputs(sd):
+    def make_catch_inputs(sd, init_seed=None):
       env1 = {"batch_size": batch, "rows": 8, "cols": 8, "num_actions": CA}
       keys = jax.random.split(jax.random.PRNGKey(sd), batch)
       es, obs, _, _ = catch_mod.reset(jax.random.PRNGKey(sd + 1), catch_mod.init(batch, 8, 8))
-      return (es, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (CATCH_K, 8))
+      out = ((es, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (CATCH_K, 8)))
+      if per_scen_init:
+        out = out + (compact_agent.init_params(jax.random.PRNGKey(int(init_seed)), 64, CA, hidden=64,
+                                               latent=8, rank=8, torso=(64,), key_dim=32, key_mode=3),)
+      return out
 
-    catch_val_inputs = make_catch_inputs(7777)
+    catch_val_inputs = make_catch_inputs(7777, init_seed=310 + seed)
 
 
   pixel_fns = {}
@@ -413,10 +618,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
               pap, os0, rp, prm, env_step, carry, obs, h0, rngs, PA, 64, 1e-2,
               validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
               rule_impl=rule_impl, validation_stride=10)
-          late = vals[-6:]
-          finite = jnp.isfinite(late)
-          latemin = jnp.min(jnp.where(finite, late, 0.0))
-          rawrate = 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-15:]) + 0.40 * latemin
+          rawrate = objective.curve_fitness(vals, late_mode, stride=10, late_points=late_points,
+                                            fill=0.0, legacy_late=6, tail=15, temp=late_temp)
           return (rawrate - r0) / (rt - r0) - 1.0
         return pixel_one
       one = make_pixel_one()
@@ -437,37 +640,52 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   def make_rngs(sd, T):
     return jax.random.split(jax.random.PRNGKey(sd), (scen_per_group, K, T))
 
+  def scen_agents(g, gi, base, n=None):
+    # per-scenario agent inits, shared by all members of a generation (CRN)
+    seeds = [base + 7919 * gi + 104729 * s for s in range(scen_per_group if n is None else n)]
+    return init_agents_for_group(g, seeds, hidden=hidden, obs_dim=obs_dim + 1)
+
   _gen_env_cache = {}
 
-  def build_gen_envs(gen):
-    # Env batches are a pure function of rotate = gen // rotate_every: build them
-    # once per rotation instead of every generation (host numpy loops, q_tables,
-    # H2D copies).  Identical arrays; callers only read them.
+  def build_gen_envs(gen, seed_shift=0):
+    # Env batches are a pure function of (rotate = gen // rotate_every, seed_shift):
+    # build them once per rotation instead of every generation (host numpy
+    # loops, q_tables, H2D copies).  Identical arrays; callers only read them.
     rotate = gen // rotate_every
-    if rotate in _gen_env_cache:
-      return _gen_env_cache[rotate]
+    ckey = (rotate, seed_shift)
+    if ckey in _gen_env_cache:
+      return _gen_env_cache[ckey]
     _gen_env_cache.clear()
     out = {}
     for gi, g in enumerate(groups):
+      # family_rotation (unified, P1b mechanism generalized to n_train_scen):
+      # training instance i of group gi at rotation r is family
+      # families[(i + (r + gi) * n_train_scen) % F].
       arrays, qtab, vtab, init_obs = make_group_batch(
-          200000 + 917 * rotate + 13 * gi + seed * 7919, g, scen_per_group, batch, families=families, chain_boost=min(rotate, 4))
+          200000 + 917 * rotate + 13 * gi + seed * 7919 + seed_shift, g, n_train_scen, batch, families=families, chain_boost=min(rotate, 4),
+          family_offset=(rotate + gi) * n_train_scen if family_rotation else 0)
       T = g["horizon"]
-      rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi), (scen_per_group, K, T))
+      rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi + seed_shift), (n_train_scen, K_gen, T))
       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
-    _gen_env_cache[rotate] = out
+      if per_scen_init:
+        out[g["name"]] += (scen_agents(g, gi, 500000 + 1009 * rotate + seed * 31 + seed_shift, n_train_scen),)
+    _gen_env_cache[ckey] = out
     return out
 
   def gen_catch_inputs(gen):
     rotate = gen // rotate_every
-    return make_catch_inputs(5000 + rotate * 13)
+    return make_catch_inputs(5000 + rotate * 13, init_seed=600000 + 1009 * rotate + seed * 31)
 
   # Fixed validation batches (heldout-ish within-run comparison) for center/elite tracking.
   val_envs = {}
   for gi, g in enumerate(groups):
-    arrays, qtab, vtab, init_obs = make_group_batch(1000 + 13 * gi, g, scen_per_group, batch, families=families)
+    arrays, qtab, vtab, init_obs = make_group_batch(1000 + 13 * gi, g, scen_per_group, batch, families=families,
+                                                    family_offset=gi * scen_per_group if family_rotation else 0)
     T = g["horizon"]
     rngs = jax.random.split(jax.random.PRNGKey(888 + gi), (scen_per_group, K, T))
     val_envs[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
+    if per_scen_init:
+      val_envs[g["name"]] += (scen_agents(g, gi, 900000 + seed * 31),)
 
   pixel_val_inputs = {pn: pixel_inputs_fn[pn](7777 + 31 * i) for i, pn in enumerate(pixel_envs)} if pixel_envs else None
 
@@ -479,14 +697,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   group_names = [g["name"] for g in groups]
 
-  def _eval_terms(which, headv, envs, catch_inputs, pixel_inputs, rep=False):
-    # which: 0 = population program, 1 = single-member program.  With
-    # exact_engine all terms are dispatched before the single host fetch.
+  def _eval_terms(which, headv, envs, catch_inputs, pixel_inputs, rep=False, gwhich=None):
+    # which: 0 = population program, 1 = single-member program (gwhich, if
+    # given, overrides it for the MDP groups: 3 = per-scenario population).
+    # With exact_engine all terms are dispatched before the single host fetch.
     # rep (diag only, which=0): group terms return (fits, (pop, scen, K) curves).
     sync = (lambda a: a) if exact_engine else jax.device_get
+    gw = which if gwhich is None else gwhich
     out = []
     for g in groups:
-      fn = group_rep_fns[g["name"]] if rep else group_fns[g["name"]][which]
+      fn = group_rep_fns[g["name"]] if rep else group_fns[g["name"]][which if gwhich is None else gwhich]
       out.append(sync(fn(headv, consts, agents[g["name"]], *envs[g["name"]])))
     if include_catch and catch_inputs is not None:
       out.append(sync(catch_fns[which](headv, consts, catch_agent, *catch_inputs)))
@@ -495,7 +715,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
         out.append(sync(pixel_fns[pname][which](headv, consts, pixel_agents[pname], *pixel_inputs[pname])))
     return jax.device_get(out)
 
+  last_rel = [None]  # per-term reliability of the most recent generation (logging)
+
   def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None):
+    if term_reliability:
+      outs = _eval_terms(0, headvs, envs, catch_inputs, pixel_inputs, gwhich=3)
+      ng = len(groups)
+      ps = [np.array(o) for o in outs[:ng]]  # (pop, scen) per group
+      last_rel[0] = np.array([objective.term_reliability(p) for p in ps] + [np.nan] * (len(outs) - ng))
+      return np.stack([np.mean(p, axis=1) for p in ps] + [np.array(o) for o in outs[ng:]], axis=0)
     return np.stack([np.array(o) for o in _eval_terms(0, headvs, envs, catch_inputs, pixel_inputs)], axis=0)  # (nterms, pop)
 
   def fitness_by_group(headv, envs, catch_inputs=None, pixel_inputs=None):
@@ -503,6 +731,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
   adv_initialized = False
+  adv_ref = None        # per-term reference level (initial val fitness) for adv_scale_invariant
+  term_spread = None    # EMA of per-term population std (adv_scale_invariant)
+  val_scale = None      # frozen gen-0 per-term population std (term_norm val combine)
 
   def adv_weights(valfits, update_ema=True):
     nonlocal adv_ema, adv_initialized
@@ -520,8 +751,12 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     # the failure mode of pure adversarial weighting is collapse onto a single
     # weakest group, which destroys breadth pressure everywhere else.  Floor at
     # a fraction of uniform so every group keeps meaningful selection weight.
-    z = ema - np.mean(ema)
-    w = np.exp(-adv_eta * z / (np.std(ema) + 1e-6))
+    if adv_scale_invariant:
+      ref = adv_ref if adv_ref is not None else ema
+      w = objective.progress_weights(ema, ref, term_spread if term_spread is not None else np.ones(nterms), adv_eta)
+    else:
+      z = ema - np.mean(ema)
+      w = np.exp(-adv_eta * z / (np.std(ema) + 1e-6))
     w = w / np.sum(w)
     floor = 0.5 / nterms
     w = floor + (1.0 - floor * nterms) * w
@@ -547,12 +782,43 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     pg = popfitness_by_group(headvs, envs, catch_inputs, pixel_inputs)
     if w is None:
       w = np.full(nterms, 1.0 / nterms)
-    return jnp.array(combine(pg, w), dtype=jnp.float32)
+    return jnp.array(norm_combine(pg, w), dtype=jnp.float32)
+
+  def norm_combine(pg, w, update_stats=True):
+    # pg (nterms, P).  Shared by the default path and the segment/SH path:
+    # update_stats=False (SH rungs > 0) standardizes over the active members
+    # only, without touching the running spread / frozen val scale.
+    nonlocal term_spread, val_scale
+    if update_stats and (term_norm or term_reliability or adv_scale_invariant):
+      sd = np.std(pg, axis=1) + 1e-12
+      term_spread = sd if term_spread is None else 0.8 * term_spread + 0.2 * sd
+      if val_scale is None:
+        # floor guards a (near-)constant term from blowing up the val combine
+        val_scale = np.maximum(sd, 1e-2 * np.median(sd))
+    if term_reliability:
+      w = objective.reliability_weights(w, last_rel[0], default=reliability_default)
+    if term_norm:
+      pg = objective.standardize_terms(pg, term_norm)
+    return combine(pg, w)
+
+  def val_combine(fg, w):
+    # single-candidate validation combine.  With term_norm, terms are put on the
+    # frozen gen-0 population scale so the center/elite comparison is not
+    # dominated by catch/pixel.
+    if term_norm and val_scale is not None:
+      return float(combine(fg / val_scale, w))
+    return float(combine(fg, w))
 
   diag_last = {}
 
+  _curve_fit_dev = jax.jit(jax.vmap(curve_fitness))
+
   def _curve_fit(v):
     # host (float64) twin of one_fitness's curve aggregate; v: (..., K) curves.
+    if late_mode != "legacy":
+      # non-legacy late statistics: the program's own aggregate (float32) per curve
+      v = np.asarray(v)
+      return np.asarray(_curve_fit_dev(jnp.asarray(v.reshape(-1, v.shape[-1]))), dtype=np.float64).reshape(v.shape[:-1])
     v = np.asarray(v, dtype=np.float64)
     late = v[..., -8:]
     latemin = np.min(np.where(np.isfinite(late), late, -1.0), axis=-1)
@@ -568,7 +834,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     if w is None:
       w = np.full(nterms, 1.0 / nterms)
     diag_last.update(pg=pg, reps=reps)
-    return jnp.array(combine(pg, w), dtype=jnp.float32)
+    if term_reliability:
+      last_rel[0] = np.array([objective.term_reliability(r) for r in reps] + [np.nan] * (len(outs) - ng))
+    return jnp.array(norm_combine(pg, w), dtype=jnp.float32)
 
   def val_pair_by_group(a, b):
     # center/elite validation evals as one 2-member population call per term.
@@ -580,7 +848,116 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     fg = fitness_by_group(headv, envs, catch_inputs, pixel_inputs)
     if w is None:
       w = np.full(nterms, 1.0 / nterms)
-    return float(combine(fg, w)), fg
+    return val_combine(fg, w), fg
+
+  def extra_popfitness(headvs, catch_inputs=None, pixel_inputs=None):
+    out = []
+    if include_catch and catch_inputs is not None:
+      out.append(np.array(catch_fns[0](headvs, consts, catch_agent, *catch_inputs)))
+    if pixel_envs and pixel_inputs is not None:
+      for pname in pixel_envs:
+        out.append(np.array(pixel_fns[pname][0](headvs, consts, pixel_agents[pname], *pixel_inputs[pname])))
+    return out
+
+  def evaluate_generation(x, envs, w=None, catch_inputs=None, pixel_inputs=None):
+    """Rank a population of D-dim CMA vectors.  Returns (order best-first,
+    fits, info).  `fits` is each member's combined fitness at the highest
+    fidelity it reached."""
+    headvs = head_in(x)
+    P = int(headvs.shape[0])
+    if not fidelity_opts:
+      fits = np.array((full_popfitness_rep if diag else full_popfitness)(headvs, envs, catch_inputs, w=w, pixel_inputs=pixel_inputs))
+      return np.argsort(fits)[::-1], fits, {"member_steps": P * K, "rung": np.zeros(P, int)}
+    if w is None:
+      w = np.full(nterms, 1.0 / nterms)
+    sched = sh_schedule or ((K_gen, 1.0),)
+    extra = extra_popfitness(headvs, catch_inputs, pixel_inputs)
+    multi = len(sched) > 1
+    state = {}
+    rows = []
+    k0 = sched[0][0]
+    rel = []
+    reps = []  # diag: rung-0 per-scenario fitness per group
+    for g in groups:
+      arrays, qtab, vtab, init_obs, rngs = envs[g["name"]][:5]
+      akw = {"aps": envs[g["name"]][5]} if per_scen_init else {}
+      fresh, _, fitfn, fitscen = seg_fns[g["name"]]
+      carry, vals = chunked(lambda h, _c: fresh(h, arrays, qtab, vtab, init_obs, rngs[:, :k0], k0, multi, **akw), headvs, None)
+      if term_reliability:
+        ps = np.array(fitscen(vals))
+        rel.append(objective.term_reliability(ps))
+        rows.append(np.mean(ps, axis=1))
+      else:
+        rows.append(np.array(fitfn(vals)))
+      if diag:
+        reps.append(np.asarray(fitscen(vals), dtype=np.float64))
+      if multi:
+        state[g["name"]] = (jax.device_get(carry), np.array(vals))
+      del carry
+    if term_reliability:
+      last_rel[0] = np.array(rel + [np.nan] * len(extra))
+    if diag:  # diag instruments see the rung-0 (all-member) evaluation
+      diag_last.update(pg=np.stack(rows + extra, axis=0), reps=np.stack(reps, axis=0))
+    fits = norm_combine(np.stack(rows + extra, axis=0), w)
+    rung = np.zeros(P, int)
+    act = np.arange(P)
+    member_steps = P * k0
+    for r in range(1, len(sched)):
+      kprev, (kr, frac) = sched[r - 1][0], sched[r]
+      n_keep = max(1, int(np.ceil(frac * P)))
+      keep = act[np.argsort(fits[act])[::-1][:n_keep]]
+      pos = np.array([int(np.where(act == m)[0][0]) for m in keep])
+      sub = headvs[keep]
+      rows = []
+      for g in groups:
+        arrays, qtab, vtab, init_obs, rngs = envs[g["name"]][:5]
+        _, resume, fitfn, fitscen = seg_fns[g["name"]]
+        carry_h, vals_h = state[g["name"]]
+        more = r + 1 < len(sched)
+        carry, vals = chunked(lambda h, c: resume(h, arrays, qtab, vtab, c, rngs[:, kprev:kr], kprev, kr, more),
+                              sub, take(carry_h, pos))
+        full = stitch(vals_h[pos], np.array(vals), kprev)
+        if term_reliability:
+          rows.append(np.mean(np.array(fitscen(jnp.array(full))), axis=1))
+        else:
+          rows.append(np.array(fitfn(jnp.array(full))))
+        state[g["name"]] = (jax.device_get(carry) if more else None, full)
+        del carry
+      ex = [e[keep] for e in extra]
+      fits = fits.copy()
+      fits[keep] = norm_combine(np.stack(rows + ex, axis=0), w, update_stats=False)
+      rung[keep] = r
+      act = keep
+      member_steps += n_keep * (kr - kprev)
+    order = np.lexsort((-fits, -rung))
+    return order, fits, {"member_steps": member_steps, "rung": rung}
+
+  if eval_hook is not None:
+    # Bench affordance.  Every callable here takes D-dim CMA vectors (as `flat0`)
+    # and supplies the run's consts/agents itself; `head_in` maps CMA vectors to
+    # the program-side head layout if raw programs are needed.
+    def _hv(h):
+      return head_in(np.asarray(h))
+
+    def _api_seg(fns):
+      fresh, resume, fitfn, fitscen = fns
+      return (lambda h, *a, **k: fresh(_hv(h), *a, **k), lambda h, *a, **k: resume(_hv(h), *a, **k), fitfn, fitscen)
+
+    def _api_group(name):
+      return tuple(functools.partial(lambda f, h, *a: f(_hv(h), consts, agents[name], *a), f)
+                   for f in group_fns[name][:2]) + (group_fns[name][2],)
+
+    def _api_catch():
+      return tuple(functools.partial(lambda f, h, *a: f(_hv(h), consts, catch_agent, *a), f) for f in catch_fns)
+    return eval_hook({"evaluate": evaluate_generation, "build_gen_envs": build_gen_envs,
+                      "val_envs": val_envs, "flat0": np.array(flat0), "D": D, "head_in": head_in,
+                      "full_popfitness": lambda h, *a, **k: full_popfitness(_hv(h), *a, **k),
+                      "seg_fns": {n: _api_seg(f) for n, f in seg_fns.items()},
+                      "group_fns": {n: _api_group(n) for n in group_fns},
+                      "K_gen": K_gen, "n_train_scen": n_train_scen,
+                      "norm_combine": norm_combine, "catch_fns": _api_catch() if include_catch else None,
+                      "gen_catch_inputs": gen_catch_inputs if include_catch else None,
+                      "catch_val_inputs": catch_val_inputs if include_catch else None})
 
   mean = np.array(flat0, dtype=np.float64); sigma = 0.08; C = np.eye(D)
   mu = pop // 4
@@ -609,6 +986,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     adv_ema = np.array(st["adv_ema"]); adv_initialized = bool(st["adv_initialized"])
     best = st["best"]; bestmean = np.array(st["bestmean"], dtype=np.float64); hist = list(st["hist"])
     center_fg = None if st["center_fg"] is None else np.array(st["center_fg"])
+    # objective-flag running statistics (present only if they were set)
+    adv_ref = None if st.get("adv_ref") is None else np.array(st["adv_ref"])
+    term_spread = None if st.get("term_spread") is None else np.array(st["term_spread"])
+    val_scale = None if st.get("val_scale") is None else np.array(st["val_scale"])
+    last_rel[0] = None if st.get("last_rel") is None else np.array(st["last_rel"])
     t0 = time.time() - float(st.get("t_elapsed", 0.0))
     if log:
       print("resume groups cma dim", D, "pop", pop, "at gen", gen0, "sigma", round(sigma, 4),
@@ -619,7 +1001,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
             "scen/group", scen_per_group, flush=True)
     if batch_val_evals:
       init_fg = val_pair_by_group(mean, mean)[0]
-      initv = float(combine(init_fg, np.full(nterms, 1.0 / nterms)))
+      initv = val_combine(init_fg, np.full(nterms, 1.0 / nterms))
     else:
       initv, init_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
     center_fg = init_fg  # per-term val fitness of the current mean (E1 reuse)
@@ -627,6 +1009,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       print("initial", initv, flush=True)
     if adversarial:
       adv_ema = init_fg.copy(); adv_initialized = True
+      adv_ref = init_fg.copy()
 
   next_gen = gen0
   diag_tail = []  # diag: last 3 generations of (y, within-gen z-scored fits)
@@ -642,13 +1025,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
           "t_elapsed": time.time() - t0, "D": D, "pop": pop, "seed": seed}
     if diag:
       st["diag_tail"] = [(a.copy(), b.copy()) for a, b in diag_tail]
+    for k_, v_ in (("adv_ref", adv_ref), ("term_spread", term_spread), ("val_scale", val_scale), ("last_rel", last_rel[0])):
+      if v_ is not None:  # objective-flag statistics, needed for an exact resume
+        st[k_] = np.array(v_)
     return st
 
   def snapshot(final=False):
     snap = {"rule": jax.device_get(with_head(head_in(mean), consts)), "best_rule": jax.device_get(with_head(head_in(bestmean), consts)),
             "initial_rule": jax.device_get(base_rule), "agents": jax.device_get(agents),
             "config": dict(B=B, K=K, HID=HID, groups=[g["name"] for g in groups]),
-            "memconfig": dict(memconfig)}
+            "memconfig": dict(memconfig)} | ({"objective": objective_flags} if objective_flags else {})
     if _meta0 is not None:
       snap["meta"] = lineage.snapshot_meta(_meta0, len(hist), hist, best, snap["rule"], time.time() - t0, final)
     if save_cma_state:
@@ -754,8 +1140,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       w = adv_weights(center_fg)
     else:
       w = None
-    fits = np.array((full_popfitness_rep if diag else full_popfitness)(head_in(x), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
-    order = np.argsort(fits)[::-1]; sel = order[:mu]
+    order, fits, _einfo = evaluate_generation(x, gen_envs, w, gen_catch_inputs(gen) if include_catch else None, gen_pixel_inputs(gen))
+    sel = order[:mu]
     yw = np.sum(weights[:, None] * y[sel], axis=0)
     mean = mean + sigma * yw
     invsqrtC = (eigvecs * (1.0 / np.sqrt(eigval))) @ eigvecs.T
@@ -765,31 +1151,40 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     artmp = y[sel]
     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
-    if batch_val_evals:
-      center_fg, elite_fg = val_pair_by_group(mean, x[order[0]])
-      wu = np.full(nterms, 1.0 / nterms)
-      center, elite = float(combine(center_fg, wu)), float(combine(elite_fg, wu))
+    guard = (guard_every <= 1) or (gen % guard_every == 0) or (gen == iters - 1)
+    if guard:
+      if batch_val_evals:
+        center_fg, elite_fg = val_pair_by_group(mean, x[order[0]])
+        wu = np.full(nterms, 1.0 / nterms)
+        center, elite = val_combine(center_fg, wu), val_combine(elite_fg, wu)
+      else:
+        center, center_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+        elite, _ = full_fitness(head_in(x[order[0]]), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+      hist.append(center)
+      if elite > best:
+        best = elite; bestmean = x[order[0]].copy()
+      if center > best:
+        best = center; bestmean = mean.copy()
     else:
-      center, center_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
-      elite, _ = full_fitness(head_in(x[order[0]]), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
-    hist.append(center)
-    if elite > best:
-      best = elite; bestmean = x[order[0]].copy()
-    if center > best:
-      best = center; bestmean = mean.copy()
+      # no val eval of the new mean this generation: the adversarial weights
+      # must recompute it next generation (E1 reuse needs an eval of this mean)
+      center = elite = None; center_fg = None
     next_gen = gen + 1
     if trace is not None:
       trace.append({"mean": mean.copy(), "sigma": sigma, "fits": np.array(fits), "w": None if w is None else np.array(w),
-                    "center": center, "center_fg": np.array(center_fg), "elite": elite, "t": time.time() - t0})
+                    "center": center, "center_fg": None if center_fg is None else np.array(center_fg), "elite": elite,
+                    "t": time.time() - t0})
     if diag:
       diag_record(gen, x, y, fits, w, yw, ps_prev, sigma_prev, time.time() - t_gen0)
-    if log and gen in (0, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200):
+    if guard and log and gen in (0, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200):
       print(gen, "center", round(center, 4), "eliteval", round(elite, 4),
             "trainmax", round(float(fits[order[0]]), 4),
             "meanfit", round(float(np.mean(fits)), 4), "sigma", round(sigma, 4),
             "best", round(best, 4), "elapsed", round(time.time() - t0, 1), flush=True)
       if adversarial:
         print("   advw", np.round(adv_weights(center_fg, update_ema=False), 3), flush=True)
+      if term_reliability and last_rel[0] is not None:
+        print("   termrel", np.round(last_rel[0], 3), flush=True)
     if (gen + 1) % 20 == 0 and out_path:
       pickle.dump(snapshot(), open(out_path, "wb"))
     if time_limit and time.time() - t_lim0 > time_limit:

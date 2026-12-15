@@ -516,3 +516,40 @@ Discovery-side wiring (blackbox_groups, `ce_alpha` in the CMA vector) is not don
 - T4P `flag:ND_PROJ_READ --quick`: proj_dim 34 runs (0.996x on CPU); proj_dim 16 now fails loudly.
 
 **Speed.** 1.0x. This is a guard against measuring a no-op on the T4.
+
+## 27. M1: objective fixes (P1b) + fidelity allocation (P2), rebased onto INT; defaults exact
+**What it is.** `reports/prototypes/M1/M1_on_INT.diff` (sha 39dff80f…), hand-merged by a subagent onto ce162c4. On top of it is one coordinator fix: M1's segment/SH carry init now routes memory through `_with_ce`; without it, `ND_CE_PLAN` would silently do nothing on that path.
+
+All of the following are opt-in kwargs on `cma_refine_groups`:
+- **Objective (D1):** `late_mode`, `term_norm` (frozen gen-0 scaling through a shared `norm_combine`/`val_combine`), `family_rotation`, `agent_init="per_scenario"`, `adv_scale_invariant`. The shared helpers live in `nanodisco/discovery/objective.py`.
+- **Fidelity (P2):** `train_scen_per_group`, `train_inner_steps`, `sh_schedule`/`sh_chunk` (successive halving with exact segment resume), `guard_every`, `term_reliability`.
+- **`meta_train`:** `step_offset`/`total_steps`.
+
+`round11_wave.py` changes:
+- `include_catch` can now be overridden from the `NANODISCO_FIDELITY` JSON (default True).
+- The K50 `sh_schedule` example is removed, since R24/R27 refute K50 on trained groups.
+
+New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and restored by S4-0 resume when it is set; with defaults nothing is added.
+
+**Checks.**
+- **Coordinator:**
+  - CMA sha f7e45a77 with defaults, and again with `ND_CE_PLAN=1 ND_CE_ALPHA=0`.
+  - `perf_gate --quality-only` PASS.
+  - `tiny_wave.py`, HEAD vs patched: defaults sha d88a3b87 and no-catch 5e6fa4fd are bitwise equal (hist and best).
+  - P1b combo sha dd39b24e, matching the subagent's value.
+  - SH segment path + `agent_init=per_scenario`: CE off 702ce940, CE on 140b2731. Finite, and the planner is active.
+- **Subagent:**
+  - P1b combo and combo-no-catch are deterministic across two runs.
+  - Combo with resume (3 gens vs 2 → resume → 3) is bitwise.
+  - `diag` with defaults stays f7e45a77.
+  - A round11_wave smoke run with all 7 groups and `include_catch=false` completed.
+- **Independent 2-lens review:** see the follow-up note below this entry.
+
+**Caveats.**
+- The pre-INT M1 reference shas (55481a9b/0b16d06b/a3f79fcd) do not reproduce on this machine even from the unmodified old M1 tree. They are environment-specific, so the meaningful check is HEAD vs patched on the same machine, which passes.
+- The subagent reports, and I have not re-checked, that with `exact_engine=False` and the noisy/sparse families moved by `family_rotation` into hidim, INT gives the same sha as pre-INT but hist differs at ~1e-4 relative from gen 1. If true, INT's "exact" claim is rounding-level for those families inside vmapped group programs.
+- `term_norm` divides by the gen-0 population spread, so small fitness differences appear magnified in hist; selection is unaffected.
+
+**Speed.** 1.0x by default. P2/SH allocation was 0.90x and catch averaging 0.85x in M1 (§3.7), so neither should be switched on. The value here is D1: proxy selection validity rises from ≈0 to 0.34.
+
+**Production.** Turning on the combo, or `include_catch=false`, is the owner's decision.

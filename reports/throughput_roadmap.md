@@ -398,7 +398,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 | 7 | done without the launcher edit (owner decision): b7dfae6 (§16) |
 | 8 | done: b1e3b2a (§22) |
 | 9 | done: ce162c4 (§23) |
-| 10 | in progress (subagent rebasing onto ce162c4) |
+| 10 | done: M1 commit (§27). The old pre-INT M1 shas are environment-specific; HEAD vs patched is bitwise on this machine |
 | 11 | **superseded**: for `cma_refine_groups`, S4-0 `diag` (ce162c4) already writes per-gen x, fits, term_fits, reps, w, σ and seeds to `out_path.diag.npz`, a superset of P3 EvalDB. Port EvalDB only if single-group `cma_refine` needs it |
 | 12 | done: de30f54 (§17) |
 | 13 | done: 3ad67dc (§18) |
