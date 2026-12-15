@@ -66,10 +66,12 @@ def main():
       frac = st / max(nstages - 1, 1)
       if _os.environ.get("DNOASSIST"):
         amax = 0.0
+      elif st == nstages - 1:
+        amax = 0.0  # final stage fully unassisted: strict performance is trained, not just evaluated
       else:
         amax = 5.0 * (1.0 - frac) + 0.5 * frac
       _os.environ["ASSIST_MAX"] = str(amax)
-      _os.environ["ASSIST_UPMAX"] = str(0.0 if _os.environ.get("DNOASSIST") else 2.0 * (1.0 - frac) + 0.3 * frac)
+      _os.environ["ASSIST_UPMAX"] = str(0.0 if (_os.environ.get("DNOASSIST") or st == nstages - 1) else 2.0 * (1.0 - frac) + 0.3 * frac)
       _gs = float(_os.environ.get("DGRAV_START", "0.55"))
       _os.environ["GRAVITY_SCALE"] = str(_gs + (1.0 - _gs) * frac)
       print(f"stage {st}: assist max {amax:.2f}", flush=True)

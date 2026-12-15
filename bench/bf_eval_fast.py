@@ -15,7 +15,7 @@ from brax import envs
 def main():
   agent_path, kind = sys.argv[1], sys.argv[2]
   steps = int(sys.argv[3]) if len(sys.argv) > 3 else 1000
-  env = envs.create("backflip")
+  env = envs.create("backflip", backend=__import__("os").environ.get("BRAX_BACKEND", "generalized"))
   act_dim = env.action_size
   art = pickle.load(open(agent_path, "rb"))
   params = art.get("agent", art.get("params", art))
@@ -46,7 +46,8 @@ def main():
       obs = s.obs
       if obs.ndim == 1:
         obs = obs[None, :]
-      obs = jnp.concatenate([obs.reshape((1, -1)) / 5.0, jnp.full((1, 1), phase, dtype=jnp.float32)], axis=-1)
+      import os as _os
+      obs = jnp.concatenate([obs.reshape((1, -1)) / float(_os.environ.get("OBS_SCALE", "1.0")), jnp.full((1, 1), phase, dtype=jnp.float32)], axis=-1)
       out, nh = agent_cont.forward(params, h, obs, act_dim)
       a = out["mu"][0]
       ns = env.step(s, a)

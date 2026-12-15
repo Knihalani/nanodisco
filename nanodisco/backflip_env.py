@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jp
 from brax.envs.humanoid import Humanoid
 from brax.envs.base import State
+import os as _os
 
 
 def torso_up_angle(pipeline_state):
@@ -42,8 +43,8 @@ class Backflip(Humanoid):
     import os as _os
     from brax.io import mjcf as _mjcf
     _orig_load = _mjcf.load
-    _jump_xml = _os.path.join(_os.path.dirname(__file__), "humanoid_jump.xml")
-    if _os.environ.get("JUMP_XML", "1") == "1" and _os.path.exists(_jump_xml):
+    _jump_xml = _os.path.join(_os.path.dirname(__file__), "humanoid_torquefix.xml")
+    if _os.environ.get("TORQUEFIX_XML", "1") == "1" and _os.path.exists(_jump_xml):
       def _redirected(path, *a, **k):
         return _orig_load(_jump_xml, *a, **k)
       _mjcf.load = _redirected
@@ -162,10 +163,10 @@ class Backflip(Humanoid):
     stance_reward = 0.5 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 1.0) / 0.3, 0.0, 1.0) * postflip
 
     # airborne encouragement: height of torso above normal stand range rewards the jump
-    height_reward = 0.15 * jp.clip(z - 1.39, 0.0, 1.0)
-    rise_reward = 0.1 * jp.clip(pipeline_state.qd[2], 0.0, 4.0)  # vertical velocity qd[2]
+    height_reward = (0.15 * float(_os.environ.get('HEIGHT_SCALE', '1.0'))) * jp.clip(z - 1.39, 0.0, 1.0)
+    rise_reward = (0.1 * float(_os.environ.get('RISE_SCALE', '1.0'))) * jp.clip(pipeline_state.qd[2], 0.0, 4.0)  # vertical velocity qd[2]
 
-    ctrl_cost = 0.002 * jp.sum(jp.square(action))
+    ctrl_cost = (0.002 * float(_os.environ.get('CTRL_SCALE', '1.0'))) * jp.sum(jp.square(action))
 
     obs = self._get_obs(pipeline_state, action)
     extra = jp.concatenate([

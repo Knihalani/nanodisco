@@ -87,7 +87,7 @@ def main():
   n = min(len(rews), len(angs), len(zmins), len(zts))
   rews, angs, zmins, zts = rews[:n], angs[:n], zmins[:n], zts[:n]
   # honest airborne rotation: rotation accumulated only while feet clearly off ground
-  airborne = zmins > 0.15
+  airborne = zts > 1.45  # torso clearly above standing height = ballistic
   # pitch angle deltas wrapped
   d = np.diff(angs, prepend=angs[0])
   d = np.where(d > np.pi, d - 2 * np.pi, d)

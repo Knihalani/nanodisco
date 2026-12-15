@@ -47,7 +47,7 @@ def main():
   lr = 3e-4
   gamma, lam, clip = 0.99, 0.95, 0.2
 
-  env = envs.create(env_name, batch_size=num_envs)
+  env = envs.create(env_name, batch_size=num_envs, backend=os.environ.get("BRAX_BACKEND", "generalized"))
   act_dim = env.action_size
   obs_dim = env.reset(jax.random.PRNGKey(0)).obs.shape[-1]
 

@@ -65,7 +65,7 @@ def inner_train_scan(rparams, aparams, opt, memory, env, env_state, obs, astate,
       _, replay_outs = jax.lax.scan(replay_step, h, (observations, terminal))
       loss, _ = rule_cont.agent_loss(
           replay_outs, actions, rewards, meta_out,
-          pi_cost=1.0, y_cost=0.0, z_cost=0.0, backprop=False, weights=weights)
+          pi_cost=1.0, y_cost=0.0, z_cost=0.0, backprop=True, weights=weights)
       return loss
 
     eff_lr = inner_lr * rule_cont.inner_lr_multiplier(rparams)
@@ -117,7 +117,7 @@ def main():
   epochs = int(sys.argv[5]) if len(sys.argv) > 5 else 4
   meta_lr = float(sys.argv[6]) if len(sys.argv) > 6 else 1e-3
 
-  kinds = [("cbanditd", 0), ("ctrack", 0), ("cmemory", 0), ("cspin", 0)]
+  kinds = [("cbanditd", 0), ("cspin", 0)]
   envs = [(k, contmdps.make_env(k, batch, horizon=HORIZON, act_dim=4, seed=s)) for k, s in kinds]
 
   art = pickle.load(open("artifacts/contbptt_final.pkl", "rb"))
