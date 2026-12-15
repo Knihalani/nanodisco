@@ -418,6 +418,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - See §20, §24 and §25.
 - R31 (deployment A/B, §32) is done: `ND_CE_ALPHA` defaults to 3.
 - R33 (discovery with CE, §33) is done. `apply_artifact_arch` now turns CE on for CE-trained artifacts; `ND_CE_AUTO=0` opts out.
+- R35 (CE grouping quality vs capacity, v2, 11 envs × 16 seeds) is done: at 64 slots better grouping gains nothing (Oracle-64 vs CE-64 +0.02 z [−0.24, +0.25]; exact-64 +0.03, recenter-64 −0.03); the headroom is capacity (Oracle-256 +0.29 [−0.07, +0.68], ×1.75–2.1 wall; key-grouped CE-256 −0.12, losing SpaceInvaders/Seaquest). VI over the dense (C,A,C) model dominates CE-256's cost. Keep CE-64. Next: exact descriptor at 128–256 slots with warm-started V (`ND_CE_WARM=1`, 2–5 sweeps, log §35) to buy capacity at CE-64 cost. Summary `reports/prototypes/summaries/R35_summary.md`.
 - R34 (fixed α3 CE during discovery vs CE bolted on afterwards) is done: −1.7 pp all-7 [−3.1, −0.3], ×1.365 s/gen; summary `reports/prototypes/summaries/R34_summary.md`, scripts `reports/prototypes/R34/`.
 - **Landed (§28):** an opt-in non-compensatory group aggregator in M1's `norm_combine` (R29: soft-min `−τ·logsumexp(−z_g/τ)` or worst-group over per-group population z-scores). Defaults stay exact.
   - **R32 result:** min and softmin τ0.5 are ≈ uniform; softmin τ1 gives half of A's effect. Keep `group_agg=None` with `adversarial=True`. The flag stays opt-in for the A+softmin τ1 test.
