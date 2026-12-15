@@ -42,8 +42,8 @@ def main():
   total_steps = int(sys.argv[2]) if len(sys.argv) > 2 else 3_000_000
   num_envs = 512
   unroll = 32
-  epochs = 4
-  minibatches = 4
+  epochs = 5
+  minibatches = 8
   lr = 3e-4
   gamma, lam, clip = 0.99, 0.95, 0.2
 
@@ -52,8 +52,8 @@ def main():
   obs_dim = env.reset(jax.random.PRNGKey(0)).obs.shape[-1]
 
   rng = jax.random.PRNGKey(0)
-  pi_ps, rng = init_net(rng, [obs_dim, 128, 128, 2 * act_dim])
-  v_ps, rng = init_net(rng, [obs_dim, 128, 128, 1])
+  pi_ps, rng = init_net(rng, [obs_dim, 256, 256, 2 * act_dim])
+  v_ps, rng = init_net(rng, [obs_dim, 256, 256, 1])
   warm = sys.argv[3] if len(sys.argv) > 3 else None
   warm_logstd = None
   warm_nrm = None
@@ -65,7 +65,7 @@ def main():
     warm_logstd = wp.get("log_std", None)
     warm_nrm = wa.get("nrm", None)
     print(f"warm-starting from {warm}")
-  log_std = jnp.zeros((act_dim,), dtype=jnp.float32)
+  log_std = jnp.full((act_dim,), -0.5, dtype=jnp.float32)
   params = {"pi": pi_ps, "v": v_ps, "log_std": jnp.asarray(warm_logstd) if warm_logstd is not None else log_std}
 
   opt = {"m": jax.tree.map(jnp.zeros_like, params), "v": jax.tree.map(jnp.zeros_like, params), "t": 0}
@@ -104,7 +104,7 @@ def main():
       val = apply_net(params["v"], obs)[:, 0]
       logp = -0.5 * jnp.sum(((a - mean) / std) ** 2, axis=-1) - jnp.sum(params["log_std"]) - 0.5 * act_dim * jnp.log(2 * jnp.pi)
       nes = env.step(es, a)
-      rew = jnp.nan_to_num(nes.reward, nan=0.0, posinf=0.0, neginf=0.0)
+      rew = 0.1 * jnp.nan_to_num(nes.reward, nan=0.0, posinf=0.0, neginf=0.0)
       bad = (~jnp.isfinite(nes.reward)) | (jnp.any(~jnp.isfinite(nes.obs), axis=-1))
       donef = jnp.clip(nes.done.astype(jnp.float32) + bad.astype(jnp.float32), 0.0, 1.0)
       return (nes, rr), (obs, a, rew, donef, val, logp, es.obs)
@@ -135,7 +135,7 @@ def main():
     v = apply_net(params["v"], obs)[:, 0]
     vl = jnp.mean((v - rets) ** 2)
     ent = jnp.mean(jnp.sum(params["log_std"]) + 0.5 * act_dim * jnp.log(2 * jnp.pi * jnp.e))
-    return pg + 0.5 * vl - 1e-3 * ent
+    return pg + 0.25 * vl - 3e-3 * ent
 
   @jax.jit
   def train_step(params, opt, env_state, rng, nrm):
