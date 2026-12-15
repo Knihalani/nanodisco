@@ -27,6 +27,28 @@ from nanodisco.discovery import lineage
 from nanodisco.discovery import objective
 
 
+# JAX config context managers (jax.default_matmul_precision(...), default_device, ...)
+# are thread-local: pool threads would trace under the global values.  The caller's
+# effective values are re-entered in the worker, but only where they differ, so the
+# normal case touches nothing (same trace contexts, same executables).
+_TL_STATES = ("default_matmul_precision", "default_device", "numpy_rank_promotion",
+              "numpy_dtype_promotion", "debug_nans", "debug_infs")
+
+
+def _thread_ctx():
+  from jax._src import config as jcfg
+  return [(getattr(jcfg, n), getattr(jcfg, n).value) for n in _TL_STATES if hasattr(jcfg, n)]
+
+
+def _in_ctx(ctx, fn):
+  import contextlib
+  with contextlib.ExitStack() as es:
+    for st, v in ctx:
+      if st.value != v:
+        es.enter_context(st(v))
+    return fn()
+
+
 _TERM_POOL = []
 
 
@@ -772,7 +794,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       # term from its own thread runs the independent term programs concurrently (and
       # compiles them concurrently on first use).  Same executables, same inputs:
       # results are bitwise identical to the serial path.
-      out = list(term_pool.map(lambda c: jax.block_until_ready(c()), calls))
+      ctx = _thread_ctx()
+      out = list(term_pool.map(lambda c: _in_ctx(ctx, lambda: jax.block_until_ready(c())), calls))
     else:
       out = [sync(c()) for c in calls]
     return jax.device_get(out)

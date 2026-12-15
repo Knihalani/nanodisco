@@ -54,7 +54,8 @@ def main():
           fin[e] = None; continue
         for x in res[e]:
           h.update(repr(x["curve_interactions_greedyreturn"]).encode())
-        fin[e] = [sum(v for _, v, _ in x["curve_interactions_greedyreturn"][-4:]) / 4 for x in res[e]]
+        last = [[v for _, v, _ in x["curve_interactions_greedyreturn"][-4:]] for x in res[e]]
+        fin[e] = [sum(v) / len(v) if v else None for v in last]
       finals[(r, mode)] = fin
       per = {t["env"]: (round(t.get("exec_s", 0), 1), round(t.get("compile_s", 0), 1)) for t in timings}
       print("SUITE_AB", json.dumps({"round": r, "mode": mode, "wall": round(wall, 1), "exec_compile_s": per,
@@ -66,7 +67,9 @@ def main():
     for e in envs:
       x, y = finals[(0, modes[0])][e], finals[(0, modes[1])][e]
       if x and y:
-        d.append(max(abs(p - q) for p, q in zip(x, y)))
+        pairs = [abs(p - q) for p, q in zip(x, y) if p is not None and q is not None]
+        if pairs:
+          d.append(max(pairs))
     print("SUITE_AB_DIFF max|final %s - %s| over envs/seeds: %s" % (modes[0], modes[1], max(d) if d else None), flush=True)
 
 

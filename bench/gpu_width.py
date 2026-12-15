@@ -62,8 +62,8 @@ def main():
                                 batch_val_evals=bool(bve))
     return time.time() - t0, [round(float(x), 6) for x in info["hist"]]
 
-  base = None
   for bve in (int(x) for x in a.bve.split(",")):
+    base = None  # ratios are per batch_val_evals setting: s/gen(pop) / s/gen(first pop)
     for pop in (int(x) for x in a.pops.split(",")):
       run(pop, bve, 1)  # compile (and fill the persistent cache) outside the timed pair
       wa, _ = run(pop, bve, ia)
