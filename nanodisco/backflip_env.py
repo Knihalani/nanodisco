@@ -229,7 +229,7 @@ class Backflip(Humanoid):
         _sa = _sc[_idx]
         _inwin = (_t < _sc.shape[0]).astype(jp.float32)
         _err = jp.mean(jp.square(action - _sa), axis=-1) if action.ndim > 1 else jp.mean(jp.square(action - _sa))
-        imit_reward = imit_w * jp.clip(1.0 - 2.0 * _err, -1.0, 1.0) * _inwin
+        imit_reward = imit_w * jp.clip(1.0 - 8.0 * _err, -1.0, 1.0) * _inwin
 
     obs = self._get_obs(pipeline_state, action)
     extra = jp.concatenate([
