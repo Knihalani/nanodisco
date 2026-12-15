@@ -130,7 +130,7 @@ KEY_EMA = False
 import os as _os
 CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
 
-_ARCH_RESTORE = None  # (CONTRAST_DIR, env snapshot) to restore before the next apply_artifact_arch
+_ARCH_RESTORE = None  # (CONTRAST_DIR, CE constants, env snapshot) to restore before the next apply_artifact_arch
 
 # R30 (flag-gated, default OFF => code path and memory pytree unchanged): certainty-
 # equivalent planning over inferred state clusters.  Each lane clusters a time-free
@@ -146,6 +146,8 @@ CE_H = int(_os.environ.get("ND_CE_H", "0"))          # >0: finite horizon indexe
 CE_SWEEPS = int(_os.environ.get("ND_CE_SWEEPS", "20"))  # used when CE_H == 0 (stationary)
 CE_GAMMA = 0.99
 CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has no "ce_alpha"; 3 = R31 deploy choice
+_CE_CONSTS = {"CE_PLAN": bool, "CE_SLOTS": int, "CE_THETA": float, "CE_H": int, "CE_SWEEPS": int,
+              "CE_ALPHA": float}  # restored by apply_artifact_arch for CE-trained artifacts
 
 
 def ce_memconfig(agent_params, num_actions):
@@ -246,26 +248,42 @@ def apply_artifact_arch(art):
   rule = art.get("rule", {}) if isinstance(art, dict) else {}
   cd = meta.get("contrast_dir", rule.get("_contrast_dir") if isinstance(rule, dict) else None)
   ds = meta.get("dirscale", rule.get("_dirscale") if isinstance(rule, dict) else None)
+  # R33: a rule discovered with the CE planner depends on it (+3.6 pp start regret when
+  # deployed without it), so such artifacts switch CE on themselves.  Detected by a trained
+  # "ce_alpha" leaf or by CE_PLAN=True in the S3-2 lineage meta, whose recorded CE constants
+  # (slots, theta, horizon, sweeps, alpha) are restored too.  Artifacts without either (all
+  # pre-R33 ones) leave CE state untouched.  ND_CE_AUTO=0 opts out (e.g. CE-off ablations).
+  mod_flags = meta.get("flags", {}).get("module", {}) if isinstance(meta.get("flags"), dict) else {}
+  ce = (_os.environ.get("ND_CE_AUTO", "1") == "1"
+        and ((isinstance(rule, dict) and "ce_alpha" in rule) or mod_flags.get("CE_PLAN") is True))
   global CONTRAST_DIR, _ARCH_RESTORE
   # Undo whatever the PREVIOUS apply_artifact_arch call set, so flags from one
   # artifact cannot leak into the next artifact benched in the same process
   # (previously CONTRAST_DIR / ND_DIRSCALE were only ever set, never reset).
   # Values set by the caller before any apply call are preserved.
   if _ARCH_RESTORE is not None:
-    CONTRAST_DIR, prev_env = _ARCH_RESTORE
+    CONTRAST_DIR, prev_ce, prev_env = _ARCH_RESTORE
+    globals().update(prev_ce)
     for k, v in prev_env.items():
       if v is None:
         os.environ.pop(k, None)
       else:
         os.environ[k] = v
     _ARCH_RESTORE = None
-  if cd or ds:
-    _ARCH_RESTORE = (CONTRAST_DIR, {k: os.environ.get(k) for k in ("ND_CONTRAST_DIR", "ND_DIRSCALE")})
+  if cd or ds or ce:
+    _ARCH_RESTORE = (CONTRAST_DIR, {k: globals()[k] for k in _CE_CONSTS},
+                     {k: os.environ.get(k) for k in ("ND_CONTRAST_DIR", "ND_DIRSCALE", "ND_CE_PLAN")})
   if cd:
     CONTRAST_DIR = True
     os.environ["ND_CONTRAST_DIR"] = "1"
   if ds:
     os.environ["ND_DIRSCALE"] = str(ds)
+  if ce:
+    globals()["CE_PLAN"] = True
+    os.environ["ND_CE_PLAN"] = "1"
+    for k, typ in _CE_CONSTS.items():
+      if k != "CE_PLAN" and isinstance(mod_flags.get(k), (int, float)) and not isinstance(mod_flags.get(k), bool):
+        globals()[k] = typ(mod_flags[k])
   return cd, ds
 
 

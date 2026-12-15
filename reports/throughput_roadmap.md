@@ -87,7 +87,7 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 | 8 | **Deploy-time best-of-N** (N full runs, pick by training reward) | P(success) MemoryChain ×1.9–2.0; SpaceInvaders ×1.65–2.2; UmbrellaChain ×1.7; Breakout mean ×2.3. Never worse than 1 run on 13 datasets with parallel compute; N lanes vmap ≈free on T4 | Medium (CPU); a deploy lever, not a discovery lever | [R7, R19] |
 | 9 | **`core_subspace_dim=0`** for discovery | core-subspace waves −17 to −19% [R3b] (confounded with wave length); core_z hurts DAgger +0.132 [+0.017, +0.275]; CMA +0.05 n.s. [R25] | Medium-low | [R3b, R25] |
 | 10 | **fp16 tensor-core retrieval** (fp16 in, fp32 acc) | per generation est. 1.14–1.29 [L4]; old-code T4 +7% [v1 B3] | Quality passes (N1 TOST, all modes); speed unmeasured, needs a hand-written CUDA kernel on the T4. Statistical class | [L4, R9, N1, T4P] |
-| **R** | **Rule-architecture lever: CE planning over inferred states** (R30; landed as `ND_CE_PLAN`, opt-in, default α 3) — D10 | **Largest measured effect in the program.** On the 17-env deployment benchmark with no retraining: v2 z +0.60 [+0.37, +0.85], 14/0/3; v11exp +0.47 [+0.17, +0.77] [R31]. Synthetic held-out regret ×0.2–0.6 at α=3 [R30] | High for deployment (2 artifacts, 16 seeds, 17 envs). Discovery with CE on is being tested (R33). Cost +2–25% CPU; slots saturate on pixels (256 slots help Catch at 2× cost) | [R28, R30, R31] |
+| **R** | **Rule-architecture lever: CE planning over inferred states** (R30; landed as `ND_CE_PLAN`, opt-in, default α 3) — D10 | **Largest measured effect in the program.** On the 17-env deployment benchmark with no retraining: v2 z +0.60 [+0.37, +0.85], 14/0/3; v11exp +0.47 [+0.17, +0.77] [R31]. Synthetic held-out regret ×0.2–0.6 at α=3 [R30] | High for deployment (2 artifacts, 16 seeds, 17 envs). Discovery with CE on [R33]: rule discovered with CE vs without, −14.3 pp start regret all-7 [−17.0, −11.3]; ≈90% of that is CE bolted on afterwards (−13.1), co-adaptation −1.2 [−2.9, +1.0]. CE-trained rules need CE (+3.6 pp worse without it); CE-trained artifacts now switch it on themselves (log §33). Trained `ce_alpha` random-walks: do not train it raw. Cost: deploy +2–25% CPU, discovery ×1.24/gen. Slots saturate on pixels; 256 slots help Catch at 2× cost | [R28, R30, R31, R33] |
 
 **Conditional (T4 A/B only):** `exact_auc` (17x vs soft-regret truth [R10], but validity vs modal held-out 0.41 vs production 0.74 [R21]; −15.2% CPU cost [LL6]; score on modal K150 regret); M1 e' (no catch + R1) 1.24x [0.65, 2.68] n.s. [M1]; Ridge-TR only if full-scale noise/signal ≤3x [P3, R4].
 
@@ -298,7 +298,10 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - The coordinator re-ran it on the branch: base16 ×0.52, hidim ×0.59. Flag off is bitwise (CMA sha f7e45a77).
 - Design rule: splitting states is harmless; merging them is fatal. So over-provision slots and use a high θ; never a fixed k.
 - **D10 next steps:**
-  1. Expose `ce_alpha` (and optionally θ) to CMA and run a discovery wave with the flag on.
+  1. ~~Expose `ce_alpha` to CMA and run a discovery wave with the flag on~~. **Done [R33]:**
+     - Discovery with CE works; most of the gain is the planner itself.
+     - Raw `ce_alpha` training is noise: fix α instead (ONfix arm, untested), possibly at R30's α=3, or train log α with its own step size.
+     - CE does not fix the hidim regression (+13–19% vs the matched baseline).
   2. Test pixel/catch/noisy observations, plus stochastic biglong at α=1.
   3. Measure T4 latency at B24–256.
   4. Score on the deployment recipe.
@@ -411,7 +414,8 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - 9f31c81: deploy/suite wiring.
 - 548b795: discovery wiring, plus the `ce_alpha` train key.
 - See §20, §24 and §25.
-- The deployment-benchmark A/B (R31) is running.
+- R31 (deployment A/B, §32) is done: `ND_CE_ALPHA` defaults to 3.
+- R33 (discovery with CE, §33) is done. `apply_artifact_arch` now turns CE on for CE-trained artifacts; `ND_CE_AUTO=0` opts out.
 - **Landed (§28):** an opt-in non-compensatory group aggregator in M1's `norm_combine` (R29: soft-min `−τ·logsumexp(−z_g/τ)` or worst-group over per-group population z-scores). Defaults stay exact.
   - **R32 result:** min and softmin τ0.5 are ≈ uniform; softmin τ1 gives half of A's effect. Keep `group_agg=None` with `adversarial=True`. The flag stays opt-in for the A+softmin τ1 test.
   - Note: the existing `adversarial=True` weights are *centre*-level and capped at 2/n_terms. They are still a per-candidate weighted mean, so they do not stop a candidate from trading hidim for the other groups.

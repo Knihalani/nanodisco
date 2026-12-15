@@ -661,3 +661,36 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 - No multiple-comparison correction: 34 cells per arm. The sign counts are the robust evidence.
 
 **Production.** Turning `ND_CE_PLAN=1` on in final_bench or deploy is the owner's decision. Evidence for it: a deployment-level gain on two artifacts with no retraining.
+
+## 33. R33: discovery with CE planning on; `apply_artifact_arch` auto-enables CE for CE-trained artifacts
+**Setup.**
+- Production `cma_refine_groups` at c3acb1e with the R32 recipe: σ0 0.15, adversarial, M1 flags, no catch.
+- Search: B8, K50, 3 scenarios, pop 16, 15 gens, 3 seeds, start rule v11exp.
+- Arms: OFF is `ND_CE_PLAN=0`. ON is `ND_CE_PLAN=1`, α0 1, with `ce_alpha` added to train_keys.
+- Truth: K150 / B24, 7 groups × 16 units, scored once with CE off and once with CE on, all CRN-paired.
+- Full tables are in `reports/prototypes/summaries/R33_summary.md`.
+
+| Comparison (Δ pp of start regret, whole-curve, all-7) | Δ [hier 95% CI] |
+|---|---|
+| ON rule with CE − OFF rule without CE (the main question) | **−14.3 [−17.0, −11.3]**. Every group and every seed is negative; late-25 is −28.6 |
+| OFF rule + CE bolted on − OFF rule | −13.1 [−15.5, −10.5] |
+| ON with CE − OFF + CE (co-adaptation) | −1.2 [−2.9, +1.0]. Late-25 is −4.4 [−8.0, +0.1]; only chainlike is significant (−2.8) |
+| ON rule deployed **without** CE − OFF rule | **+3.6 [+2.1, +5.3]**: a CE-trained rule depends on CE |
+| Start rule + CE − start rule (no discovery) | −13.1% [−15.2, −10.5]. Every group's CI is < 0 |
+
+**Findings.**
+- About 90% of the gain is the CE planner itself.
+- Co-adapting the rule during discovery adds a small amount, which is not yet significant.
+- Trained `ce_alpha` random-walks around 1 (finals 1.15 / 0.61 / 1.20) with no common direction. Do not train it in its raw parametrisation; it stays opt-in (`SCALAR_DEFAULTS`, train_keys only).
+- CE does **not** fix the hidim / hidimlong discovery regression: +12.7% / +18.6% against the matched start+CE baseline.
+- Cost: ×1.24 CMA s/gen; truth K150 ×1.19.
+- Caveat: R33 rebuilt the R32 harness, which was ephemeral. Its absolute regrets are not comparable to R32's; every comparison here is internally paired.
+
+**Change in this commit (R33 recommendation 2, the §25 open item).**
+- `rule_episodic.apply_artifact_arch` now switches CE on for an artifact that was discovered with it.
+  - Detection: a `ce_alpha` leaf in the rule, or `meta.flags.module.CE_PLAN is True` (S3-2 lineage meta).
+  - It also restores the recorded `CE_SLOTS`, `CE_THETA`, `CE_H`, `CE_SWEEPS` and `CE_ALPHA`.
+- The next `apply_artifact_arch` call undoes all of this, in the same way as `CONTRAST_DIR` / `ND_DIRSCALE` (bug-6 semantics).
+- `ND_CE_AUTO=0` opts out, for example for R33's "deployed without CE" ablation.
+- None of the 19 artifacts in `artifacts/` has a `ce_alpha` leaf or CE meta, so every existing deployment is unchanged.
+- `bench/check_ce_auto.py` covers the cases: v2 and v11exp untouched; leaf → on → reset; meta constants restored and reset; meta with CE_PLAN False; opt-out; a caller-set CE_PLAN preserved. 12/12 PASS.
