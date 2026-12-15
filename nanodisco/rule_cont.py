@@ -160,6 +160,10 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
     return attend_fp32(query, keys, vals, jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2)), temp)
 
   retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+  if ITER_READS <= 1:
+    # Order the slot-table scatters after the pre-write read, so XLA updates the
+    # tables in place instead of copying them (identity on values).
+    conf_old, slot_key = jax.lax.optimization_barrier((conf_old, slot_key))
   if ITER_READS > 1 and "qrefine" in params:
     base_query = query
     for _round in range(ITER_READS - 1):
