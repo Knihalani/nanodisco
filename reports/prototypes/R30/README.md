@@ -7,7 +7,7 @@ The rule computes a stationary CE-Q* entirely inside `apply_rule`, with no envir
 2. Per-lane transition counts and mean rewards over those slots.
 3. 20 sweeps of discounted value iteration (γ = 0.99).
 
-It then adds `ce_alpha · standardize_a(Q)` to `pi` (`ce_alpha` defaults to 1.0; it can be set as `params["ce_alpha"]`).
+It then adds `ce_alpha · standardize_a(Q)` to `pi` (`ce_alpha` comes from `params["ce_alpha"]`, else env `ND_CE_ALPHA`, default 3.0 since R31).
 
 **Flags.**
 - `ND_CE_PLAN` (default 0)

@@ -145,7 +145,7 @@ CE_THETA = float(_os.environ.get("ND_CE_THETA", "0.9"))
 CE_H = int(_os.environ.get("ND_CE_H", "0"))          # >0: finite horizon indexed by episode clock
 CE_SWEEPS = int(_os.environ.get("ND_CE_SWEEPS", "20"))  # used when CE_H == 0 (stationary)
 CE_GAMMA = 0.99
-CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "1.0"))  # used when params has no "ce_alpha"
+CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has no "ce_alpha"; 3 = R31 deploy choice
 
 
 def ce_memconfig(agent_params, num_actions):

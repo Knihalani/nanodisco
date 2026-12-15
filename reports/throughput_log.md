@@ -480,7 +480,7 @@ This is roadmap D6. Rebase note: the diag fitness twin is wrapped in INT's `_pro
 - `rule_episodic.ce_memconfig(agent_params, num_actions)` returns the `initial_memory` kwargs that enable the CE planner, or `{}` when `ND_CE_PLAN` is off.
 - It refuses key_mode-1 agents. Their key is `[obs|act]`, so the planner would cluster the state-free action half.
 - It is wired into `deploy.make_inner_trainer`, `suite._seed_inputs` and `bench/nanodisco_pixel_bench.run_bench`, so `final_bench`/`run_suite` evaluate with CE when the flag is on.
-- `ND_CE_ALPHA` (default 1.0) sets α when the rule params have no `ce_alpha`.
+- `ND_CE_ALPHA` sets α when the rule params have no `ce_alpha`. The default was 1.0 here and changed to 3.0 after R31 (§32).
 
 **Checks.**
 - Flag off: CMA sha f7e45a77; the deploy and bench code paths are unchanged (the helper returns `{}`).
@@ -626,3 +626,38 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 **Consequence.**
 - `group_agg` (§28) stays opt-in and unused by default.
 - Recommended discovery setting: `sigma0=0.15`, `adversarial=True`, `group_agg=None`.
+
+## 32. R31: CE planning on the 17-env deployment benchmark; `ND_CE_ALPHA` default → 3.0
+**Setup.** `suite.run_bench_seeds`, exact path, all 17 `final_bench` envs, 16 paired seeds. z is the paired difference divided by the pooled seed SD, winsorised at ±3, with a bootstrap CI over envs.
+
+| Artifact | α | mean z [95% CI] | improved / worse / tied |
+|---|---|---|---|
+| v2 (final_bench default) | 3 | **+0.60 [+0.37, +0.85]** | **14 / 0 / 3** (9 envs with CI > 0, none below) |
+| v2 | 1 | +0.22 [+0.06, +0.40] | 9 / 5 / 3 |
+| v11exp | 3 | +0.47 [+0.17, +0.77] | 11 / 4 / 2 (1 below 0: DiscountingChain, −1e-4 abs) |
+| v11exp | 1 | +0.57 [+0.35, +0.80] | 14 / 1 / 2 |
+| v11exp | 0.3 | +0.22 [+0.06, +0.41] | 11 / 4 / 2 |
+
+`ND_CE_ALPHA=0` is bitwise identical to flag off on 3 envs × 16 seeds.
+
+**Where the gains are.**
+- MinAtar pixel envs: Asterix, Freeway, SpaceInvaders, Seaquest (v2).
+- DeepSea, UmbrellaChain, MemoryChain (v2), MNISTBandit, FourRooms.
+- No gain on CartPole, MountainCar or Acrobot: every arm sits at the return ceiling or floor.
+
+**Diagnostics.**
+- All 64 slots saturate on pixel envs and on Catch, yet gains persist.
+- `ND_CE_SLOTS=256` turns Catch from null to +0.95 z (CI > 0), at about 2× wall time.
+- One failure mode: "junk slots" on near-constant descriptors (DiscountingChain, SimpleBandit: about 2 effective of 64 slots). Harmless in magnitude.
+
+**Cost.** CE adds +2–25% CPU wall time.
+
+**Change in this commit.**
+- `ND_CE_ALPHA` now defaults to 3.0. This only matters with `ND_CE_PLAN=1`; flag-off CMA sha is still f7e45a77.
+- It is also the initial value of the trainable `ce_alpha` in discovery.
+
+**Caveats.**
+- Absolute effects are small in per-step normalised reward.
+- No multiple-comparison correction: 34 cells per arm. The sign counts are the robust evidence.
+
+**Production.** Turning `ND_CE_PLAN=1` on in final_bench or deploy is the owner's decision. Evidence for it: a deployment-level gain on two artifacts with no retraining.
