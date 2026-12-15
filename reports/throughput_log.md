@@ -231,3 +231,43 @@ was 40.0 s vs 39.4 s, so no net win. It would only pay off for sweeps that reuse
   (`--xla_gpu_enable_command_buffer=+WHILE,+CONDITIONAL`). Use `--base HEAD` to isolate a flag's effect.
 Current CPU discrete profile (B64): AV GEMMs 12%, softmax sum/max reductions over M 18% (strided in the
 (B,M,Q) layout on CPU; neutral on GPU), QK 6%, agent dense layers ~15%.
+
+## 12. INT stack applied to the branch (19 commits, 193d9b3..504c3da)
+This section records the integrated stack from `reports/prototypes/INT/series`, applied with `git am` one commit at a time. The layers are:
+- P1a groups/CMA engine;
+- LL2 P1–P6 (env-RNG hoist, validation hoist, GRU backward broadcast, unroll, eval_pg, drivers);
+- LL1 1–4 (WKQ, COLSCATTER, NOV-from-sim, opt-in PROJ_READ);
+- LL4 1–7 (activation/memory work in the continuous path);
+- P5 (opt-in physics solver modes; the default path is exact).
+
+Each commit title carries its class: exact / rounding / opt-in (default path exact).
+
+**Verification on the branch.**
+- `perf_gate --quality-only` PASS after commits 0007, 0011 and 0019.
+- Tree hashes `HEAD:nanodisco` 8b0f7a5b… and `HEAD:bench` e275179e… equal the INT build tree. The tiny adversarial CMA check (`bench/check_cma_bitwise.py`) was run on that same tree:
+  - defaults: final rule sha f7e45a77…, identical to base; hist[0] differs by 2e-8 (rounding, COLSCATTER);
+  - `ND_SIM_COLSCATTER=0 ND_NOV_FROM_SIM=0`: fully bitwise.
+- Rounding-class caveats, all within the training-noise rule:
+  - P1a train_keys-subset popfits drift by ≤6.4e-5;
+  - COLSCATTER can flip a near-tied greedy argmax (3.7e-3 on one disc_v1 row).
+
+**Measured, CPU (this 4-vCPU box).**
+- Method: each tree's own `perf_gate.py --quick`, base 8ef2c68 vs 504c3da, 3 alternating rounds, B64 discrete / B32 continuous.
+  - `perf_ab.py` cannot run this pair: the INT harness uses `mdps.Stepper`, which the base does not have. That is why each tree ran its own harness.
+
+| workload | base tps (median) | INT tps (median) | speedup (median) | paired per-round |
+|---|---|---|---|---|
+| discrete B64 | 91.3k | 93.6k | **1.025x** | 1.05 / 0.95 / 1.14 (noisy) |
+| continuous B32 | 33.9k | 37.0k | **1.092x** | 1.11 / 1.09 / 1.04 |
+
+INT/PERF's quiet-round numbers for the same stack were +8.3% discrete and +8.3% continuous. On this box the discrete figure is inside run-to-run noise.
+
+**Measured in the prototype stage (`reports/prototypes/INT/PERF.md`).**
+- T4-proxy kernels per inner step:
+  - discrete −24.6% (gate B64), 1057 → 797;
+  - production v10 B24/1024 slots −25.6%, 1028 → 765.
+- Continuous cmemory B32: bytes per transition −19.2%, FLOPs per transition −6.8%, kernels −4.5%.
+- Groups CMA: −15% s/gen at the tiny config. Phase-2 compile −70% (21.3 → 6.3 s) with the persistent cache.
+- Cold compile +9% (one-time per program shape).
+
+**Expected on a T4 (unmeasured).** The small-batch GPU regime is launch-bound, so the −25% kernel count is the relevant number. The estimate is roughly 1.2–1.5x per inner step at discovery shapes. Confirm it with `perf_ab.py --platform cuda` and `bench/t4_confirm.py` (roadmap §6).
