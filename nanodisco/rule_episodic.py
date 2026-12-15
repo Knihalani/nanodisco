@@ -174,6 +174,7 @@ PI_BLOCK = _os.environ.get("ND_PI_BLOCK", "1") == "1"
 TEMP_IN_QUERY = _os.environ.get("ND_TEMP_IN_QUERY", "1") == "1"
 WK_FROM_QUERY = _os.environ.get("ND_WK_FROM_QUERY", "1") == "1"
 SIM_COLSCATTER = _os.environ.get("ND_SIM_COLSCATTER", "1") == "1"
+NOV_FROM_SIM = _os.environ.get("ND_NOV_FROM_SIM", "1") == "1"
 
 
 def _softmax_read(sim, temp, logmass, vals):
@@ -350,8 +351,19 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   _nov_gain = params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0
   _nw_gain = params.get("novwrite_gain", 0.0) if isinstance(params, dict) else 0.0
   _wsim_raw = None
-  if (isinstance(_nov_gain, jnp.ndarray) or _nov_gain != 0.0
-      or isinstance(_nw_gain, jnp.ndarray) or _nw_gain != 0.0):
+  _need_nov = (isinstance(_nov_gain, jnp.ndarray) or _nov_gain != 0.0
+               or isinstance(_nw_gain, jnp.ndarray) or _nw_gain != 0.0)
+  # Novelty from the shared similarity buffer: the write key is the taken query row
+  # (WK_FROM_QUERY), so its similarities are rows of the pre-write (B,Q,M) QK GEMM
+  # (scaled by temp).  Computed after that GEMM (see below).
+  _defer_nov = (_need_nov and NOV_FROM_SIM and _query_c is not None and SHARED_QK and SIM_COLSCATTER
+                and not TOPK and ITER_READS == 1 and not ACCUM_WRITE
+                and slot_key.dtype not in (jnp.float16, jnp.bfloat16)
+                and slot_val.dtype not in (jnp.float16, jnp.bfloat16)
+                and write_key.shape[0] <= slot_key.shape[1])
+  if _defer_nov:
+    novelty = None
+  elif _need_nov:
     _wsim_raw = jnp.einsum("tbk,bmk->tbm", write_key.astype(jnp.float32), slot_key.astype(jnp.float32))
     _live_slots = (slot_mass.astype(jnp.float32) > 1e-6)[None, :, :]
     _wsim_n = jnp.where(_live_slots, _wsim_raw, -1.0)
@@ -441,6 +453,12 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     if SIM_COLSCATTER:
       sim_old = jnp.einsum("bqk,bmk->bqm", qb, slot_key.astype(jnp.float32))  # (B,Q,M)
       _ro, _co = _softmax_read(sim_old, None, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+      if _defer_nov:
+        q_taken = jnp.transpose(jnp.arange(steps, dtype=jnp.int32)[:, None] * n_act + actions, (1, 0))  # (B,T)
+        wsim = jnp.take_along_axis(sim_old, q_taken[:, :, None], axis=1) / temp  # (B,T,M)
+        live = (slot_mass.astype(jnp.float32) > 1e-6)[:, None, :]
+        novelty = jnp.transpose(1.0 - jnp.max(jnp.where(live, wsim, -1.0), axis=-1), (1, 0))  # (T,B)
+        _ro, novelty = jax.lax.optimization_barrier((_ro, novelty))
     elif SIM_SCATTER:
       sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)  # (B,M,Q)
       _ro, _co = _softmax_read_mq(sim_old, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
