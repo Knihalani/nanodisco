@@ -1,0 +1,41 @@
+--- a/nanodisco/rule_cont.py
++++ b/nanodisco/rule_cont.py
+@@ -266,15 +266,31 @@
+       conf_old,
+       conf_new,
+   ], axis=-1)
++  pm_w = params["pi_mem"]["w"]
++  # pi_mem is linear in [retrieved_old, retrieved_new, conf_old, conf_new] (the last
++  # rows of action_feat) plus per-probe scalars: it rides along as one extra output
++  # column of the action-feature GEMM instead of its own (T,B,P,2V+6) concat.
++  ride = pm_w.shape == (2 * value_dim + 6, 1)
++  if ride:
++    nv = 2 * value_dim + 2
++    col = jnp.concatenate([jnp.zeros((af_w.shape[0] - nv, 1), af_w.dtype), pm_w[:nv]], axis=0)
++    af_out = jnp.einsum("...i,io->...o", action_feat, jnp.concatenate([af_w, col], axis=1))
++    af_pi = af_out[..., :-1]
++    clk_c = clk1[None, :, None]
++    mem_score = (af_out[..., -1] + val_score * pm_w[nv, 0] + val_score_new * pm_w[nv + 1, 0]
++                 + conf_old[..., 0] * clk_c * pm_w[nv + 2, 0] + conf_new[..., 0] * clk_c * pm_w[nv + 3, 0]
++                 + params["pi_mem"]["b"][0])
++  else:
++    af_pi = jnp.einsum("...i,io->...o", action_feat, af_w)
+   pi_pre = (base_pre[..., None, :] + taken[..., None] * r3[..., None, 1, :]
+-            + (1.0 - taken[..., None]) * r3[..., None, 2, :]
+-            + jnp.einsum("...i,io->...o", action_feat, af_w))
++            + (1.0 - taken[..., None]) * r3[..., None, 2, :] + af_pi)
+   pi_h = jax.nn.relu(pi_pre + params["pi_in"]["b"])
+-  mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
+-  if params["pi_mem"]["w"].shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
+-    clk_conf = clk1[None, :, None, None]
+-    mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
+-  mem_score = dense(mem_input, params["pi_mem"])[..., 0]
++  if not ride:
++    mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
++    if pm_w.shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
++      clk_conf = clk1[None, :, None, None]
++      mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
++    mem_score = dense(mem_input, params["pi_mem"])[..., 0]
+   pi_raw = dense(pi_h, params["pi_out"])[..., 0] + mem_score
+   pi_raw = pi_raw - jnp.mean(pi_raw, axis=-1, keepdims=True)
+   _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True) + 1e-8)

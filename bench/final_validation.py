@@ -7,7 +7,7 @@ sys.path.insert(0, "/home/ubuntu/repos/nanodisco/bench")
 import jax, jax.numpy as jnp
 from regression_eval import load_artifact, initial_memory, make_env
 from nanodisco import mdps, rule_episodic
-from nanodisco.discovery.evaluate import eval_discovered
+from nanodisco.discovery.evaluate import eval_discovered, eval_discovered_many
 import nanodisco.agent as compact_agent
 
 path = sys.argv[1] if len(sys.argv) > 1 else "artifacts/nanodisco_rule_v2.pkl"
@@ -23,14 +23,15 @@ t0 = time.time()
 
 for K, tag in ((150, "k150"), (300, "k300")):
     for kind in ("det", "stoch", "noisy"):
-        vals_out = []
-        for seed in (50001, 50002, 50003):
-            env = make_env(kind, seed)
-            qtab, vtab = mdps.q_tables(env, gamma=0.99)
-            mem = initial_memory(memconfig, env["batch_size"])
-            vals, _ = eval_discovered(rp, mem, agent, env, jnp.array(qtab), jnp.array(vtab), rule_episodic,
-                                      inner_steps=K, seed=seed % 1000)
-            vals_out.append(float(vals[-1][2]))
+        seeds = (50001, 50002, 50003)
+        envs = [make_env(kind, seed) for seed in seeds]
+        qv = [mdps.q_tables(env, gamma=0.99) for env in envs]
+        mems = [initial_memory(memconfig, env["batch_size"]) for env in envs]
+        # all seeds of one kind run as a single vmapped program (one wide launch per step)
+        vals, _ = eval_discovered_many(rp, mems, agent, envs, [jnp.array(q) for q, _ in qv],
+                                       [jnp.array(v) for _, v in qv], rule_episodic,
+                                       inner_steps=K, seeds=[seed % 1000 for seed in seeds])
+        vals_out = [float(v[-1][2]) for v in vals]
         out[f"{tag}_{kind}"] = {"mean": float(np.mean(vals_out)), "seeds": [round(v, 2) for v in vals_out]}
         print(label, tag, kind, round(np.mean(vals_out), 2), [round(v, 2) for v in vals_out], flush=True)
 

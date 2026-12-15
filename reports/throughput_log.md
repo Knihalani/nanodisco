@@ -1,0 +1,663 @@
+# Throughput log
+
+## Summary (branch claude/clever-ride-mwxu0k vs original 1d73ad4)
+Cumulative, CPU, from `bench/perf_ab.py` (interleaved, same harness, base-vs-current quality check):
+
+| workload | original tps | branch tps | speedup | quality |
+|---|---|---|---|---|
+| discrete B64 | 42.2k | 77.5k | **1.83x** | ok |
+| discrete B256 | 44.0k | 70.1k | **1.59x** | ok |
+| continuous B32 (cbandit+cmemory) | 20.6k | 25.5k | **1.23x** | ok |
+| continuous B128 | 19.7k | 31.9k | **1.62x** | ok |
+| eval_discovered, per repeat call | 4.1-5.5 s | 0.30-0.35 s | **~13x** | rounding |
+| eval_pg, per repeat call | 2.4-2.7 s | 0.14-0.18 s | **~16x** | rounding |
+
+T4-proxy kernel counts per inner step (launch-bound small-batch GPU regime) vs the original:
+discrete 2650 -> 1057 (2.5x fewer), cbandit 6108 -> 1757 (3.5x), cmemory 6435 -> 2066 (3.1x).
+Discrete FLOPs/transition -16% (1.419M -> 1.191M).
+**None of this has been measured on a GPU.** On the T4, run
+`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` to get real numbers, and
+`bench/perf_profile.py` to see where the remaining time goes.
+
+Measured on CPU (4 vCPU shared cloud container, jax 0.12.1) with `bench/perf_gate.py`.
+No T4 numbers here. Timing noise between identical runs is about ±30% (see `machine_drift`
+and `ref_probe` in the gate output), so only speedups well above 1.5x are meaningful.
+
+## Baseline (unmodified code)
+- discrete (batch 16, 8 inner steps, horizon 20, rule v1): ~40-45k transitions/s
+- continuous (batch 16, 8 inner steps x 2 epochs, cbandit+cmemory, geomean): ~15-20k transitions/s
+
+Gate workload was changed to discrete batch 64 / continuous batch 32 after finding batch 16 is
+dispatch-bound (throughput plateaus ~50k/s by B=64 on this CPU), then re-baselined on unmodified code.
+A/B numbers below come from interleaved runs of baseline-worktree vs current code (the box drifts
+by up to ±30% between runs, so single runs are not comparable).
+
+## Profile (discrete, B=64, per inner step ~34 ms)
+- apply_rule 17.4 ms, of which the two `retrieve` calls (attention over 512 slots) ~13.8 ms
+- rollout fwd 3.8 ms; backward through the agent ~7 ms
+
+## 1. Batch-major retrieval (`attend_fp32`, rule_episodic + rule_cont)
+Same math, but queries are folded into one (B, T*A, K)x(B, K, M) batched GEMM instead of the
+time-major `tbak,bmk->tbam` einsum. Microbench: 6.9 ms -> 3.1 ms per retrieve.
+Whole gate (interleaved A/B, 3 pairs): discrete ~33-47k -> ~49-73k tps (~1.5x),
+continuous ~19k -> ~20-25k tps (~1.2x). Quality fingerprint passes (rel tol 5e-3).
+CPU only; the T4 effect is untested (the layout change should be neutral-to-positive there but needs a GPU check).
+
+Measured fingerprint drift of change 1 vs the pre-change baseline: max rel diff 2.5e-6 on leaf norms,
+<=6.4e-7 on continuous validation curves and inner losses (float rounding only). Note the discrete
+`validation_fn` in the gate is a zero stub, so discrete quality is checked through final parameter and
+memory norms, not a reward curve.
+
+## 2. Scan unrolling (NEGATIVE, reverted)
+`unroll=k` on the continuous rollout and replay GRU scans (ND_SCAN_UNROLL sweep, one gate run each,
+continuous tps): k=1 25.9k, k=2 21.8k, k=4 19.9k, k=5 18.7k, k=10 15.0k. Monotonically worse on CPU
+(bigger fused bodies, no loop-overhead win). Not committed.
+
+## Where the remaining time goes (profile attribution, CPU)
+Discrete, B=64 (~39 ms/step): retrieval QK+softmax fusions ~18% + AV GEMM ~8% + related mul/max ~10%;
+the (T,B,A,301)-wide `pi_in` concat+dense ~11%; scan-output dynamic_update_slice ~5%.
+Continuous, B=32 (~43 ms/step): sequential GRU scans (rollout + 2 epochs x fwd/bwd = ~100 loop
+iterations per step) with loop bookkeeping ~29%, their dense dots/transposes ~20%, retrieval ~15%.
+
+## Ideas not done (honest list)
+- Split `pi_in` into per-block matmuls (rb-terms are per-(T,B) not per-action, avoids the 301-wide
+  concat): estimated 5-8%, below this machine's noise floor so not verifiable with the gate.
+- Reuse the pre-write QK similarities for the post-write read: only ~5% and not exactly
+  equivalent because of the `+1e-6` mass epsilon.
+- Anything giving order-of-magnitude gains (low-precision storage, fewer slots, top-k) changes
+  semantics or is already recorded as negative in `rule_episodic.py`; GPU-specific work (tensor-core
+  dtypes, kernel fusion) can't be profiled here.
+
+---
+# Round 2 (multi-agent search + adversarial verification)
+
+Four analysis lenses (discrete rule / continuous loop / agent+optimizer+scan / system+GPU) each
+prototyped candidates in isolated worktrees, and a separate verifier per lens tried to refute each
+one (exactness, float64 references, reproduced counts). Only confirmed candidates are merged below.
+
+## 3. T4-proxy kernel metric (measurement fix, no speedup)
+`perf_counts.py` now lowers threefry unrolled, as CUDA does (bitwise-identical random bits). On CPU JAX
+rolls it into a 5-trip while loop, and that was 81% of the old discrete "kernels/step". Bytes of in-place
+dynamic-update-slice count only the update. Baseline of the original code under this metric
+(`reports/throughput_counts_baseline_t4proxy.json`): discrete 2650 kernels/step, cbandit 6108, cmemory 6435.
+All kernel numbers below use this metric.
+
+## 4. Launch-minimal agent replay: only the GRU recurrence stays sequential (both systems)
+Before: `value_and_grad` over a scan whose body was the entire agent forward, so autodiff put torso,
+heads, z-mixing, memory keys and per-step weight-gradient accumulation (`dW += x^T dy`) inside both
+the forward and the reverse sequential loop (~65 + ~49 kernels per timestep, discrete).
+After (`agent.gru_scan`, `meta_train._rollout_then_grad`, `cont_train`):
+- The rollout computes only what action sampling needs (torso, GRU cell, policy logits / Gaussian head).
+- Everything non-recurrent (heads, z, keys, their backward, all weight gradients) runs as one batched
+  (T*B)-row op after the scan.
+- A custom VJP for the GRU sequence: the backward loop is 1 elementwise fusion + 1 GEMM per step, and
+  dWh/dbh/dxp are single GEMMs outside the loop. It is seeded with the rollout's own hidden states
+  (`hint`), so the replay forward recurrence is skipped (also for continuous epoch 0).
+- RNG for the whole rollout is drawn in one batched call before the scan. Same keys, same bits:
+  `categorical == argmax(gumbel + logits)` bitwise, and the continuous Gaussian noise is identical.
+- Static zero loss weights (`y_cost=z_cost=0`) take their heads out of the backward pass (exact zero gradient).
+- Adam skips frozen key leaves (exact given the `m == 0` invariant from `Adam.init`).
+Only used when `inner_backprop=False` (all deploy/eval paths); the BPTT path is unchanged.
+
+Exactness:
+- Gate PASS.
+- Separate float32 check of the non-gate paths (`scan_online_inner_updates_adam` with y/z costs on,
+  `curve_loss`, and a meta-gradient w.r.t. all rule params through 3 inner steps).
+  - Forward drift is <= 2.4e-6 relative.
+  - Meta-gradient drift is <= 1.9e-3 relative. That equals the original code's own sensitivity to a
+    1e-7 relative perturbation of the inputs (1.6e-3), so it is float32 conditioning, not a semantic change.
+- The verifier's float64 run: final params agree to 1e-13, meta-grads to 1e-10, including mid-rollout
+  resets, nonzero h0, epochs=3, and the hint path at second order.
+- Continuous at epochs 0/1/3: <= 9e-7. `epochs=0` is guarded to keep the original no-update/NaN-loss behaviour.
+
+| T4-proxy counts | kernels/step | bytes/trans | FLOPs/trans |
+|---|---|---|---|
+| discrete | 2646 -> **1063** (2.5x) | 108.8 -> 104.9 KB | 1.419 -> 1.468 M |
+| cont cbandit | 6104 -> **1778** (3.4x) | 257 -> 201 KB | 2.850 -> 2.891 M |
+| cont cmemory | 6431 -> **2087** (3.1x) | 258 -> 202 KB | 2.857 -> 2.898 M |
+
+CPU interleaved A/B (3 pairs, same box): discrete 59.6-60.5k -> 74-88k tps (~1.3x); continuous
+21.1-23.8k -> 23.7-28.3k (~1.15x, noisy). The CPU is not launch-bound, so these understate the T4 effect.
+T4 expectation (reasoned, unmeasured): small-batch T4 is launch/latency-bound (240k tps at B64 =
+5.3 ms per inner step), so about 1.3-2x at B64 discrete and 1.5-2.5x for the continuous loop on
+procedural envs; ~0-5% at B512+. Brax end-to-end is physics-bound, so less.
+
+## 5. Discrete retrieval: one shared QK GEMM for both reads, block-decomposed pi_in
+`apply_rule` reads memory twice (pre-write and post-write) with the same T*A=80 queries per lane, against
+slot tables that differ only in the T written rows. Changes (`rule_episodic.py`, each has an `ND_*` env toggle
+for A/B on a GPU):
+- `ND_SHARED_QK` / `ND_SIM_SCATTER`: the (B,M,Q) similarity GEMM is computed once. After the first read,
+  only the T written rows are patched in place with a (B,T,Q) GEMM (4% of a QK).
+  `optimization_barrier`s order the patch after the first read and the slot-key scatter after the QK GEMM,
+  so XLA updates in place instead of copying (B,M,K)/(B,M,Q) buffers.
+  The mass term is recomputed, not reused, because log(decay*m+1e-6) != log(decay)+log(m+1e-6).
+- `conf = 1/Z` replaces `max(softmax)`. It is exactly equal: the arg-max slot's shifted exponent is
+  exp(0)=1, the gradient matches too (smax is differentiated), and one (B,Q,M) reduction is dropped.
+  The normalisation is applied after AV ((e@V)/Z).
+- `ND_TEMP_IN_QUERY`: temp scales the (B,Q,K) queries, not the (B,Q,M) scores.
+- `ND_PI_BLOCK`: the per-(T,B) rb / taken*rb / (1-taken)*rb rows of `pi_in` become one (T,B,R)x(R,3R) GEMM
+  plus a select (taken is one-hot). `pi_mem` and `val_read` ride along as two extra output columns of
+  the action-feature GEMM. This removes the (T,B,A,301) and (T,B,A,134) concats.
+- `ND_WRITE_KEY_GATHER`: the write key is gathered from the already-computed query rows.
+- `ND_TOP2_NOSORT`: the top-2 margin uses argmax+mask, not a sort. Values are identical, including ties.
+Fallbacks keep the original path for TOPK, ITER_READS>1, ACCUM_WRITE and fp16/bf16 storage.
+
+Exactness: gate PASS. Non-gate paths vs the previous commit: forward <= 7.8e-6 relative, meta-gradients
+w.r.t. rule params <= 9.1e-4 (noise floor 1.6e-3, see section 4). The verifier also checked ptr wraparound,
+exact score ties, tiny masses and temp=e^5, and against float64 the new path is closer than the old one.
+
+Counts (T4 proxy, discrete): FLOPs/trans 1.468M -> **1.191M (-19%)**, bytes 104.9 -> 95.5 KB, kernels 1063 -> 1057.
+CPU interleaved A/B (3 pairs): discrete 49-70k -> 69-74k tps (per-pair 1.40x / 1.19x / 1.06x). The verifier's
+CPU-time A/B was 1.28-1.31x. The unchanged continuous workload in the same runs moved 0.92-0.99x (noise reference).
+T4 expectation: ~1.0x at B64 (launch-bound, kernel count unchanged), ~1.1-1.2x at B512-B2048
+(FLOP/bandwidth-bound plateau: -25% retrieval GEMM FLOPs, one fewer (B,80,512) write, no B*M*K slot-key copies).
+
+Considered and NOT merged:
+- Fresh-memory slot windows (verified exact). They run the first ~M/(T+1) inner steps on a shrinking slot
+  window: 1.5x on the 4-step gate, only ~1.1x at K=30 and ~1.04x at K=150. The cost is a ~5x larger
+  compile for the discrete scan, and compile time already dominates eval drivers (section 6).
+- Static-zero-cost loss-term elision: `runtime.py` logs `y_loss`/`z_loss`, so it would change
+  diagnostics. Its backward saving is already captured by section 4's head pruning.
+
+## 6. Evaluation drivers: compile once, not once per call (biggest wall-clock win for real runs)
+`eval_discovered` (used by 30 driver scripts) ran an eager `lax.scan` over closures that were rebuilt every
+call, with env arrays and seeds baked in as constants, so **every seed and env re-traced and re-compiled**
+the whole inner-training program. `eval_pg` jitted a fresh lambda per call (same effect) and then ran
+validation eagerly, op by op, in a Python loop.
+Now both are module-level `jax.jit` programs:
+- Env arrays, qtab/vtab, rule/agent params, lr and seed are arguments.
+- Python scalars (`horizon`, `num_actions`, rule flags) stay static via `_split_static`, so Python
+  control flow keeps its concrete values.
+- `eval_pg` validation runs inside the program (`lax.map` over the checkpoint rows).
+
+CPU, B32, K=30, 2 seeds x 2 calls each, same process:
+
+| | first call | every later call (other seeds/envs of the same shape) |
+|---|---|---|
+| eval_discovered (det+stoch) | 7.4 s -> 5.8 s | 4.1-5.5 s -> **0.30-0.35 s (~13x)** |
+| eval_pg | 9.4 s -> 4.4 s | 2.4-2.7 s -> **0.14-0.18 s (~16x)** |
+
+det and stoch envs have the same structure, so they share one executable.
+Values: identical NaN pattern. Curves agree to <= 1e-7 relative except one greedy-modal-regret entry,
+2.5e-4, which is an argmax near-tie in one validation state flipping under float rounding. eval_pg rows agree to <= 4.8e-7.
+T4 expectation: larger than on CPU. GPU compile plus autotune for this program is seconds, while a B32
+K150 run executes in ~1 s, so suites of many short evaluations (final_validation: 18 calls over 6 shapes)
+should speed up several-fold end to end. `nanodisco.compilecache.enable()` can additionally share
+executables across processes.
+
+## 7. `bench/perf_ab.py`: hardware-agnostic A/B, for checking this on the T4
+It checks out the pre-optimization commit (1d73ad4) as a temporary worktree and runs the same harness
+(this branch's `perf_gate.py`) against both trees, alternating. It reports median transitions/s per batch
+size and a base-vs-current quality check on that same hardware. On GPU it sets
+`XLA_PYTHON_CLIENT_MEM_FRACTION=0.1` and runs one process at a time. It cleans up its worktree and leaves
+no processes running.
+
+    python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048
+
+Cumulative result on this 4-vCPU box (2 rounds, B64 discrete / B32 continuous):
+`PERF_AB B64 quality=ok discrete 43369->85037 (1.96x) continuous(B32) 20031->28048 (1.40x)`.
+
+## 8. `eval_discovered_many`: independent eval runs as one vmapped program
+Seeds/envs of one kind are stacked and the whole inner-training program is vmapped. Each run keeps its own
+agent copy, memory and RNG, so it is the same computation as separate `eval_discovered` calls; batching only
+changes float summation order. `bench/final_validation.py` now runs its three seeds per kind this way
+(smoke-tested at K=12).
+CPU, stoch, K=60, 3 seeds: sequential 1.80-2.39 s vs vmapped 1.61-2.03 s (~1.15x; 4 cores are already
+busy at B32). Curves: identical NaN pattern, final-row max relative diff 2e-3. That is chaotic float drift
+over 60 training steps, not a systematic change.
+T4 expectation (unmeasured): B32 single runs sit deep in the launch-bound regime (240k tps at B64 vs
+454k at B2048), so batching 3-18 runs per launch should approach the plateau, ~1.5-2x execution on top of
+section 6.
+
+## 9. Continuous: zero-cost heads cut from the replay backward (small)
+With static `y_cost=z_cost=0` (cont_validate, perf_gate), the y/z replay outputs get `stop_gradient`, so XLA
+drops their backward chain, including the z_mix einsum. Loss values and logged metrics are unchanged.
+Kernels/step cbandit 1778 -> 1757, cmemory 2087 -> 2066; bytes -1.7%. Gate PASS. ~1% (below timing noise).
+(`perf_gate --only` now compares only the workloads it ran.)
+
+## 10. Compile-once continuous validation curves (NEGATIVE on this workload, not merged)
+I tried building the procedural continuous env inside a jitted program from a traced seed
+(`make_procedural` is pure JAX), with seeds vmapped. Rounding-level identical curves (<= 1.3e-6).
+CPU, B64, K=16, cmemory: old `curve_on_env` 13.6 s first / 3.4 s per later seed; new 11.3 s for 2 seeds
+compiled, then 1.3 s for 2 more seeds (0.65 s/seed, ~5x on reuse). But the vmapped program compiles
+~3x slower, and `cont_validate` runs each kind with only 2 seeds once per process. The full battery
+was 40.0 s vs 39.4 s, so no net win. It would only pay off for sweeps that reuse one shape many times.
+
+## 11. Tooling for the T4 round
+- `bench/perf_profile.py --workload {discrete,cbandit,cmemory} [--batch N]`: profiles one gate workload
+  and prints the top ops by device time, attributed via HLO `op_name`. Runs on CPU or GPU, with mem fraction 0.1.
+- `bench/perf_ab.py --xla-flags '...'`: applies XLA flags to the current tree only, e.g. GPU command
+  buffers / CUDA graphs over the scan loops
+  (`--xla_gpu_enable_command_buffer=+WHILE,+CONDITIONAL`). Use `--base HEAD` to isolate a flag's effect.
+Current CPU discrete profile (B64): AV GEMMs 12%, softmax sum/max reductions over M 18% (strided in the
+(B,M,Q) layout on CPU; neutral on GPU), QK 6%, agent dense layers ~15%.
+
+## 12. INT stack applied to the branch (19 commits, 193d9b3..504c3da)
+This section records the integrated stack from `reports/prototypes/INT/series`, applied with `git am` one commit at a time. The layers are:
+- P1a groups/CMA engine;
+- LL2 P1–P6 (env-RNG hoist, validation hoist, GRU backward broadcast, unroll, eval_pg, drivers);
+- LL1 1–4 (WKQ, COLSCATTER, NOV-from-sim, opt-in PROJ_READ);
+- LL4 1–7 (activation/memory work in the continuous path);
+- P5 (opt-in physics solver modes; the default path is exact).
+
+Each commit title carries its class: exact / rounding / opt-in (default path exact).
+
+**Verification on the branch.**
+- `perf_gate --quality-only` PASS after commits 0007, 0011 and 0019.
+- Tree hashes `HEAD:nanodisco` 8b0f7a5b… and `HEAD:bench` e275179e… equal the INT build tree. The tiny adversarial CMA check (`bench/check_cma_bitwise.py`) was run on that same tree:
+  - defaults: final rule sha f7e45a77…, identical to base; hist[0] differs by 2e-8 (rounding, COLSCATTER);
+  - `ND_SIM_COLSCATTER=0 ND_NOV_FROM_SIM=0`: fully bitwise.
+- Rounding-class caveats, all within the training-noise rule:
+  - P1a train_keys-subset popfits drift by ≤6.4e-5;
+  - COLSCATTER can flip a near-tied greedy argmax (3.7e-3 on one disc_v1 row).
+
+**Measured, CPU (this 4-vCPU box).**
+- Method: each tree's own `perf_gate.py --quick`, base 8ef2c68 vs 504c3da, 3 alternating rounds, B64 discrete / B32 continuous.
+  - `perf_ab.py` cannot run this pair: the INT harness uses `mdps.Stepper`, which the base does not have. That is why each tree ran its own harness.
+
+| workload | base tps (median) | INT tps (median) | speedup (median) | paired per-round |
+|---|---|---|---|---|
+| discrete B64 | 91.3k | 93.6k | **1.025x** | 1.05 / 0.95 / 1.14 (noisy) |
+| continuous B32 | 33.9k | 37.0k | **1.092x** | 1.11 / 1.09 / 1.04 |
+
+INT/PERF's quiet-round numbers for the same stack were +8.3% discrete and +8.3% continuous. On this box the discrete figure is inside run-to-run noise.
+
+**Measured in the prototype stage (`reports/prototypes/INT/PERF.md`).**
+- T4-proxy kernels per inner step:
+  - discrete −24.6% (gate B64), 1057 → 797;
+  - production v10 B24/1024 slots −25.6%, 1028 → 765.
+- Continuous cmemory B32: bytes per transition −19.2%, FLOPs per transition −6.8%, kernels −4.5%.
+- Groups CMA: −15% s/gen at the tiny config. Phase-2 compile −70% (21.3 → 6.3 s) with the persistent cache.
+- Cold compile +9% (one-time per program shape).
+
+**Expected on a T4 (unmeasured).** The small-batch GPU regime is launch-bound, so the −25% kernel count is the relevant number. The estimate is roughly 1.2–1.5x per inner step at discovery shapes. Confirm it with `perf_ab.py --platform cuda` and `bench/t4_confirm.py` (roadmap §6).
+
+## 13. Persistent compile cache on by default for groups CMA (LL3 PATCH2)
+`compilecache.enable_if_unset()` is now called at the top of `cma_refine_groups`.
+- It respects a cache dir the caller has already configured. `ND_COMPILE_CACHE=0` opts out and `ND_COMPILE_CACHE_DIR` sets the location.
+- `enable()` also re-arms JAX's "cache unused" latch when something was compiled before the cache was enabled. Otherwise the cache would be silently off for the whole run.
+- Class: exact. A cached executable is the serialized result of the identical compilation.
+
+**Verification.** `bench/check_cma_bitwise.py` was run cold (empty cache dir), warm (195 entries) and with `ND_COMPILE_CACHE=0`. All three give sha f7e45a77… and identical hist/best, the same as §12.
+
+**Measured, CPU (tiny adversarial CMA, end-to-end process wall time):**
+
+| run | wall |
+|---|---|
+| cold (cache empty) | 64 s |
+| warm (restart, cache hit) | 15 s (**4.3x**) |
+| cache off | 69 s |
+
+The box was shared with a concurrent fingerprint run, so treat absolute times as approximate. LL3 measured restart 158 → 47 s at its production-like config. With §12's P1a cache-stable programs, phase-2 compile drops a further −70%. Effect on waves: restarts, phase changes and new train_keys reuse compiled programs instead of recompiling about 16 large programs.
+
+## 14. Vectorized env construction (LL3 PATCH3) + tooling determinism check
+**Change.** `make_group_batch` and `make_envbatch` build one-hot transition tensors with `np.put_along_axis` instead of a B·S·A Python loop. `make_envbatch` also calls `q_tables` once per env; it used to be called twice. Class: exact.
+
+**Verification.**
+- A unit check of the one-hot helper against the old loop: byte-identical at (4,16,4), (24,12,2) and (8,160,8).
+- `bench/fingerprint.py --parts groups,cma`: bitwise vs the pre-patch tree.
+- `bench/check_cma_bitwise.py`: sha f7e45a77…, hist unchanged.
+- Determinism of the tooling (§12): `bench/fingerprint.py`, all 8 parts, run twice in separate processes. Result: 8/8 bitwise.
+
+**Measured, CPU.** Building 3 rotations × 7 groups (scen 6, B24, production shape) takes 2.41 s on base 8ef2c68 and 2.04 s here (**1.18x**). This is host time per env rotation in groups CMA, so it is small next to generation time. LL3 measured 1.37 → 1.25 s per rotation.
+
+## 15. Groups CMA: env batches built once per rotation (LL3 C2, re-ported onto INT)
+**Change.** `build_gen_envs(gen)` is a pure function of `rotate = gen // rotate_every`, so the result is now cached for the current rotation. The cache holds one entry and is cleared when the rotation changes. Before this, every generation rebuilt identical batches: host numpy, `q_tables` and the H2D copies. Callers only read the arrays. Class: exact.
+
+**Verification.** A 5-generation groups CMA run with `rotate_every=2`, which crosses two rotation boundaries (adversarial, catch on, 2 groups, pop 6, K10, seed 3, cache off). Pre- vs post-change, hist and best agree as float hex, and the final rule/best_rule sha is identical (48fdee57…).
+
+**Effect.** It saves (rotate_every−1)/rotate_every of the env builds. At production shape (7 groups, scen 6, B24) one rotation's build is ≈0.68 s of host time (§14). With the default `rotate_every=3` that is ≈0.45 s per generation. This figure is derived, not timed end to end; LL3 measured ≈0.16 s/gen at its config. The saving is small next to a T4 generation, but it is on the critical path between generations.
+
+## 16. Wave adoption gate tooling (P1c): `bench/wave_gate.py`, `bench/validation_server.py`, `bench/gate_adopt.sh`
+**What it adds.** A fail-closed adoption gate: a wave's best rule is adopted only if it beats its incumbent on fresh, CRN-paired held-out cells. The design is 5 groups × 6 families, K150, B24, with O'Brien-Fleming looks, futility stops and an optional catch veto. It is tooling only: library code is untouched.
+- The production launcher edit from the prototype (`round11_launcher.sh` routing the round-11 seed through `gate_adopt.sh`) is **not** applied. Changing wave orchestration is the owner's call. The roadmap's two-stage gate (§3.6: R27's cheap K50 all-group rule, then this K150 gate) is the recommended usage.
+
+**Verification.**
+- `perf_gate`/fingerprints are unaffected, because no library file changed.
+- Smoke run on this (INT) tree:
+
+  ```
+  wave_gate.py checkpoints/round11_wave.pkl --contrast-dir 1 --groups base16,fewact --K 20 --looks 1 --reps-per-look 1 --catch 0
+  ```
+
+  Result: 12 paired units, delta −0.031 [−0.110, +0.037], REJECT, 28 s on CPU. This agrees with P1c's full-scale round-11 REJECT. Full-scale ACCEPT/REJECT reproduction (keyema / round11) is on the T4 checklist.
+
+**Throughput relevance.** None directly. The gate stops compute from being spent chaining on non-improvements: R3b found ≈12% of wave-hours gave a real gain.
+
+## 17. Benchmark: protocol A (opt-in) + measurement bug fixes (B1)
+**Changes.**
+- `bench/protocol_a.py` and `bench/protocol_a_run.py` add protocol A, which is opt-in. It covers live envs, Neyman seed allocation, paired fresh seeds per round (CRN) and fresh eval keys.
+- `final_bench` / `gen_final_table` / `nanodisco_pixel_bench` fixes:
+  - **Bug 5 (synced timer):** `run_bench` now blocks on results before stopping the timer. The old timer measured roughly dispatch only and **inflated `tput` about 2.8x** at bench size. Historical `tput` fields are affected; `wall` is not.
+  - **Bug 6 (arch-flag leak):** `rule_episodic.apply_artifact_arch` restores the previous artifact's `CONTRAST_DIR` / `ND_DIRSCALE` before applying the next. Flags from one artifact can no longer leak into the next one benched in the same process. A single-artifact process is unchanged.
+  - `pixelenvs.make_env` raises a loud, attributable error for envs that gymnax lacks, instead of dropping them.
+  - `make_probe_eval(eval_seed=999)` default is the legacy key.
+
+**Verification (on this INT tree, pre vs post).**
+- Default `final_bench` subset (Catch + DeepSea, v10, 1 seed, K400, wall/tput stripped): canonical JSON sha 7555b46e… on both. This is the default-path byte identity.
+- `gen_final_table` stdout is byte-identical for all 8 tags (onfinal, t5full, v11exp, v7base, v7f, v8r, v8s5, v9).
+- Bug-6 check (Catch, 60 steps, after a CONTRAST_DIR artifact):
+
+  | | sequenced run | fresh run |
+  |---|---|---|
+  | pre | ≠ fresh; flag leaked True | False |
+  | post | == fresh == pre-fresh (byte-identical) | flag False |
+
+**Throughput relevance.** These are measurement fixes. Pre-fix suite `tput` figures should not be compared with post-fix ones. Under R23's analysis, protocol A buys ≈2.0x equal-power bench GPU time (modelled from CPU variance; to be confirmed on the T4, roadmap §6).
+
+## 18. Compile-once benchmark suite (P6), hand-merged with B1
+**Change.**
+- The new `nanodisco/suite.py` runs `final_bench` / `pixel_multiseed` as one compiled program per (env shape, rule). The rule and per-env data tables (e.g. MNISTBandit's ~47 MB of images) become jit **arguments** instead of HLO constants, and seeds reuse the executable.
+- `pixelenvs.make_env` gains `reset_cond` (batch-level `lax.cond` auto-reset, bitwise; "auto" disables it for the rk4 classic-control envs) and exposes `tables`/`bind`.
+- `meta_train`/`deploy` get un-jitted bodies for embedding.
+- `ND_LEGACY_BENCH=1` restores the original per-seed loop. `ND_SUITE_FAST=1` is the non-exact, GPU-oriented vmapped-seeds path (opt-in).
+- Merge with B1 (`pixelenvs.py`): P6's `make_env` signature keeps B1's loud gymnax error. `make_probe_eval`/`probe_eval_fn` keep B1's `eval_seed=999` default and pass it through.
+
+**Verification (this tree).**
+- `final_bench` on Catch, DeepSea, Breakout-MinAtar and MNISTBandit, v10, 2 seeds: the default suite path and `ND_LEGACY_BENCH=1` give an **identical** canonical JSON sha 960d5562… (all final/peak values).
+- `check_cma_bitwise` sha f7e45a77… (meta_train touched, defaults unchanged).
+- `perf_gate --quality-only` PASS.
+- P6's own check on 9d056a9: 42/42 (env, seed) curves bitwise and 0/42 final/peak mismatches.
+
+**Measured.**
+- P6 prototype, CPU: full-suite wall **1.53–2.45x**, from compile reuse across seeds and smaller HLO.
+- This merge: 103.4 s (suite) vs 94.6 s (legacy) on the 4-env × 2-seed subset. That timing is **inconclusive**: it ran while two other verification jobs were using the 4 vCPUs, and 2 seeds per env gives little compile reuse. Re-time on a quiet box or the T4 with 3 seeds on the full suite (roadmap §6).
+
+## 19. T4 confirmation script (T4P) + CPU smoke
+**What it is.** `bench/t4_confirm.py`: one command that runs 17 GPU-only checks (≈89 T4-min). Each runs in its own subprocess with mem fraction ≤0.1 and appends a JSON record.
+
+**Defaults changed to match the roadmap (§5 step 14):**
+- `T4C_PROJ_DIM=34`. PROJ_READ is a silent no-op unless proj_dim = rank+2, so the prototype's default of 16 would have timed nothing.
+- `T4C_UNROLL_VALUES=1,4`.
+- `T4C_DISCO_NEW_KW={"exact_engine": false}`: compares INT's default engine with the legacy engine.
+
+**Bug fixed.** The disco trace comparison crashed on dict entries. It now compares the entries recursively and treats a hist max-abs diff ≤1e-6 as rounding-class PASS.
+
+**CPU smoke (`all --quick`, this tree): 0 FAIL after the fix.**
+- baseline PASS.
+- disco PASS: default vs legacy engine hist max-abs 0.0; `batch_val_evals` max-abs 2.4e-8.
+- INFO-only flag/XLA rows: on CPU these timings are not meaningful, and the XLA GPU flags are no-ops there.
+- SKIP rows: ND_SINGLE_READ and ND_GLUE_BLOCK (patches not landed); MinAtar fast path; exact_auc.
+- brax INFO.
+
+## 20. R30: CE planning over inferred states (`ND_CE_PLAN`, opt-in, default off)
+**What it is.** A rule-architecture lever, not a throughput item. It is logged here because it is the largest *effective-throughput* gain measured: for a given wall time, the inner learner reaches much lower regret.
+
+With the flag on, `apply_rule` does the following, using only `agent_out["key"]`:
+1. Leader-clusters each lane's EMA-centred key into ≤64 slots (θ = 0.9).
+2. Keeps per-lane transition counts and mean rewards over those slots.
+3. Runs 20 sweeps of discounted value iteration.
+4. Adds `ce_alpha·standardize_a(Q)` to `pi`.
+
+Details are in `reports/prototypes/R30/`. The sender's patch did not apply on INT and was hand-ported.
+
+**Exactness.**
+- Flag off: `check_cma_bitwise` sha f7e45a77 (identical to INT defaults); `perf_gate --quality-only` PASS.
+- Flag on with α = 0: bitwise-identical to flag off.
+
+**Effect (CPU, this tree).** Fresh agents, K150, B16, 3 held-out scenarios, final modal regret:
+
+| group | off | α=3 | ratio |
+|---|---|---|---|
+| base16 | 1.032 | 0.540 | ×0.52 |
+| hidim | 1.860 | 1.097 | ×0.59 |
+
+The R30 agent ran larger samples. At α=3:
+- base16 ×0.47, hidim ×0.33, fewact ×0.20;
+- K300 ×0.36, manyact ×0.63;
+- biglong ×0.61 (deterministic only).
+
+**Cost.**
+- +2.4% of retrieval FLOPs.
+- CPU wall time per inner step ×1.00–1.21.
+- Throughput in transitions/s is essentially unchanged; regret at fixed K drops 1.6–5×.
+
+**Not yet tested.**
+- pixel/catch/noisy observations.
+- Stochastic biglong at α=3 (≈0 gain there).
+- CMA co-adaptation of `ce_alpha`.
+- T4 latency.
+
+Turning the flag on in production is the owner's decision.
+
+## 21. N1: reduced-precision retrieval emulation flags (applied, defaults exact)
+**What it is.** `reports/prototypes/N1/N1_on_INT.diff`, a hand-merge onto INT's COLSCATTER block, applied after R30. It adds three flags:
+- `ND_RETR_DTYPE` = fp32 | bf16 | fp16: GEMM inputs pass through `lax.reduce_precision`; accumulation stays fp32.
+- `ND_RETR_ACC=half`: fp16 accumulator.
+- `ND_SLOT_DTYPE`: half-precision slot storage.
+
+This is the numerics precondition for a T4 fp16 tensor-core retrieval kernel.
+
+**Checks on this tree (CPU).**
+- Defaults: `check_cma_bitwise` sha f7e45a77, unchanged.
+- `ND_RETR_DTYPE=fp16`: finite, sha 0f8edb18. Same result as the pre-merge check.
+- `perf_gate --quality-only` PASS.
+- R30 flag-on repro (base16, α=3) is unchanged: 0.5402.
+
+**Quality evidence.** From the N1 agent: all modes pass TOST at ±25% seed SD (20 cells × 12 seeds).
+
+**Speed.** 1.0x on CPU, which is expected: these flags emulate numerics only. The speedup requires the hand-written CUDA kernel (roadmap §6).
+
+## 22. S3-2: lineage provenance (`ND_SNAPSHOT_META`, `load_parent`), applied; default path exact
+**What it is.** A rebase onto INT (`reports/prototypes/S3-2/S3-2_on_INT.diff`, 3-way merge by a subagent).
+- With `ND_SNAPSHOT_META=1`, snapshots record the flags, kwargs and git state that produced them.
+- `nanodisco.lineage.load_parent` refuses parents that are ungated, REJECTed, NULL, or legacy-without-flags. That is the "chain only on ACCEPT" half of roadmap D2.
+- Rebase addition: `ND_COMPILE_CACHE*` and `ND_PREWARM_THREADS` are classed as non-semantic env, so loading a parent neither clears nor overrides cache settings.
+
+**Checks.**
+- Coordinator: `check_cma_bitwise` sha f7e45a77 with flag off and with `ND_SNAPSHOT_META=1`; `perf_gate --quality-only` PASS; `roundtrip_test.py` unit part all 19 PASS.
+- Subagent:
+  - groups and `cma_refine` snapshots are file-byte identical to HEAD with the flag off;
+  - with the flag on, the only change is the added `meta`;
+  - replay from meta is byte-identical to HEAD;
+  - the `apply=False` negative control differs, as expected.
+- `harness.py` and `compare.py` are now archived alongside the patch.
+
+**Speed.** 1.0x: safety and provenance tooling.
+
+## 23. S4-0: CMA checkpoint/resume + per-generation diagnostics, applied; default path exact
+**What it is.** `reports/prototypes/S4-0/S4-0_on_INT_after_S3-2.diff` adds three opt-in kwargs to `cma_refine_groups`:
+- `save_cma_state` and `resume_state`: exact mid-run checkpoint and resume.
+- `diag`: an evaluation DB, per-term reliability, σ vs a null-CSA σ, and a split-half ridge gradient.
+
+This is roadmap D6. Rebase note: the diag fitness twin is wrapped in INT's `_program`, so `exact_engine=False` stays on its legacy path.
+
+**Checks.**
+- Coordinator:
+  - `check_cma_bitwise` sha f7e45a77; `perf_gate --quality-only` PASS.
+  - A legacy-kwargs 6-gen run (pop 6, 3 groups + catch, adversarial) is BITWISE_IDENTICAL to a diag + save_state run of 3 gens followed by a resume to gen 6. Final σ 0.07608309458906554, best −0.8917922526597977.
+- Subagent: also bitwise for time_limit stop + resume, for `exact_engine=False` and `batch_val_evals=True` resumes, and for `ND_SNAPSHOT_META` + resume. Diag records survive resume; 29 keys checked.
+
+**Speed.** 1.0x by default; diag is host-side only. Resume lets preempted waves continue without recomputation.
+
+**Not yet done.**
+- The 2-gen GPU bitwise check of diag mode.
+- Resume validates only D (no seed or config check).
+- `sigma_null` assumes σ0 = 0.08.
+
+## 24. R30 wiring: `ce_memconfig` + deploy-side call sites
+**What it is.**
+- `rule_episodic.ce_memconfig(agent_params, num_actions)` returns the `initial_memory` kwargs that enable the CE planner, or `{}` when `ND_CE_PLAN` is off.
+- It refuses key_mode-1 agents. Their key is `[obs|act]`, so the planner would cluster the state-free action half.
+- It is wired into `deploy.make_inner_trainer`, `suite._seed_inputs` and `bench/nanodisco_pixel_bench.run_bench`, so `final_bench`/`run_suite` evaluate with CE when the flag is on.
+- `ND_CE_ALPHA` sets α when the rule params have no `ce_alpha`. The default was 1.0 here and changed to 3.0 after R31 (§32).
+
+**Checks.**
+- Flag off: CMA sha f7e45a77; the deploy and bench code paths are unchanged (the helper returns `{}`).
+- Flag on: the suite runs end to end (Breakout-MinAtar, 100 steps, 2 seeds: 0.033 off vs 0.030 on). This is a smoke test only; the deployment A/B is §25.
+
+Discovery-side wiring (blackbox_groups, `ce_alpha` in the CMA vector) is not done yet.
+
+## 25. R30 wiring, discovery side: per-group CE memory + `ce_alpha` as an opt-in CMA key
+**What it is.**
+- `rule_episodic.ce_extend_memory(mem, B, agent, A)` adds zeroed CE leaves to the memory shared across groups. Groups differ in action count, so this is done per group: the MDP groups, catch, and pixel groups each get their own.
+- `cma_refine_groups` applies it to every fitness program. When `ND_CE_PLAN` is off it is the identity.
+- `SCALAR_DEFAULTS["ce_alpha"]` = `ND_CE_ALPHA`. Pass `train_keys=HEAD_KEYS + ("ce_alpha",)` and CMA co-adapts α with the heads.
+
+**Checks** (tiny adversarial groups CMA, `check_cma_bitwise` config):
+
+| run | hist | sha |
+|---|---|---|
+| flag off | −1.0617 / −1.0527 / −1.0268 | f7e45a77 (unchanged) |
+| `ND_CE_PLAN=1 ND_CE_ALPHA=0` | identical to flag off | f7e45a77 (planner adds 0·Q) |
+| `ND_CE_PLAN=1`, α=1 | −1.0396 / −1.0580 / −1.0704 | 9ae9fe07 |
+
+- With α=1 the run is finite and differs from flag off, as expected.
+- `ce_alpha` in `train_keys` (α0 = 3) runs, and α moves to 2.83 after 3 gens.
+- At this 3-generation tiny scale the hist is not evidence for or against CE.
+
+**Open (owner decision).** A rule trained with CE carries `ce_alpha`, but `apply_artifact_arch` does not yet switch `ND_CE_PLAN` on for such artifacts. Until then, deploy them with `ND_CE_PLAN=1` set explicitly. S3-2 meta records `CE_PLAN` among the module flags, so `load_parent` restores it.
+
+## 26. Roadmap step 15: `ND_PROJ_READ` raises on a mismatched `proj_dim`
+**What changed.** `initial_memory(proj_dim=...)` allocates the slot projection cache, and PROJ_READ needs `proj_dim == rule rank + 2`. Before this change, a wrong width made PROJ_READ silently fall back to the plain read; T4P's first draft (proj_dim 16) would have timed nothing. It now raises `ValueError` at trace time.
+
+**Checks.**
+- Default memory has no `slot_proj`, so the default path is unchanged: CMA sha f7e45a77, `perf_gate --quality-only` PASS.
+- T4P `flag:ND_PROJ_READ --quick`: proj_dim 34 runs (0.996x on CPU); proj_dim 16 now fails loudly.
+
+**Speed.** 1.0x. This is a guard against measuring a no-op on the T4.
+
+## 27. M1: objective fixes (P1b) + fidelity allocation (P2), rebased onto INT; defaults exact
+**What it is.** `reports/prototypes/M1/M1_on_INT.diff` (sha 39dff80f…), hand-merged by a subagent onto ce162c4. On top of it is one coordinator fix: M1's segment/SH carry init now routes memory through `_with_ce`; without it, `ND_CE_PLAN` would silently do nothing on that path.
+
+All of the following are opt-in kwargs on `cma_refine_groups`:
+- **Objective (D1):** `late_mode`, `term_norm` (frozen gen-0 scaling through a shared `norm_combine`/`val_combine`), `family_rotation`, `agent_init="per_scenario"`, `adv_scale_invariant`. The shared helpers live in `nanodisco/discovery/objective.py`.
+- **Fidelity (P2):** `train_scen_per_group`, `train_inner_steps`, `sh_schedule`/`sh_chunk` (successive halving with exact segment resume), `guard_every`, `term_reliability`.
+- **`meta_train`:** `step_offset`/`total_steps`.
+
+`round11_wave.py` changes:
+- `include_catch` can now be overridden from the `NANODISCO_FIDELITY` JSON (default True).
+- The K50 `sh_schedule` example is removed, since R24/R27 refute K50 on trained groups.
+
+New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and restored by S4-0 resume when it is set; with defaults nothing is added.
+
+**Checks.**
+- **Coordinator:**
+  - CMA sha f7e45a77 with defaults, and again with `ND_CE_PLAN=1 ND_CE_ALPHA=0`.
+  - `perf_gate --quality-only` PASS.
+  - `tiny_wave.py`, HEAD vs patched: defaults sha d88a3b87 and no-catch 5e6fa4fd are bitwise equal (hist and best).
+  - P1b combo sha dd39b24e, matching the subagent's value.
+  - SH segment path + `agent_init=per_scenario`: CE off 702ce940, CE on 140b2731. Finite, and the planner is active.
+- **Subagent:**
+  - P1b combo and combo-no-catch are deterministic across two runs.
+  - Combo with resume (3 gens vs 2 → resume → 3) is bitwise.
+  - `diag` with defaults stays f7e45a77.
+  - A round11_wave smoke run with all 7 groups and `include_catch=false` completed.
+- **Independent 2-lens review:** see the follow-up note below this entry.
+
+**Caveats.**
+- The pre-INT M1 reference shas (55481a9b/0b16d06b/a3f79fcd) do not reproduce on this machine even from the unmodified old M1 tree. They are environment-specific, so the meaningful check is HEAD vs patched on the same machine, which passes.
+- The subagent reports, and I have not re-checked, that with `exact_engine=False` and the noisy/sparse families moved by `family_rotation` into hidim, INT gives the same sha as pre-INT but hist differs at ~1e-4 relative from gen 1. If true, INT's "exact" claim is rounding-level for those families inside vmapped group programs.
+- `term_norm` divides by the gen-0 population spread, so small fitness differences appear magnified in hist; selection is unaffected.
+
+**Speed.** 1.0x by default. P2/SH allocation was 0.90x and catch averaging 0.85x in M1 (§3.7), so neither should be switched on. The value here is D1: proxy selection validity rises from ≈0 to 0.34.
+
+**Production.** Turning on the combo, or `include_catch=false`, is the owner's decision.
+
+## 28. Opt-in non-compensatory group aggregator (`group_agg`, R29 follow-up); defaults exact
+**Why.** R29 showed the search proxy *sees* the hidim loss. The uniform z-mean across groups then lets four improving groups outvote it, so hidim regresses at every σ: +4/+9/+15%.
+
+**What changed.** `cma_refine_groups(group_agg="softmin"|"min", group_agg_temp=T)`, implemented by `objective.aggregate_terms`:
+- softmin: per candidate, `−T·log Σ_g w_g·exp(−z_g/T)` over the `term_norm`-standardised terms.
+- T → ∞ gives the weighted mean; T → 0 gives the min over groups with w_g > 0.
+- Applied in `norm_combine`, so it covers the default path and the SH segment path. Adversarial and reliability weights become the w_g.
+- Requires `term_norm`; asserted.
+- The single-candidate center/elite `val_combine` stays the weighted mean.
+- Recorded in S3-2 objective flags. It is passed through by the round11 `NANODISCO_FIDELITY` JSON.
+
+**Unit checks.**
+- softmin at T = 1e3 equals the mean (max diff 1.3e-3); at T = 1e-3 it equals the min (diff T·log n).
+- Zero-weight groups are excluded exactly. A NaN from 0·inf was found and fixed before commit.
+- The R29 trade-off case: candidate A scores +0.5 on four groups and −1.5 on hidim; candidate B scores 0 everywhere.
+  - The mean picks A: 0.10 vs 0.
+  - Softmin picks B at every T tested: A scores −0.73 / −0.32 / −0.09 at T = 0.5 / 1 / 2.
+
+**Regression checks.**
+- Defaults: CMA sha f7e45a77; `tiny_wave` defaults d88a3b87 and P1b combo dd39b24e, both unchanged.
+- combo + softmin (T = 1) gives c6925de2; combo + min gives a90a73a6. Both finite and both select differently.
+- `group_agg` without `term_norm` raises.
+
+**Not yet measured.** Whether it protects hidim and held-out transfer. The next experiment is the R29 harness at σ = 0.15 comparing uniform, adversarial, softmin (T ∈ {0.5, 1}) and min. Score it on the hidim Δ and the held-out s24a6 Δ.
+
+**Speed.** 1.0x; host-side numpy.
+
+## 29. M1 review fixes (independent 2-lens review of 4eab2dc)
+**Findings.** The review raised 1 major and 6 minor issues; the default path was confirmed exact. All are addressed; details are in `reports/prototypes/M1/REVIEW.md`. The fixes:
+- `guard_every` resume: documented, with a runtime warning.
+- The val pair no longer overwrites reliabilities.
+- `adv_ref` is only kept under `adv_scale_invariant`.
+- `term_norm` is validated, and `"none"` is now a no-op.
+- round11 applies FIDELITY keys as overrides.
+- eval_hook exposes the per-scenario program again.
+
+**Checks.**
+- Defaults:
+  - CMA sha f7e45a77;
+  - `tiny_wave` defaults d88a3b87 and combo dd39b24e, unchanged;
+  - `perf_gate --quality-only` PASS;
+  - the default `cma_state` no longer carries `adv_ref`.
+- `term_reliability` + `batch_val_evals`: the saved `last_rel` is finite for groups (NaN for catch, as designed).
+- `term_norm="none"`: hist identical to defaults. `term_norm="Z"`: AssertionError at start.
+- `guard_every=3, iters=3, save_cma_state`: the warning is printed.
+- round11 smoke with FIDELITY `seed`/`time_limit` overrides, tiny sizes, output to scratch: DONE, and the real checkpoint was not touched.
+
+## 30. `sigma0` kwarg for groups CMA (D7 enabler); default exact
+**What changed.**
+- `cma_refine_groups(sigma0=0.08)` replaces the hard-coded initial step size.
+- S4-0's diag `sigma_null` now uses `sigma0`; it previously assumed 0.08, a caveat in §23.
+- R29 recommends σ0 = 0.15 paired with a hidim-protecting `group_agg` or gate. Before this change, production code could not set it.
+
+**Checks.**
+- Default: CMA sha f7e45a77.
+- `sigma0=0.15` with `tiny_wave`: finite, sha 35572e00.
+
+**Speed.** 1.0x.
+
+## 31. R32 result: `group_agg` vs adversarial weighting (quality, not speed)
+**Setup.** Production `cma_refine_groups` at `sigma0=0.15`, M1 objective flags, no catch, 15 gens, 3 seeds. Truth: K150 / B24, 16 units per group.
+- **Adversarial (A) is best.**
+  - hidim: +5.5% vs uniform's +15.9%; A−U −10.4 pp [−17.7, −4.4].
+  - Held-out s24a6: −4.8%; A−U −4.1 pp [−8.3, −1.2].
+- **softmin τ1:** about half of A's effect.
+- **min and softmin τ0.5:** indistinguishable from uniform.
+
+**Mechanism.** It is proxy noise on hidim, not outvoting. Details are in `reports/prototypes/summaries/R32_summary.md`.
+
+**Consequence.**
+- `group_agg` (§28) stays opt-in and unused by default.
+- Recommended discovery setting: `sigma0=0.15`, `adversarial=True`, `group_agg=None`.
+
+## 32. R31: CE planning on the 17-env deployment benchmark; `ND_CE_ALPHA` default → 3.0
+**Setup.** `suite.run_bench_seeds`, exact path, all 17 `final_bench` envs, 16 paired seeds. z is the paired difference divided by the pooled seed SD, winsorised at ±3, with a bootstrap CI over envs.
+
+| Artifact | α | mean z [95% CI] | improved / worse / tied |
+|---|---|---|---|
+| v2 (final_bench default) | 3 | **+0.60 [+0.37, +0.85]** | **14 / 0 / 3** (9 envs with CI > 0, none below) |
+| v2 | 1 | +0.22 [+0.06, +0.40] | 9 / 5 / 3 |
+| v11exp | 3 | +0.47 [+0.17, +0.77] | 11 / 4 / 2 (1 below 0: DiscountingChain, −1e-4 abs) |
+| v11exp | 1 | +0.57 [+0.35, +0.80] | 14 / 1 / 2 |
+| v11exp | 0.3 | +0.22 [+0.06, +0.41] | 11 / 4 / 2 |
+
+`ND_CE_ALPHA=0` is bitwise identical to flag off on 3 envs × 16 seeds.
+
+**Where the gains are.**
+- MinAtar pixel envs: Asterix, Freeway, SpaceInvaders, Seaquest (v2).
+- DeepSea, UmbrellaChain, MemoryChain (v2), MNISTBandit, FourRooms.
+- No gain on CartPole, MountainCar or Acrobot: every arm sits at the return ceiling or floor.
+
+**Diagnostics.**
+- All 64 slots saturate on pixel envs and on Catch, yet gains persist.
+- `ND_CE_SLOTS=256` turns Catch from null to +0.95 z (CI > 0), at about 2× wall time.
+- One failure mode: "junk slots" on near-constant descriptors (DiscountingChain, SimpleBandit: about 2 effective of 64 slots). Harmless in magnitude.
+
+**Cost.** CE adds +2–25% CPU wall time.
+
+**Change in this commit.**
+- `ND_CE_ALPHA` now defaults to 3.0. This only matters with `ND_CE_PLAN=1`; flag-off CMA sha is still f7e45a77.
+- It is also the initial value of the trainable `ce_alpha` in discovery.
+
+**Caveats.**
+- Absolute effects are small in per-step normalised reward.
+- No multiple-comparison correction: 34 cells per arm. The sign counts are the robust evidence.
+
+**Production.** Turning `ND_CE_PLAN=1` on in final_bench or deploy is the owner's decision. Evidence for it: a deployment-level gain on two artifacts with no retraining.

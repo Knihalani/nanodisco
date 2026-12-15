@@ -1,0 +1,183 @@
+diff --git a/nanodisco/rule_episodic.py b/nanodisco/rule_episodic.py
+index b093e51..ec44d4a 100644
+--- a/nanodisco/rule_episodic.py
++++ b/nanodisco/rule_episodic.py
+@@ -156,10 +156,16 @@ def attend_fp32(query, keys, vals, logmass, temp):
+   """
+   t, b, a, k = query.shape
+   qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(b, t * a, k)
+-  sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
++  if RETR_DTYPE != "fp32":
++    sim = _lowp_einsum("bqk,bmk->bqm", qb, keys)
++  else:
++    sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
+   scores = temp * sim + logmass[:, None, :]
+   attn = jax.nn.softmax(scores, axis=-1)
+-  val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
++  if RETR_DTYPE != "fp32":
++    val = _lowp_einsum("bqm,bmv->bqv", attn, vals)
++  else:
++    val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
+   conf = jnp.max(attn, axis=-1)[..., None]
+   val = jnp.transpose(val.reshape(b, t, a, -1), (1, 0, 2, 3))
+   conf = jnp.transpose(conf.reshape(b, t, a, 1), (1, 0, 2, 3))
+@@ -179,6 +185,59 @@ SIM_COLSCATTER = _os.environ.get("ND_SIM_COLSCATTER", "1") == "1"
+ NOV_FROM_SIM = _os.environ.get("ND_NOV_FROM_SIM", "1") == "1"
+ PROJ_READ = _os.environ.get("ND_PROJ_READ", "1") == "1"
+ 
++# Reduced-precision retrieval emulation (prototype N1; default fp32 = unchanged HLO).
++# ND_RETR_DTYPE in {fp32, bf16, fp16}: round the QK-similarity and attention-value
++# GEMM inputs to that format (lax.reduce_precision, so XLA cannot fold the rounding
++# away) and contract in fp32 -- the value semantics of a tensor-core MMA with fp32
++# accumulation (half x half products are exact in fp32).  ND_RETR_ACC=half instead
++# accumulates in the reduced format: fp32 partial sums over ND_RETR_ACC_CHUNK-wide
++# chunks of the contraction axis, each rounded, then added sequentially with a
++# rounding after every add (MMA with a half accumulator).  Softmax max/exp/sum and
++# the 1/Z normalisation stay fp32.  ND_SLOT_DTYPE in {fp32, bf16, fp16} rounds every
++# value written into the slot tables (keys, values, decayed masses) to that format,
++# i.e. emulates half-precision slot STORAGE while keeping the fp32 containers.
++# Compile-time constants (read at trace time; set before jit).
++_RP_BITS = {"bf16": (8, 7), "fp16": (5, 10)}
++RETR_DTYPE = _os.environ.get("ND_RETR_DTYPE", "fp32")
++RETR_ACC = _os.environ.get("ND_RETR_ACC", "fp32")
++RETR_ACC_CHUNK = int(_os.environ.get("ND_RETR_ACC_CHUNK", "8"))
++SLOT_DTYPE = _os.environ.get("ND_SLOT_DTYPE", "fp32")
++
++
++def _rp(x, fmt):
++  e, m = _RP_BITS[fmt]
++  return jax.lax.reduce_precision(x, exponent_bits=e, mantissa_bits=m)
++
++
++def _store_round(x):
++  return x if SLOT_DTYPE == "fp32" else _rp(x, SLOT_DTYPE)
++
++
++def _lowp_einsum(eq, a, b):
++  """fp32 einsum whose inputs are rounded to RETR_DTYPE (exactly one contracted axis)."""
++  fmt = RETR_DTYPE
++  a = _rp(a.astype(jnp.float32), fmt)
++  b = _rp(b.astype(jnp.float32), fmt)
++  if RETR_ACC != "half":
++    return jnp.einsum(eq, a, b)
++  ins, out = eq.split("->")
++  ia, ib = ins.split(",")
++  (c,) = [ch for ch in ia if ch in ib and ch not in out]
++  n = a.shape[ia.index(c)]
++  ch = min(RETR_ACC_CHUNK, n)
++  assert n % ch == 0, (n, ch)
++  def split(x, idx):
++    ax = idx.index(c)
++    return x.reshape(x.shape[:ax] + (n // ch, ch) + x.shape[ax + 1:]), idx.replace(c, "N" + c)
++  a2, ia2 = split(a, ia)
++  b2, ib2 = split(b, ib)
++  parts = jnp.einsum(f"{ia2},{ib2}->N{out}", a2, b2)  # fp32 partial sums per chunk
++  parts = _rp(parts, fmt)
++  def add(acc, p):
++    return _rp(acc + p, fmt), None
++  acc, _ = jax.lax.scan(add, parts[0], parts[1:])
++  return acc
++
+ 
+ def _softmax_read(sim, temp, logmass, vals):
+   """softmax(temp*sim + logmass) @ vals over the slot axis, plus max attention.
+@@ -193,7 +252,9 @@ def _softmax_read(sim, temp, logmass, vals):
+   smax = jnp.max(scores, axis=-1, keepdims=True)
+   e = jnp.exp(scores - smax)
+   z = jnp.sum(e, axis=-1, keepdims=True)
+-  if NORM_AFTER_AV:
++  if RETR_DTYPE != "fp32":
++    val = _lowp_einsum("bqm,bmv->bqv", e, vals) / z
++  elif NORM_AFTER_AV:
+     # (e @ V) / z: divides the (B,Q,V) output instead of the (B,Q,M) weights.
+     val = jnp.einsum("bqm,bmv->bqv", e, vals.astype(jnp.float32)) / z
+   else:
+@@ -208,7 +269,10 @@ def _softmax_read_mq(simT, logmass, vals):
+   e = jnp.exp(scores - smax)
+   zs = jnp.sum(e, axis=1, keepdims=True)
+   z = jnp.transpose(zs, (0, 2, 1))  # (B,Q,1)
+-  val = jnp.einsum("bmq,bmv->bqv", e, vals.astype(jnp.float32)) / z
++  if RETR_DTYPE != "fp32":
++    val = _lowp_einsum("bmq,bmv->bqv", e, vals) / z
++  else:
++    val = jnp.einsum("bmq,bmv->bqv", e, vals.astype(jnp.float32)) / z
+   return val, 1.0 / z
+ 
+ 
+@@ -472,7 +536,10 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     if qtemp is None:
+       qb = qb * temp
+     if SIM_COLSCATTER:
+-      sim_old = jnp.einsum("bqk,bmk->bqm", qb, slot_key.astype(jnp.float32))  # (B,Q,M)
++      if RETR_DTYPE != "fp32":
++        sim_old = _lowp_einsum("bqk,bmk->bqm", qb, slot_key)  # (B,Q,M)
++      else:
++        sim_old = jnp.einsum("bqk,bmk->bqm", qb, slot_key.astype(jnp.float32))  # (B,Q,M)
+       _ro, _co = _softmax_read(sim_old, None, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+       if _defer_nov:
+         q_taken = jnp.transpose(jnp.arange(steps, dtype=jnp.int32)[:, None] * n_act + actions, (1, 0))  # (B,T)
+@@ -480,9 +547,15 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+         live = (slot_mass.astype(jnp.float32) > 1e-6)[:, None, :]
+         novelty = jnp.transpose(1.0 - jnp.max(jnp.where(live, wsim, -1.0), axis=-1), (1, 0))  # (T,B)
+         _ro, novelty = jax.lax.optimization_barrier((_ro, novelty))
++    elif SIM_SCATTER and RETR_DTYPE != "fp32":
++      sim_old = _lowp_einsum("bmk,bqk->bmq", slot_key, qb)  # (B,M,Q)
++      _ro, _co = _softmax_read_mq(sim_old, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+     elif SIM_SCATTER:
+       sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)  # (B,M,Q)
+       _ro, _co = _softmax_read_mq(sim_old, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
++    elif RETR_DTYPE != "fp32":
++      sim_old = _lowp_einsum("bqk,bmk->bqm", qb, slot_key)
++      _ro, _co = _softmax_read(sim_old, qtemp, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+     else:
+       sim_old = jnp.einsum("bqk,bmk->bqm", qb, slot_key.astype(jnp.float32))
+       _ro, _co = _softmax_read(sim_old, qtemp, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+@@ -564,6 +637,9 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+   wv = jnp.transpose(write_val, (1, 0, 2)).reshape((-1, value_dim)).astype(slot_val.dtype)
+   wm = jnp.transpose(write_mass, (1, 0)).reshape(-1).astype(slot_mass.dtype)
+   decayed_mass = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
++  if SLOT_DTYPE != "fp32":
++    wk, wv, wm, decayed_mass = (_store_round(wk), _store_round(wv), _store_round(wm),
++                                _store_round(decayed_mass))
+ 
+   if ACCUM_WRITE and "accum_theta" in params:
+     # content addressing: match each write key against current slots (cheap:
+@@ -601,10 +677,15 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     # slot m was written at rollout step (m - ptr) mod M iff that is < steps
+     # (positions are distinct because steps <= slots).
+     wk_b = jnp.transpose(write_key, (1, 0, 2)).astype(slot_key.dtype).astype(jnp.float32)
++    if SLOT_DTYPE != "fp32":
++      wk_b = _store_round(wk_b)
+   if shared_qk and SIM_COLSCATTER:
+     # (B,Q,M) layout: softmax reductions run over the contiguous slot axis; the
+     # written slot columns are patched in place by a column scatter.
+-    sim_w = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q): advanced indices first
++    if RETR_DTYPE != "fp32":
++      sim_w = _lowp_einsum("btk,bqk->btq", wk_b, qb)
++    else:
++      sim_w = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q): advanced indices first
+     sim_old, _ro = jax.lax.optimization_barrier((sim_old, _ro))
+     sim_new = sim_old.at[flat_batch, :, pos].set(sim_w)
+     _lm_new = jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6)
+@@ -623,13 +704,19 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+   elif shared_qk and SIM_SCATTER:
+     # Patch the written rows of the (dead after the first read) similarity buffer
+     # in place: B*T rows of T*A floats instead of a full (B,M,Q) select pass.
+-    sim_wT = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q)
++    if RETR_DTYPE != "fp32":
++      sim_wT = _lowp_einsum("btk,bqk->btq", wk_b, qb)
++    else:
++      sim_wT = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q)
+     sim_old, _ro = jax.lax.optimization_barrier((sim_old, _ro))
+     sim_new = sim_old.reshape(batch * slots, -1).at[flat_pos].set(sim_wT.reshape(batch * steps, -1)).reshape(sim_old.shape)
+     _rn, _cn = _softmax_read_mq(sim_new, jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6), new_slot_val)
+     retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
+   elif shared_qk:
+-    sim_w = jnp.einsum("bqk,btk->bqt", qb, wk_b)  # (B, T*A, T)
++    if RETR_DTYPE != "fp32":
++      sim_w = _lowp_einsum("bqk,btk->bqt", qb, wk_b)
++    else:
++      sim_w = jnp.einsum("bqk,btk->bqt", qb, wk_b)  # (B, T*A, T)
+     off = (jnp.arange(slots, dtype=jnp.int32)[None, :] - memory["ptr"][:, None]) % slots  # (B,M)
+     is_w = off < steps
+     idx = jnp.broadcast_to(jnp.minimum(off, steps - 1)[:, None, :], sim_old.shape)

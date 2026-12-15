@@ -1,0 +1,83 @@
+From 1d3f0899c5e95b4bcc46b444e4b07918e96ba308 Mon Sep 17 00:00:00 2001
+From: int <int@localhost>
+Date: Mon, 14 Dec 2026 22:40:32 +0000
+Subject: [PATCH 05/19] INT L2: LL2/P4_C7_unroll.diff [exact]
+
+---
+ nanodisco/agent.py      | 11 ++++++++++-
+ nanodisco/meta_train.py |  9 ++++++++-
+ 2 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/nanodisco/agent.py b/nanodisco/agent.py
+index 5138364..0daee3d 100644
+--- a/nanodisco/agent.py
++++ b/nanodisco/agent.py
+@@ -2,6 +2,8 @@
+ 
+ from __future__ import annotations
+ 
++import os
++
+ import jax
+ import jax.numpy as jnp
+ 
+@@ -202,6 +204,12 @@ def freeze_key_grads(grads):
+ # Same chain rule as autodiff; only the summation order of dWh/dbh changes.
+ # ---------------------------------------------------------------------------
+ 
++# Unroll factor of the reverse GRU recurrence in the custom VJP.  Bitwise-identical; T4 proxy
++# -85 kernels/step discrete and -169 continuous at 4, but ~5-10% slower on CPU (continuous),
++# so off by default: enable for a GPU A/B with ND_GRU_BWD_UNROLL=4.
++GRU_BWD_UNROLL = int(os.environ.get("ND_GRU_BWD_UNROLL", "1"))
++
++
+ def _h_in(h0, H, rmask):
+   prev = jnp.where(rmask[:-1, :, None] > 0, jnp.zeros_like(H[:-1]), H[:-1])
+   return jnp.concatenate([h0[None], prev], axis=0)
+@@ -243,7 +251,8 @@ def _gru_scan_bwd_core(wh, bh, xp, h0, rmask, H, gH):
+     return a * u_t + jnp.einsum("bo,io->bi", dhp, wh), a
+ 
+   D3 = D.reshape(D.shape[:-1] + (3, D.shape[-1] // 3))
+-  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D3, U, rmask), reverse=True)
++  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D3, U, rmask), reverse=True,
++                        unroll=GRU_BWD_UNROLL)
+   # [A,A,A] * C / D as broadcast multiplies over (T,B,3,H) views (no (T,B,3H) concat buffer)
+   A4 = A[..., None, :]
+   dXP = (A4 * C.reshape(D3.shape)).reshape(C.shape)
+diff --git a/nanodisco/meta_train.py b/nanodisco/meta_train.py
+index 27b1e0f..83c6067 100644
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -9,6 +9,8 @@ memory, or invent different prediction semantics.
+ 
+ from __future__ import annotations
+ 
++import os
++
+ import jax
+ import jax.numpy as jnp
+ 
+@@ -16,6 +18,11 @@ from . import agent as compact_agent
+ from . import rule as nano_rule
+ from .core import Adam
+ 
++# Unroll factor of the discrete fast-path rollout scan.  Bitwise-identical results; on the
++# T4 proxy unroll=4 removes ~17% of kernels/step (loop-carry copies, counter/condition
++# ops and per-iteration while-loop syncs), CPU-neutral within noise.  1 restores the rolled loop.
++ROLLOUT_UNROLL = int(os.environ.get("ND_ROLLOUT_UNROLL", "4"))
++
+ FROZEN_DISCRETE = ("key_obs", "key_action", "time_code", "key_version", "key_gate", "key_src", "key_center")
+ 
+ 
+@@ -74,7 +81,7 @@ def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h,
+     return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
+ 
+   (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+-      rollout_step, (env_state, obs, h), (env_in, gumbels))
++      rollout_step, (env_state, obs, h), (env_in, gumbels), unroll=ROLLOUT_UNROLL)
+   observations, hs, actions, rewards, terminal = traj
+ 
+   # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get
+-- 
+2.43.0
+

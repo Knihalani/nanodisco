@@ -42,14 +42,18 @@ HIGHDIM_GROUPS = (
 FAMILIES = ("det", "stoch", "noisy", "sparse", "sparse_noisy", "det_dense")
 
 
+def _onehot_next(tr, batch, num_states, num_actions):
+  # vectorized one-hot of deterministic next states (bitwise identical to the
+  # former B*S*A Python loop)
+  oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
+  np.put_along_axis(oh, np.asarray(tr).reshape(batch, num_states, num_actions, 1).astype(np.int64), 1.0, axis=-1)
+  return oh
+
+
 def _det_to_probs(e, batch, num_states, num_actions):
   if e.get("transition") is not None:
     tr = np.array(e["transition"])
-    oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
-    for b in range(batch):
-      for st in range(num_states):
-        for a in range(num_actions):
-          oh[b, st, a, tr[b, st, a]] = 1.0
+    oh = _onehot_next(tr, batch, num_states, num_actions)
     e["transition"] = None
     e["transition_probs"] = jnp.array(oh)
   return e
@@ -59,22 +63,14 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
     e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
                   obs_dim=obs_dim, seed=seed, embed_mode=embed_mode)
     tr = np.array(e["transition"])
-    oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
-    for b in range(batch):
-      for st in range(num_states):
-        for a in range(num_actions):
-          oh[b, st, a, tr[b, st, a]] = 1.0
+    oh = _onehot_next(tr, batch, num_states, num_actions)
     e["transition"] = None
     e["transition_probs"] = jnp.array(oh)
   elif family == "det_dense":
     e = mdps.init(batch, num_states=num_states, num_actions=num_actions, horizon=horizon,
                   obs_dim=obs_dim, seed=seed, reward_density=0.7, embed_mode=embed_mode)
     tr = np.array(e["transition"])
-    oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
-    for b in range(batch):
-      for st in range(num_states):
-        for a in range(num_actions):
-          oh[b, st, a, tr[b, st, a]] = 1.0
+    oh = _onehot_next(tr, batch, num_states, num_actions)
     e["transition"] = None
     e["transition_probs"] = jnp.array(oh)
   elif family == "stoch":
@@ -125,12 +121,17 @@ def make_one_env(family, seed, batch, num_states, num_actions, horizon, obs_dim=
   return e
 
 
-def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, chain_boost=0):
-  """One shape-homogeneous group: `scen` scenario batches cycling families."""
+def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, chain_boost=0,
+                     family_offset=0):
+  """One shape-homogeneous group: `scen` scenario batches cycling families.
+
+  family_offset shifts the cycle start; with scen < len(families) a fixed 0
+  offset never samples the tail families, so callers rotate it.
+  """
   families = families or FAMILIES
   env_list = []
   for i in range(scen):
-    family = families[i % len(families)]
+    family = families[(i + family_offset) % len(families)]
     e = make_one_env(family, int(seed + 1000 * i), batch, group_cfg["num_states"],
                      group_cfg["num_actions"], group_cfg["horizon"],
                      group_cfg.get("obs_dim", obs_dim), group_cfg.get("embed_mode", "unit"), chain_boost=chain_boost)
@@ -139,12 +140,19 @@ def make_group_batch(seed, group_cfg, scen, batch, families=None, obs_dim=16, ch
             "reward": jnp.stack([e["reward"] for e in env_list]),
             "embed": jnp.stack([e["embed"] for e in env_list]),
             "reward_noise": jnp.array([e["reward_noise"] for e in env_list], dtype=jnp.float32)}
-  qtab = jnp.stack([jnp.array(mdps.q_tables(e)[0]) for e in env_list])
-  vtab = jnp.stack([jnp.array(mdps.q_tables(e)[1]) for e in env_list])
+  qv = [mdps.q_tables(e) for e in env_list]  # once per env (was computed twice)
+  qtab = jnp.stack([jnp.array(q) for q, _ in qv])
+  vtab = jnp.stack([jnp.array(v) for _, v in qv])
   keys = jax.random.split(jax.random.PRNGKey(seed + 77), len(env_list))
   lst = [mdps.reset(keys[i], env_list[i])[:2] for i in range(len(env_list))]
   init_obs = (jnp.stack([x[0] for x in lst]), jnp.stack([x[1] for x in lst]))
   return arrays, qtab, vtab, init_obs
+
+
+def init_agents_for_group(group_cfg, seeds, hidden=64, obs_dim=17):
+  """Stacked per-scenario agent inits (leading axis = len(seeds)) for vmapping."""
+  aps = [init_agent_for_group(group_cfg, seed=int(s), hidden=hidden, obs_dim=obs_dim) for s in seeds]
+  return jax.tree.map(lambda *xs: jnp.stack(xs), *aps)
 
 
 def init_agent_for_group(group_cfg, seed=0, hidden=64, obs_dim=17):

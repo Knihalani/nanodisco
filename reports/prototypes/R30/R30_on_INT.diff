@@ -1,0 +1,122 @@
+diff --git a/nanodisco/rule_episodic.py b/nanodisco/rule_episodic.py
+index 748ba49..f5f0ef5 100644
+--- a/nanodisco/rule_episodic.py
++++ b/nanodisco/rule_episodic.py
+@@ -75,7 +75,8 @@ def init_params(rng, feature_dim: int, latent: int = 16,
+ 
+ def initial_memory(memory: int = 24, batch_size: int | None = None,
+                    key_dim: int = 64, value_dim: int = 32, slots: int = 128,
+-                   storage_dtype=jnp.float32, proj_dim: int | None = None):
++                   storage_dtype=jnp.float32, proj_dim: int | None = None,
++                   ce_num_actions=None, ce_desc_dim=None):
+   shape = (memory,) if batch_size is None else (batch_size, memory)
+   vec = jnp.zeros(shape, dtype=jnp.float32)
+   if batch_size is None:
+@@ -90,7 +91,8 @@ def initial_memory(memory: int = 24, batch_size: int | None = None,
+       "key_mean": jnp.zeros((batch_size, key_dim), dtype=jnp.float32),
+   } | ({} if proj_dim is None else {
+       # slot_val @ W_rn cache (see apply_rule PROJ_READ); zero values project to zero.
+-      "slot_proj": jnp.zeros((batch_size, slots, proj_dim), dtype=jnp.float32)})
++      "slot_proj": jnp.zeros((batch_size, slots, proj_dim), dtype=jnp.float32)}) | (_ce_initial_memory(batch_size, ce_num_actions, ce_desc_dim)
++                                 if CE_PLAN and ce_num_actions is not None else {})
+ 
+ 
+ # Deployment-tunable retrieval sparsification.  NOTE: negative result (Dec 2025
+@@ -130,6 +132,85 @@ CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contr
+ 
+ _ARCH_RESTORE = None  # (CONTRAST_DIR, env snapshot) to restore before the next apply_artifact_arch
+ 
++# R30 (flag-gated, default OFF => code path and memory pytree unchanged): certainty-
++# equivalent planning over inferred state clusters.  Each lane clusters a time-free
++# state descriptor (the smooth half of the agent's frozen key over all actions, EMA-
++# centred like KEY_EMA) by online leader clustering (cos >= CE_THETA opens no new slot),
++# accumulates transition counts N(c,a,c'), reward sums and visit counts, runs value
++# iteration on that empirical model, and adds ce_alpha * standardize_a(Q(t,c_t,.)) to
++# the policy target.  Rollout memory is unchanged; ce_* fields are extra memory leaves.
++CE_PLAN = _os.environ.get("ND_CE_PLAN", "0") == "1"
++CE_SLOTS = int(_os.environ.get("ND_CE_SLOTS", "64"))
++CE_THETA = float(_os.environ.get("ND_CE_THETA", "0.9"))
++CE_H = int(_os.environ.get("ND_CE_H", "0"))          # >0: finite horizon indexed by episode clock
++CE_SWEEPS = int(_os.environ.get("ND_CE_SWEEPS", "20"))  # used when CE_H == 0 (stationary)
++CE_GAMMA = 0.99
++
++
++def _ce_initial_memory(batch_size, num_actions, desc_dim):
++  c = CE_SLOTS
++  return {"ce_cent": jnp.zeros((batch_size, c, desc_dim), jnp.float32),
++          "ce_used": jnp.zeros((batch_size,), jnp.int32),
++          "ce_kmean": jnp.zeros((batch_size, desc_dim), jnp.float32),
++          "ce_n": jnp.zeros((batch_size, c, num_actions, c), jnp.float32),
++          "ce_rs": jnp.zeros((batch_size, c, num_actions), jnp.float32),
++          "ce_nr": jnp.zeros((batch_size, c, num_actions), jnp.float32),
++          "ce_t": jnp.zeros((batch_size,), jnp.int32)}
++
++
++def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
++  key = agent_out["key"]  # (T,B,A,Kk); key_gate mode: [exact(time-coded) | smooth(time-free)]
++  ks = agent_out["state_key"].shape[-1]
++  sk = key[..., ks:] if key.shape[-1] == 2 * ks else key
++  steps, batch, n_act = sk.shape[0], sk.shape[1], sk.shape[2]
++  desc = sk.reshape(steps, batch, -1).astype(jnp.float32)
++  desc = desc / (jnp.linalg.norm(desc, axis=-1, keepdims=True) + 1e-3)
++  dc = desc - memory["ce_kmean"][None]
++  dc = dc / (jnp.linalg.norm(dc, axis=-1, keepdims=True) + 1e-3)
++  c = memory["ce_cent"].shape[1]
++  slot_ids = jnp.arange(c)
++  theta = params.get("ce_theta", CE_THETA) if isinstance(params, dict) else CE_THETA
++
++  def lead(carry, inp):
++    cent, used, t = carry
++    x, term = inp
++    sim = jnp.where(slot_ids[None] < used[:, None], jnp.einsum("bf,bcf->bc", x, cent), -jnp.inf)
++    best, bs = jnp.argmax(sim, -1), jnp.max(sim, -1)
++    new = (bs < theta) & (used < c)
++    cid = jnp.where(new, used, best).astype(jnp.int32)
++    cent = jnp.where(new[:, None, None] & (slot_ids[None, :, None] == used[:, None, None]), x[:, None, :], cent)
++    used = used + new.astype(jnp.int32)
++    t_next = jnp.where(term, 0, t + 1)
++    return (cent, used, t_next), (cid, t)
++  (cent, used, t_end), (cids, tclk) = jax.lax.scan(
++      lead, (memory["ce_cent"], memory["ce_used"], memory["ce_t"]), (dc, terminal))
++  bidx = jnp.broadcast_to(jnp.arange(batch)[None], cids.shape)
++  live = (1.0 - terminal.astype(jnp.float32))[:-1]
++  n = memory["ce_n"].at[bidx[:-1], cids[:-1], actions[:-1], cids[1:]].add(live)
++  rs = memory["ce_rs"].at[bidx, cids, actions].add(rewards.astype(jnp.float32))
++  nr = memory["ce_nr"].at[bidx, cids, actions].add(1.0)
++  tot = n.sum(-1, keepdims=True)
++  p = jnp.where(tot > 0, n / jnp.maximum(tot, 1e-9), 1.0 / c)
++  rh = jnp.where(nr > 0, rs / jnp.maximum(nr, 1e-9), 0.0)
++
++  def sweep(v, _):
++    q = rh + CE_GAMMA * jnp.einsum("bcan,bn->bca", p, v)
++    return q.max(-1), q
++  if CE_H > 0:
++    _, qs = jax.lax.scan(sweep, rh.max(-1), None, length=CE_H - 1)
++    qall = jnp.concatenate([qs[::-1], rh[None]], 0)  # (CE_H,B,C,A), index = episode clock
++    qt = qall[jnp.minimum(tclk, CE_H - 1), bidx, cids]
++  else:
++    _, qs = jax.lax.scan(sweep, rh.max(-1), None, length=CE_SWEEPS)
++    qt = qs[-1][bidx, cids]
++  qt = (qt - qt.mean(-1, keepdims=True)) / (qt.std(-1, keepdims=True) + 1e-3)
++  ce_mem = {"ce_cent": cent, "ce_used": used, "ce_n": n, "ce_rs": rs, "ce_nr": nr, "ce_t": t_end,
++            "ce_kmean": 0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0)}
++  return qt, ce_mem
++
++
++
++
+ def apply_artifact_arch(art):
+   """Apply architecture flags stored in an artifact's meta/rule to module state.
+   Required because the contrast-direction scale lives in the traced computation:
+@@ -787,6 +868,11 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+                 "key_mean": new_key_mean}
+   if "slot_proj" in memory:
+     new_memory["slot_proj"] = new_slot_proj if proj_read else memory["slot_proj"]
++  if CE_PLAN and "ce_cent" in memory:
++    ce_q, ce_mem = _ce_plan(params, memory, agent_out, actions, rewards, terminal)
++    ce_alpha = params.get("ce_alpha", 1.0) if isinstance(params, dict) else 1.0
++    out = dict(out) | {"pi": out["pi"] + ce_alpha * ce_q, "ce_q": ce_q}
++    new_memory = dict(new_memory) | ce_mem
+   return out, new_memory
+ 
+ 

@@ -1,0 +1,40 @@
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -353,6 +353,37 @@
+ 
+   nterms = len(groups) + (1 if include_catch else 0) + len(pixel_envs)
+ 
++  # Compile every large program up front, concurrently.  First-call jit
++  # compiles are otherwise serialized (~16 programs, minutes per phase at
++  # production shape, and each phase has a new D so the persistent cache
++  # cannot help).  jitted.lower(args).compile() populates the same in-memory
++  # executable cache the later calls hit; the executables are identical.
++  def _prewarm():
++    import os as _os
++    from concurrent.futures import ThreadPoolExecutor
++    nthreads = int(_os.environ.get("ND_PREWARM_THREADS", str(min(4, _os.cpu_count() or 1))))
++    if nthreads <= 1:
++      return
++    hv = jnp.zeros((D,), dtype=jnp.float32)
++    hvs = jnp.zeros((pop, D), dtype=jnp.float32)
++    ge = build_gen_envs(0)
++    jobs = []
++    for g in groups:
++      popfit, fit, _ = group_fns[g["name"]]
++      jobs.append((popfit, (hvs,) + tuple(ge[g["name"]])))
++      jobs.append((fit, (hv,) + tuple(val_envs[g["name"]])))
++    if include_catch:
++      jobs.append((catch_fns[0], (hvs,) + tuple(gen_catch_inputs(0))))
++      jobs.append((catch_fns[1], (hv,) + tuple(catch_val_inputs)))
++    if pixel_envs:
++      gp = gen_pixel_inputs(0)
++      for pname in pixel_envs:
++        jobs.append((pixel_fns[pname][0], (hvs,) + tuple(gp[pname])))
++        jobs.append((pixel_fns[pname][1], (hv,) + tuple(pixel_val_inputs[pname])))
++    with ThreadPoolExecutor(nthreads) as ex:
++      list(ex.map(lambda j: j[0].lower(*j[1]).compile(), jobs))
++  _prewarm()
++
+   group_names = [g["name"] for g in groups]
+ 
+   # All per-group dispatches are issued before any host sync: jit calls are

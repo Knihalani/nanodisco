@@ -4,9 +4,13 @@ import json, sys, collections
 tag = sys.argv[1] if len(sys.argv) > 1 else "final"
 nano = json.load(open(f"bench/finalbench_{tag}.json"))
 agg = collections.defaultdict(list)
+errs = collections.defaultdict(list)
 for k, v in nano.items():
-    if "error" in v: continue
     env, seed = k.rsplit("|", 1)
+    if "error" in v:
+        # previously skipped silently, so a broken env vanished from the table
+        errs[env].append((seed, v["error"]))
+        continue
     agg[env].append(v)
 
 print("| Environment | NanoDisco final (mean±std) | Nano peak | Disco103 final | Disco peak | Nano wall | Speedup |")
@@ -31,3 +35,9 @@ for env in sorted(agg):
         dfin, dpeak, dwall = float("nan"), float("nan"), 0
     speedup = f"{dwall/mw:.0f}x" if dwall and mw else "—"
     print(f"| {env} | {mf:.4f} ± {sf:.4f} | {mp:.4f} | {dfin:.4f} | {dpeak:.4f} | {mw:.0f}s | {speedup} |")
+for env in sorted(errs):
+    n_ok = len(agg.get(env, []))
+    msg = errs[env][0][1].replace("|", "/").replace("\n", " ")[:80]
+    print(f"| {env} | **ERROR** {len(errs[env])}/{len(errs[env]) + n_ok} seeds failed: {msg} | — | — | — | — | — |")
+if errs:
+    print(f"WARNING: {len(errs)} env(s) with failed runs: {', '.join(sorted(errs))}", file=sys.stderr)

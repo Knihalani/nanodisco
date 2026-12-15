@@ -1,0 +1,136 @@
+--- a/bench/perf_gate.py
++++ b/bench/perf_gate.py
+@@ -78,7 +78,7 @@
+   env = make_discrete_env("det", 50001, batch=batch)
+   num_actions, horizon = env["num_actions"], env["horizon"]
+   hidden = int(agent["gru_h"]["w"].shape[0])
+-  env_step = lambda rng, s, a: mdps.step(rng, s, a, env)
++  env_step = mdps.Stepper(env)
+   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000), env)
+   h = dagent.initial_state(batch, hidden)
+   mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
+--- a/nanodisco/discovery/evaluate.py
++++ b/nanodisco/discovery/evaluate.py
+@@ -75,8 +75,7 @@
+   hidden = int(agent_params["gru_h"]["w"].shape[0])
+   batch = env["batch_size"]
+ 
+-  def env_step(rng, state, action):
+-    return mdps.step(rng, state, action, env)
++  env_step = mdps.Stepper(env)
+   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), (inner_steps, env["horizon"]))
+   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
+   h = compact_agent.initial_state(batch, hidden)
+--- a/nanodisco/mdps.py
++++ b/nanodisco/mdps.py
+@@ -226,30 +226,68 @@
+   return jnp.concatenate([emb, time], axis=-1)
+ 
+ 
+-def step(rng, state, action, env):
+-  idx = jnp.arange(env["batch_size"])
+-  reward = env["reward"][idx, state[:, 0], action]
++def step_noise(rng, env):
++  """Every random draw of `step`; it depends only on rng, not on state or action.
++
++  step(rng, s, a) == step_given_noise(step_noise(rng), s, a) bitwise, so a rollout
++  can draw the noise for all T steps in one batched (vmapped) call before its scan
++  (same keys, same bits) instead of running threefry inside every loop iteration."""
+   rng = rng if rng is not None else jax.random.PRNGKey(0)
+   step_rng, noise_rng, reset_rng = jax.random.split(rng, 3)
++  out = {}
++  if env.get("transition_probs") is not None:
++    # jax.random.categorical(k, logits) == argmax(gumbel(k, logits.shape) + logits)
++    out["gumbel"] = jax.random.gumbel(
++        step_rng, (env["batch_size"], env["num_states"]), jnp.float32)
++  noise = env.get("reward_noise", 0.0)
++  if not isinstance(noise, float) or noise != 0.0:
++    out["reward_noise"] = noise * jax.random.normal(noise_rng, (env["batch_size"],), dtype=jnp.float32)
++  keys = jax.random.split(reset_rng, env["batch_size"])
++  out["reset_s"] = jax.vmap(lambda k: jax.random.randint(k, (), 0, env["num_states"]))(keys).astype(jnp.int32)
++  return out
++
++
++def step_given_noise(noise_draws, state, action, env):
++  idx = jnp.arange(env["batch_size"])
++  reward = env["reward"][idx, state[:, 0], action]
+   if env.get("transition_probs") is None:
+     next_s = env["transition"][idx, state[:, 0], action]
+   else:
+-    logits = jnp.log(env["transition_probs"] + 1e-12)
+-    next_s = jax.random.categorical(step_rng, logits[idx, state[:, 0], action], axis=-1).astype(jnp.int32)
++    # log of the gathered rows only (elementwise, so identical to gathering the log table)
++    logits = jnp.log(env["transition_probs"][idx, state[:, 0], action] + 1e-12)
++    next_s = jnp.argmax(noise_draws["gumbel"] + logits, axis=-1).astype(jnp.int32)
+   noise = env.get("reward_noise", 0.0)
+   if not isinstance(noise, float) or noise != 0.0:
+-    reward = reward + noise * jax.random.normal(noise_rng, reward.shape, dtype=jnp.float32)
++    reward = reward + noise_draws["reward_noise"]
+   next_t = state[:, 1] + 1
+   terminal = next_t >= env["horizon"]
+-
+-  keys = jax.random.split(reset_rng, state.shape[0])
+-  reset_s = jax.vmap(lambda k: jax.random.randint(k, (), 0, env["num_states"]))(keys).astype(jnp.int32)
+-  carry_s = jnp.where(terminal, reset_s, next_s)
++  carry_s = jnp.where(terminal, noise_draws["reset_s"], next_s)
+   carry_t = jnp.where(terminal, jnp.zeros_like(next_t), next_t)
+   carry = jnp.stack([carry_s, carry_t], axis=-1)
+   return carry, render(carry, env), reward.astype(jnp.float32), terminal
+ 
+ 
++def step(rng, state, action, env):
++  return step_given_noise(step_noise(rng, env), state, action, env)
++
++
++class Stepper:
++  """env_step_impl for `env` that also exposes the noise/dynamics split of `step`
++  (rollouts that know the protocol hoist all random draws out of their scan)."""
++
++  def __init__(self, env):
++    self.env = env
++
++  def __call__(self, rng, state, action):
++    return step(rng, state, action, self.env)
++
++  def noise(self, rng):
++    return step_noise(rng, self.env)
++
++  def given_noise(self, noise_draws, state, action):
++    return step_given_noise(noise_draws, state, action, self.env)
++
++
+ def q_tables(env, gamma: float = 0.99):
+   """Exact finite-horizon optimal Q/V tables, returned as numpy arrays.
+ 
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -55,19 +55,26 @@
+   # jax.random.categorical(key, logits) == argmax(gumbel(key, logits.shape) + logits):
+   # draw all T gumbel tensors in one batched call before the scan (same bits).
+   gumbels = jax.vmap(lambda k: jax.random.gumbel(k, (obs.shape[0], num_actions), jnp.float32))(step_rngs)
++  # Envs exposing the noise/dynamics split (mdps.Stepper): draw every step's env
++  # noise for the whole rollout in one batched call too (same keys, same bits).
++  hoist_env = hasattr(env_step_impl, "noise") and hasattr(env_step_impl, "given_noise")
++  env_in = jax.vmap(env_step_impl.noise)(step_rngs) if hoist_env else step_rngs
+ 
+   def rollout_step(scan_carry, inp):
+-    step_rng, gumbel_t = inp
++    env_in_t, gumbel_t = inp
+     env_state_t, obs_t, h_t = scan_carry
+     x_t, new_h = compact_agent.cell(p, h_t, obs_t)
+     logits = compact_agent.policy_logits(p, x_t, new_h, num_actions)
+     action = jnp.argmax(gumbel_t + logits, axis=-1).astype(jnp.int32)
+-    new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
++    if hoist_env:
++      new_env_state, next_obs, reward, terminal = env_step_impl.given_noise(env_in_t, env_state_t, action)
++    else:
++      new_env_state, next_obs, reward, terminal = env_step_impl(env_in_t, env_state_t, action)
+     h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
+     return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
+ 
+   (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+-      rollout_step, (env_state, obs, h), (step_rngs, gumbels))
++      rollout_step, (env_state, obs, h), (env_in, gumbels))
+   observations, hs, actions, rewards, terminal = traj
+ 
+   # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get

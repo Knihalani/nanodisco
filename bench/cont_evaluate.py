@@ -2,10 +2,13 @@
 
 Measures reward/step learning curve (deterministic policy), wall-clock, trans/s.
 Usage: python bench/cont_evaluate.py RULE_PKL ENV [n_updates] [batch]
+Opt-in env flags: NANODISCO_COMPILE_ONCE=1 (CB5: rule/env state/rngs as jit
+arguments), NANODISCO_BRAX_LS=<mode> (generalized solver, nanodisco.brax_fast).
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 import pickle
@@ -27,10 +30,18 @@ SLOTS = 128
 MEMVEC = 12
 NUM_PROBES = 16
 HORIZON = 20
+_RUNNERS = {}  # compile-once cache: (env, batch, n_updates, lr, epochs) -> (env, jitted runner)
 
 
-def evaluate(rule, env_name, n_updates=200, batch=256, inner_lr=1e-3, epochs=2, seed=0):
-  env = contenvs.make_env(env_name, batch, horizon=HORIZON)
+def evaluate(rule, env_name, n_updates=200, batch=256, inner_lr=1e-3, epochs=2, seed=0,
+             compile_once=None):
+  if compile_once is None:
+    compile_once = os.environ.get("NANODISCO_COMPILE_ONCE", "0") == "1"
+  ckey = (env_name, batch, n_updates, inner_lr, epochs)
+  if compile_once and ckey in _RUNNERS:
+    env, jrun = _RUNNERS[ckey]
+  else:
+    env, jrun = contenvs.make_env(env_name, batch, horizon=HORIZON), None
   act_dim, obs_dim = env["act_dim"], env["obs_dim"]
   rng = jax.random.PRNGKey(seed)
   rng, k1, kr = jax.random.split(rng, 3)
@@ -54,9 +65,32 @@ def evaluate(rule, env_name, n_updates=200, batch=256, inner_lr=1e-3, epochs=2, 
 
   rngs = jax.random.split(jax.random.PRNGKey(7), n_updates)
   rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
-  scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
-      ap, op, rule, rm, env["step"], env_state, obs, astate, rngs,
-      act_dim, HIDDEN, inner_lr, validation_fn, epochs=epochs, validation_stride=4))
+  if compile_once:
+    # CB5: rule params, env state, obs, agent state and rngs are jit arguments
+    # (not baked-in constants): smaller HLO, and one executable can be reused
+    # across rules / seeds of the same shapes.  Same values, same program.
+    def run(ap, op, rm, rl, es0, o0, h0, rg):
+      def vfn(p):
+        def vstep(carry, step_rng):
+          es, o, hh = carry
+          out_t, new_h = agent_cont.forward(p, hh, o, act_dim)
+          act_rng, env_rng = jax.random.split(step_rng)
+          nes, nobs, rew, term = env["step"](env_rng, es, out_t["mu"])
+          return (nes, nobs, new_h), rew
+        vr = jax.random.split(jax.random.PRNGKey(123), HORIZON)
+        _, rews = jax.lax.scan(vstep, (es0, o0, h0), vr)
+        return jnp.mean(rews)
+      return cont_train.scan_online_inner_updates_cont(
+          ap, op, rl, rm, env["step"], es0, o0, h0, rg,
+          act_dim, HIDDEN, inner_lr, vfn, epochs=epochs, validation_stride=4)
+    if jrun is None:
+      jrun = jax.jit(run)
+      _RUNNERS[ckey] = (env, jrun)
+    scan = lambda ap, op, rm: jrun(ap, op, rm, rule, env_state, obs, astate, rngs)
+  else:
+    scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
+        ap, op, rule, rm, env["step"], env_state, obs, astate, rngs,
+        act_dim, HIDDEN, inner_lr, validation_fn, epochs=epochs, validation_stride=4))
 
   t0 = time.time()
   carry, (vals, losses) = scan(aparams, opt, memory)
@@ -68,7 +102,7 @@ def evaluate(rule, env_name, n_updates=200, batch=256, inner_lr=1e-3, epochs=2, 
   dt = time.time() - t0
   total = n_updates * HORIZON * batch
   v = np.asarray(vals)
-  return {"curve": v, "trans_per_s": total / dt, "wall_time": dt,
+  return {"curve": v, "trans_per_s": total / dt, "wall_time": dt, "losses": np.asarray(losses),
           "compile_time": compile_t, "total_transitions": total}
 
 
@@ -94,7 +128,7 @@ def main():
   v = res["curve"]
   vv = v[~np.isnan(v)]
   print(f"{env_name} | {rule_path}")
-  print(f"trans/s {res['trans_per_s']:,.0f} | wall {res['wall_time']:.1f}s for {res['total_transitions']} transitions")
+  print(f"trans/s {res['trans_per_s']:,.0f} | wall {res['wall_time']:.1f}s for {res['total_transitions']} transitions | compile+first {res['compile_time']:.1f}s")
   print("reward/step curve:", np.array2string(vv, precision=3, max_line_width=140))
   print(f"first={vv[0]:.3f} last={vv[-1]:.3f} max={np.max(vv):.3f}")
   pickle.dump(res, open(f"/tmp/cont_eval_{env_name}.pkl", "wb"))

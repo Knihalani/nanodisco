@@ -7,6 +7,7 @@ the same initial agent.
 """
 from __future__ import annotations
 
+import functools
 import time
 import numpy as np
 import jax
@@ -15,7 +16,8 @@ import jax.numpy as jnp
 from nanodisco import mdps, agent as compact_agent, meta_train
 from nanodisco.core import Adam
 from nanodisco.meta_train import discounted_returns
-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
+from nanodisco.mdp_validate import (zero_hidden_regret_soft_hard, modal_returns,
+                                    make_zero_hidden_regret_soft_hard, make_modal_returns)
 
 
 def make_env(kind, seed, batch=32, num_states=16, num_actions=4, horizon=20, obs_dim=16):
@@ -39,56 +41,141 @@ def make_env(kind, seed, batch=32, num_states=16, num_actions=4, horizon=20, obs
 
 
 def valvec_fn(env, qtab, vtab, num_actions, hidden):
+  # Parameter-independent probe grids, q/v gathers and transition noise are built
+  # here, once, outside the inner-training scan; f only evaluates the agent.
+  soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, num_actions, hidden, stride=4)
+  modal_fn = make_modal_returns(env, num_actions, hidden)
+  v0 = jnp.array(vtab)[:, 0, :]
   def f(p):
-    soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, num_actions, hidden, stride=4)
-    mr = modal_returns(p, env, num_actions, hidden)
-    modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr)
+    soft, hard = soft_hard(p)
+    modal = jnp.mean(v0 - modal_fn(p))
     return jnp.stack([soft, hard, modal])
   return f
 
 
-def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
-                    rule_impl, inner_steps=150, inner_lr=1e-2, seed=0, y_cost=0.0, z_cost=0.0):
+def _split_static(d):
+  """(traced, static): python scalars/None/str stay compile-time constants (they
+  may drive Python control flow, e.g. env["horizon"], rule flags); everything
+  else (arrays, nested pytrees) becomes a jit argument."""
+  if not isinstance(d, dict):
+    return d, ()
+  static = tuple(sorted((k, v) for k, v in d.items()
+                        if v is None or isinstance(v, (bool, int, float, str))))
+  keys = {k for k, _ in static}
+  return {k: v for k, v in d.items() if k not in keys}, static
+
+
+def _join_static(traced, static):
+  return dict(traced) | dict(static) if static else traced
+
+
+@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
+                                             "y_cost", "z_cost", "validation_stride"))
+def _eval_discovered_program(rule_params, rule_memory, agent_params, env_arrays, qtab, vtab, inner_lr, seed,
+                             *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
+                             validation_stride):
+  rule_params = _join_static(rule_params, rule_static)
+  env = _join_static(env_arrays, env_static)
   num_actions = env["num_actions"]
   hidden = int(agent_params["gru_h"]["w"].shape[0])
   batch = env["batch_size"]
 
-  def env_step(rng, state, action):
-    return mdps.step(rng, state, action, env)
+  env_step = mdps.Stepper(env)
   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), (inner_steps, env["horizon"]))
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
   h = compact_agent.initial_state(batch, hidden)
-  finals, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
+  return meta_train.scan_online_inner_updates_adam_curve_vec(
       agent_params, Adam.init(agent_params), rule_params, rule_memory, env_step, es, obs, h,
       rngs, num_actions, hidden, inner_lr, valvec_fn(env, qtab, vtab, num_actions, hidden),
       val_dim=3, y_cost=y_cost, z_cost=z_cost, inner_backprop=False, rule_impl=rule_impl,
+      validation_stride=validation_stride)
+
+
+def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
+                    rule_impl, inner_steps=150, inner_lr=1e-2, seed=0, y_cost=0.0, z_cost=0.0):
+  """Inner-train from agent_params with the discovered rule; returns (val curve, final carry).
+
+  One module-level jitted program per (shapes, rule_impl, inner_steps, static flags): env
+  arrays, qtab/vtab, rule/agent params, inner_lr and seed are arguments, so repeated calls
+  over seeds/envs of the same shape reuse the compiled executable instead of re-tracing and
+  re-compiling a fresh closure every call (compile was ~60% of an evaluation)."""
+  rp, rule_static = _split_static(rule_params)
+  env_arrays, env_static = _split_static(env)
+  finals, vals = _eval_discovered_program(
+      rp, rule_memory, agent_params, env_arrays, jnp.asarray(qtab), jnp.asarray(vtab),
+      jnp.float32(inner_lr), jnp.int32(seed), rule_static=rule_static, env_static=env_static,
+      rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost, z_cost=z_cost,
       validation_stride=10)
   return np.array(vals), finals
 
 
-def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
-  """Tuned REINFORCE with advantage normalization from the same initial agent."""
+@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
+                                             "y_cost", "z_cost", "validation_stride"))
+def _eval_discovered_many_program(rule_params, rule_memories, agent_params, env_arrays, qtabs, vtabs, inner_lr,
+                                  seeds, *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
+                                  validation_stride):
+  def one(mem, env_a, q, v, seed):
+    return _eval_discovered_program.__wrapped__(
+        rule_params, mem, agent_params, env_a, q, v, inner_lr, seed, rule_static=rule_static,
+        env_static=env_static, rule_impl=rule_impl, inner_steps=inner_steps, y_cost=y_cost,
+        z_cost=z_cost, validation_stride=validation_stride)
+  return jax.vmap(one)(rule_memories, env_arrays, qtabs, vtabs, seeds)
+
+
+def eval_discovered_many(rule_params, rule_memories, agent_params, envs, qtabs, vtabs, rule_impl,
+                         inner_steps=150, inner_lr=1e-2, seeds=(0,), y_cost=0.0, z_cost=0.0):
+  """eval_discovered for several independent runs at once (one vmapped program).
+
+  envs/qtabs/vtabs/rule_memories/seeds are per-run lists; all envs must share structure and
+  static fields (same kind, batch, horizon).  Each run is the same computation as a separate
+  eval_discovered call (independent agents, memories and RNG); batching only changes float
+  summation order.  Many short B32 runs become one wide launch, which is what a GPU needs.
+  Returns (vals[n_runs, inner_steps, 3], finals with a leading run axis)."""
+  split = [_split_static(e) for e in envs]
+  env_static = split[0][1]
+  if any(st != env_static for _, st in split):
+    raise ValueError("eval_discovered_many: envs differ in static fields; group runs by kind/shape")
+  stack = lambda xs: jax.tree.map(lambda *a: jnp.stack([jnp.asarray(x) for x in a]), *xs)
+  rp, rule_static = _split_static(rule_params)
+  finals, vals = _eval_discovered_many_program(
+      rp, stack(rule_memories), agent_params, stack([e for e, _ in split]),
+      jnp.stack([jnp.asarray(q) for q in qtabs]), jnp.stack([jnp.asarray(v) for v in vtabs]),
+      jnp.float32(inner_lr), jnp.asarray(seeds, dtype=jnp.int32), rule_static=rule_static,
+      env_static=env_static, rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost,
+      z_cost=z_cost, validation_stride=10)
+  return np.array(vals), finals
+
+
+@functools.partial(jax.jit, static_argnames=("env_static", "inner_steps"))
+def _eval_pg_program(agent_params, env_arrays, qtab, vtab, lr, seed, *, env_static, inner_steps):
+  env = _join_static(env_arrays, env_static)
   num_actions = env["num_actions"]
   hidden = int(agent_params["gru_h"]["w"].shape[0])
   batch = env["batch_size"]
-
-  def env_step(rng, state, action):
-    return mdps.step(rng, state, action, env)
+  env_step = mdps.Stepper(env)
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
   h = compact_agent.initial_state(batch, hidden)
   vf = valvec_fn(env, qtab, vtab, num_actions, hidden)
+  val_rows = list(range(0, inner_steps, 10)) + [inner_steps - 1]
 
-  def train_step(carry, rng):
+  def train_step(carry, inp):
     p, opt, es, obs, h = carry
+    rng, i = inp
+    ks = jax.random.split(rng, env["horizon"])
+    # Same keys as before, drawn before the rollout scan: categorical(k, logits) ==
+    # argmax(gumbel(k, (B,A)) + logits), and the env step consumes the same k.
+    gumbels = jax.vmap(lambda k: jax.random.gumbel(k, (batch, num_actions), jnp.float32))(ks)
+    noise = jax.vmap(env_step.noise)(ks)
     def loss_fn(p):
-      def step(c, k):
+      def step(c, inp):
         es, obs, h = c
+        g_t, n_t = inp
         out, nh = compact_agent.forward(p, h, obs, num_actions)
-        act = jax.random.categorical(k, out["logits"], axis=-1).astype(jnp.int32)
-        es2, obs2, r, term = env_step(k, es, act)
+        act = jnp.argmax(g_t + out["logits"], axis=-1).astype(jnp.int32)
+        es2, obs2, r, term = env_step.given_noise(n_t, es, act)
         nh = jnp.where(term[:, None], jnp.zeros_like(nh), nh)
         return (es2, obs2, nh), (out, act, r, term)
-      (es2, obs2, h2), traj = jax.lax.scan(step, (es, obs, h), jax.random.split(rng, env["horizon"]))
+      (es2, obs2, h2), traj = jax.lax.scan(step, (es, obs, h), (gumbels, noise))
       outs, acts, r, term = traj
       rets = discounted_returns(r, term)
       logp = jax.nn.log_softmax(outs["logits"], axis=-1)
@@ -98,16 +185,26 @@ def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
       return -jnp.mean(chosen * jax.lax.stop_gradient(adv)), (es2, obs2, h2)
     (loss, (es2, obs2, h2)), g = jax.value_and_grad(loss_fn, has_aux=True)(p)
     p, opt = Adam.update(p, g, opt, lr=lr)
-    return (p, opt, es2, obs2, h2), p
-  scan_eval = jax.jit(lambda carry, rngs: jax.lax.scan(train_step, carry, rngs))
+    # validation rows (steps 0,10,20,... and the final step) evaluated inline, instead of
+    # stacking every step's parameters and validating the selected rows afterwards
+    do_val = functools.reduce(jnp.logical_or, [i == k for k in val_rows])
+    val = jax.lax.cond(do_val, vf, lambda q: jnp.full((3,), jnp.nan, jnp.float32), p)
+    return (p, opt, es2, obs2, h2), val
   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), inner_steps)
   carry = (agent_params, Adam.init(agent_params), es, obs, h)
-  carry, ps = scan_eval(carry, rngs)
-  rows = []
-  for i in range(0, inner_steps, 10):
-    rows.append(np.array(vf(jax.tree.map(lambda x: x[i], ps))))
-  rows.append(np.array(vf(jax.tree.map(lambda x: x[-1], ps))))
-  return np.array(rows)
+  carry, vals = jax.lax.scan(train_step, carry, (rngs, jnp.arange(inner_steps)))
+  return vals[jnp.asarray(val_rows, dtype=jnp.int32)]
+
+
+def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
+  """Tuned REINFORCE with advantage normalization from the same initial agent.
+
+  Compiled once per (shapes, inner_steps); env arrays, lr and seed are arguments.
+  Validation of the checkpoint rows runs inside the same program (was eager op-by-op)."""
+  env_arrays, env_static = _split_static(env)
+  return np.array(_eval_pg_program(agent_params, env_arrays, jnp.asarray(qtab), jnp.asarray(vtab),
+                                   jnp.float32(lr), jnp.int32(seed), env_static=env_static,
+                                   inner_steps=int(inner_steps)))
 
 
 

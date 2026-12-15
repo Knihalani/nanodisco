@@ -1,0 +1,76 @@
+From 9f669b8c6e88f3c6616200a90efeef1cd537217b Mon Sep 17 00:00:00 2001
+From: int <int@localhost>
+Date: Mon, 14 Dec 2026 22:43:27 +0000
+Subject: [PATCH 06/19] INT L2: LL2/P5_C10a_eval_pg.diff [exact]
+
+---
+ nanodisco/discovery/evaluate.py | 34 ++++++++++++++++++++-------------
+ 1 file changed, 21 insertions(+), 13 deletions(-)
+
+diff --git a/nanodisco/discovery/evaluate.py b/nanodisco/discovery/evaluate.py
+index c9dcb02..be00dfd 100644
+--- a/nanodisco/discovery/evaluate.py
++++ b/nanodisco/discovery/evaluate.py
+@@ -152,24 +152,30 @@ def _eval_pg_program(agent_params, env_arrays, qtab, vtab, lr, seed, *, env_stat
+   num_actions = env["num_actions"]
+   hidden = int(agent_params["gru_h"]["w"].shape[0])
+   batch = env["batch_size"]
+-
+-  def env_step(rng, state, action):
+-    return mdps.step(rng, state, action, env)
++  env_step = mdps.Stepper(env)
+   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
+   h = compact_agent.initial_state(batch, hidden)
+   vf = valvec_fn(env, qtab, vtab, num_actions, hidden)
++  val_rows = list(range(0, inner_steps, 10)) + [inner_steps - 1]
+ 
+-  def train_step(carry, rng):
++  def train_step(carry, inp):
+     p, opt, es, obs, h = carry
++    rng, i = inp
++    ks = jax.random.split(rng, env["horizon"])
++    # Same keys as before, drawn before the rollout scan: categorical(k, logits) ==
++    # argmax(gumbel(k, (B,A)) + logits), and the env step consumes the same k.
++    gumbels = jax.vmap(lambda k: jax.random.gumbel(k, (batch, num_actions), jnp.float32))(ks)
++    noise = jax.vmap(env_step.noise)(ks)
+     def loss_fn(p):
+-      def step(c, k):
++      def step(c, inp):
+         es, obs, h = c
++        g_t, n_t = inp
+         out, nh = compact_agent.forward(p, h, obs, num_actions)
+-        act = jax.random.categorical(k, out["logits"], axis=-1).astype(jnp.int32)
+-        es2, obs2, r, term = env_step(k, es, act)
++        act = jnp.argmax(g_t + out["logits"], axis=-1).astype(jnp.int32)
++        es2, obs2, r, term = env_step.given_noise(n_t, es, act)
+         nh = jnp.where(term[:, None], jnp.zeros_like(nh), nh)
+         return (es2, obs2, nh), (out, act, r, term)
+-      (es2, obs2, h2), traj = jax.lax.scan(step, (es, obs, h), jax.random.split(rng, env["horizon"]))
++      (es2, obs2, h2), traj = jax.lax.scan(step, (es, obs, h), (gumbels, noise))
+       outs, acts, r, term = traj
+       rets = discounted_returns(r, term)
+       logp = jax.nn.log_softmax(outs["logits"], axis=-1)
+@@ -179,13 +185,15 @@ def _eval_pg_program(agent_params, env_arrays, qtab, vtab, lr, seed, *, env_stat
+       return -jnp.mean(chosen * jax.lax.stop_gradient(adv)), (es2, obs2, h2)
+     (loss, (es2, obs2, h2)), g = jax.value_and_grad(loss_fn, has_aux=True)(p)
+     p, opt = Adam.update(p, g, opt, lr=lr)
+-    return (p, opt, es2, obs2, h2), p
++    # validation rows (steps 0,10,20,... and the final step) evaluated inline, instead of
++    # stacking every step's parameters and validating the selected rows afterwards
++    do_val = functools.reduce(jnp.logical_or, [i == k for k in val_rows])
++    val = jax.lax.cond(do_val, vf, lambda q: jnp.full((3,), jnp.nan, jnp.float32), p)
++    return (p, opt, es2, obs2, h2), val
+   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), inner_steps)
+   carry = (agent_params, Adam.init(agent_params), es, obs, h)
+-  carry, ps = jax.lax.scan(train_step, carry, rngs)
+-  # validation rows at steps 0,10,20,... and the final step, in the same program
+-  idx = jnp.asarray(list(range(0, inner_steps, 10)) + [inner_steps - 1], dtype=jnp.int32)
+-  return jax.lax.map(vf, jax.tree.map(lambda x: x[idx], ps))
++  carry, vals = jax.lax.scan(train_step, carry, (rngs, jnp.arange(inner_steps)))
++  return vals[jnp.asarray(val_rows, dtype=jnp.int32)]
+ 
+ 
+ def eval_pg(agent_params, env, qtab, vtab, inner_steps=150, lr=1e-2, seed=0):
+-- 
+2.43.0
+

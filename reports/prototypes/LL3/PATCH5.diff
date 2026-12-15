@@ -1,0 +1,32 @@
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -10,6 +10,7 @@
+ """
+ from __future__ import annotations
+ 
++import os
+ import time
+ import pickle
+ import numpy as np
+@@ -527,10 +528,17 @@
+     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
+     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
+     vci = catch_val_inputs if include_catch else None
+-    cd = _dispatch_single(jnp.array(mean, dtype=jnp.float32), val_envs, vci, pixel_val_inputs)
+-    ed = _dispatch_single(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, vci, pixel_val_inputs)
+-    center_fg = np.array([float(o) for o in jax.device_get(cd)])
+-    elite_fg = np.array([float(o) for o in jax.device_get(ed)])
++    if os.environ.get("ND_PAIR_EVAL", "0") == "1":
++      # ROUNDING-class: center and elite as one pop-2 batch (half the kernel
++      # launches of two single evals); values may differ from the single-eval
++      # program by ~1 ulp.
++      ce = popfitness_by_group(jnp.array(np.stack([mean, x[order[0]]]), dtype=jnp.float32), val_envs, vci, pixel_val_inputs)
++      center_fg, elite_fg = ce[:, 0], ce[:, 1]
++    else:
++      cd = _dispatch_single(jnp.array(mean, dtype=jnp.float32), val_envs, vci, pixel_val_inputs)
++      ed = _dispatch_single(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, vci, pixel_val_inputs)
++      center_fg = np.array([float(o) for o in jax.device_get(cd)])
++      elite_fg = np.array([float(o) for o in jax.device_get(ed)])
+     uw = np.full(nterms, 1.0 / nterms)
+     center = float(combine(center_fg, uw)); elite = float(combine(elite_fg, uw))
+     mean_val_fg = center_fg

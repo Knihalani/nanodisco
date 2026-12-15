@@ -1,0 +1,209 @@
+diff --git a/nanodisco/rule_episodic.py b/nanodisco/rule_episodic.py
+index b57eae6..b27c6e3 100644
+--- a/nanodisco/rule_episodic.py
++++ b/nanodisco/rule_episodic.py
+@@ -172,6 +172,21 @@ WRITE_KEY_GATHER = _os.environ.get("ND_WRITE_KEY_GATHER", "1") == "1"
+ TOP2_NOSORT = _os.environ.get("ND_TOP2_NOSORT", "1") == "1"
+ PI_BLOCK = _os.environ.get("ND_PI_BLOCK", "1") == "1"
+ TEMP_IN_QUERY = _os.environ.get("ND_TEMP_IN_QUERY", "1") == "1"
++# ND_SINGLE_READ: derive the post-write read from the pre-write pass: one (B,M,Q)
++# max/exp pass and one AV GEMM instead of two (the T overwritten slots are a rank-T
++# log-sum-exp term).  Needs steps < slots (else the two-read path is used).
++#  "1" = lazy decay as a constant softmax shift: log(d*m+eps) ~= log(d) + log(m+eps).
++#        Per-slot relative weight error <= (1-d)*eps/(d*m), so float-rounding class
++#        while the minimum live mass m stays >> 1e-6 (logged in the rule output as
++#        "sr_min_live_mass" / "sr_rel_err_bound"; v11exp at M=1024: m_min ~0.027,
++#        bound ~1.4e-6).  -20% FLOPs, -5..7% bytes.
++#  "2" = exact per-slot mass ratio (rounding class unconditionally) but one extra
++#        (B,M,V) operand and AV GEMM; more bytes than the default path on CPU.
++# Default off.
++SINGLE_READ = int(_os.environ.get("ND_SINGLE_READ", "0") or 0)
++# ND_GLUE_BLOCK: block-decompose the val_in GEMM instead of materializing its
++# (T,B,529) concat (exact up to summation order).  Default off.
++GLUE_BLOCK = _os.environ.get("ND_GLUE_BLOCK", "0") == "1"
+
+
+ def _softmax_read(sim, temp, logmass, vals):
+@@ -206,6 +221,54 @@ def _softmax_read_mq(simT, logmass, vals):
+   return val, 1.0 / z
+
+
++def _single_read_pre(simT, logmass, is_w, ratio, vals):
++  """Pre-write pass shared by both reads (ND_SINGLE_READ).
++
++  simT: (B,M,Q) temp-folded similarities; logmass: (B,M) log(m+1e-6) before the
++  write; is_w: (B,M) slots about to be overwritten; ratio: (B,M) per-slot factor
++  exp(log(decay*m+1e-6) - log(m+1e-6)) (or None for the constant-shift variant).
++  The overwritten slots are masked out of the big pass (their pre-write scores are
++  re-added as a rank-T term), so the surviving-slot max `su` is attained and both
++  the old and the new surviving sums are well scaled (ratio >= decay).
++  Returns su (B,Q), num_old_u (B,Q,V), z_old_u (B,Q), num_new_u, z_new_u,
++  wmax_new_u (max surviving post-write weight; the last three None for the
++  constant-shift variant, where they are decay * the old ones and decay).  Sums over slots are reductions
++  fused with the exp pass rather than extra GEMM columns, so no (B,M,V+1) concat.
++  """
++  lm_u = jnp.where(is_w, -1e30, logmass)
++  scores = simT + lm_u[:, :, None]
++  su = jnp.max(scores, axis=1)  # (B,Q)
++  e = jnp.exp(scores - su[:, None, :])
++  v32 = vals.astype(jnp.float32)
++  num_o = jnp.einsum("bmq,bmv->bqv", e, v32)
++  z_o = jnp.sum(e, axis=1)
++  if ratio is None:
++    return su, num_o, z_o, None, None, None
++  num_n = jnp.einsum("bmq,bmv->bqv", e, ratio[..., None] * v32)
++  er = e * ratio[:, :, None]
++  z_n = jnp.sum(er, axis=1)
++  # max surviving post-write weight (relative to su) for max-attention conf
++  wmax_n = jnp.max(er, axis=1)
++  return su, num_o, z_o, num_n, z_n, wmax_n
++
++
++def _single_read_combine(su, num_u, z_u, sw, vw, wmax_u=1.0):
++  """softmax read = surviving-slot partial sums (shift su) + T explicit rows.
++
++  su (B,Q); num_u (B,Q,V); z_u (B,Q); sw (B,T,Q) scores of the explicit rows;
++  vw (B,T,V); wmax_u: max surviving weight relative to su (1 for the pre-write
++  read, where su is attained; < 1 after decay).  Log-sum-exp merge with the
++  common shift c = max(su, max_t sw); conf = max attention = max weight / z.
++  """
++  c = jnp.maximum(su, jnp.max(sw, axis=1))
++  a = jnp.exp(su - c)
++  ew = jnp.exp(sw - c[:, None, :])
++  num = num_u * a[..., None] + jnp.einsum("btq,btv->bqv", ew, vw.astype(jnp.float32))
++  z = (z_u * a + jnp.sum(ew, axis=1))[..., None]
++  wmax = jnp.maximum(wmax_u * a, jnp.max(ew, axis=1))[..., None]
++  return num / z, wmax / z
++
++
+ def _bm_to_tb(x, t, a):
+   b = x.shape[0]
+   return jnp.transpose(x.reshape(b, t, a, -1), (1, 0, 2, 3))
+@@ -422,10 +485,28 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     n_act = query.shape[2]
+     qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)
+     # temp folded into the (B,Q,K) query instead of scaling the (B,Q,M) scores.
+-    qtemp = None if (TEMP_IN_QUERY or SIM_SCATTER) else temp
++    single_read = bool(SINGLE_READ) and steps < slots
++    qtemp = None if (TEMP_IN_QUERY or SIM_SCATTER or single_read) else temp
+     if qtemp is None:
+       qb = qb * temp
+-    if SIM_SCATTER:
++    if single_read:
++      # ND_SINGLE_READ: one (B,M,Q) pass over the slots that survive the write.
++      sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)  # (B,M,Q)
++      _m32 = slot_mass.astype(jnp.float32)
++      _lm = jnp.log(_m32 + 1e-6)
++      _pos_sr = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots  # (B,T)
++      _is_w = ((jnp.arange(slots, dtype=jnp.int32)[None, :] - memory["ptr"][:, None]) % slots) < steps
++      if SINGLE_READ == 2:
++        _dm = (decay * _m32).astype(slot_mass.dtype).astype(jnp.float32)
++        _ratio = jnp.exp(jnp.log(_dm + 1e-6) - _lm)
++      else:
++        _ratio = None
++      _su, _no, _zo, _nn, _zn, _wn = _single_read_pre(sim_old, _lm, _is_w, _ratio, slot_val)
++      # pre-write scores/values of the overwritten rows (rank-T term)
++      _sw_old = jnp.take_along_axis(sim_old, _pos_sr[:, :, None], axis=1) + jnp.take_along_axis(_lm, _pos_sr, axis=1)[:, :, None]
++      _vw_old = jnp.take_along_axis(slot_val, _pos_sr[:, :, None], axis=1)
++      _ro, _co = _single_read_combine(_su, _no, _zo, _sw_old, _vw_old)
++    elif SIM_SCATTER:
+       sim_old = jnp.einsum("bmk,bqk->bmq", slot_key.astype(jnp.float32), qb)  # (B,M,Q)
+       _ro, _co = _softmax_read_mq(sim_old, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), slot_val)
+     else:
+@@ -483,7 +564,38 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+         current_scalar, mean_scalar, policy_scalar, max_scalar,
+         next_policy_scalar, next_max_scalar, conf_scalar, next_realized_scalar * live[..., 0]], axis=-1)
+     value_inputs.append(scalar_stats)
+-  write_val = jnp.tanh(dense(jnp.concatenate(value_inputs, axis=-1), params["val_in"]))
++  sk_dim = state_key.shape[-1]
++  if GLUE_BLOCK and len(value_inputs) == 12 and width == rank + latent + sk_dim + 9 + 7 * value_dim:
++    # Block-decomposed val_in.  The next-step inputs are time shifts of current-step
++    # ones: next_state_key = state_key[t+1], next_prior = policy_current[t+1],
++    # realized_next = current_prior[t+1], max_next = max_current[t+1] (all * live[t],
++    # zero at t=T-1).  shift(X) @ W == shift(X @ W), so one GEMM over the current
++    # pieces with [W_cur | W_next] output blocks replaces the (T,B,529) concat and the
++    # four shifted copies (incl. the (T,B,A,V) next_values pad).  Exact up to
++    # summation order.
++    wv_in, bv_in = params["val_in"]["w"], params["val_in"]["b"]
++    V = value_dim
++    o_r, o_z, o_rew = 0, rank, rank + latent
++    o_nsk = o_rew + 1
++    o_cp = o_nsk + sk_dim
++    o_np, o_rn, o_mn, o_mc, o_pc, o_xc, o_st = (o_cp + V, o_cp + 2 * V, o_cp + 3 * V, o_cp + 4 * V,
++                                                o_cp + 5 * V, o_cp + 6 * V, o_cp + 7 * V)
++    # input rows: [current_prior, policy_current, max_current, state_key, mean_current, r, z_taken, rew, stats]
++    w_cur = jnp.concatenate([wv_in[o_cp:o_cp + V], wv_in[o_pc:o_pc + V], wv_in[o_xc:o_xc + V],
++                             jnp.zeros((sk_dim, wv_in.shape[1]), jnp.float32), wv_in[o_mc:o_mc + V],
++                             wv_in[o_r:o_r + rank], wv_in[o_z:o_z + latent], wv_in[o_rew:o_rew + 1],
++                             wv_in[o_st:o_st + 8]], axis=0)
++    n_tail = V + rank + latent + 1 + 8
++    w_nxt = jnp.concatenate([wv_in[o_rn:o_rn + V], wv_in[o_np:o_np + V], wv_in[o_mn:o_mn + V],
++                             wv_in[o_nsk:o_nsk + sk_dim], jnp.zeros((n_tail, wv_in.shape[1]), jnp.float32)], axis=0)
++    x_cur = jnp.concatenate([current_prior, policy_current, max_current, state_key, mean_current,
++                             value_inputs[0], value_inputs[1], value_inputs[2], value_inputs[11]], axis=-1)
++    hv = jnp.einsum("...i,io->...o", x_cur, jnp.concatenate([w_cur, w_nxt], axis=-1))
++    ho = wv_in.shape[1]
++    h_next = jnp.concatenate([hv[1:, ..., ho:], jnp.zeros_like(hv[:1, ..., ho:])], axis=0) * live
++    write_val = jnp.tanh(hv[..., :ho] + h_next + bv_in)
++  else:
++    write_val = jnp.tanh(dense(jnp.concatenate(value_inputs, axis=-1), params["val_in"]))
+
+   pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots  # (B,T) circular
+   flat_batch = jnp.arange(batch, dtype=jnp.int32)[:, None]  # (B,1)
+@@ -546,7 +658,17 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     # slot m was written at rollout step (m - ptr) mod M iff that is < steps
+     # (positions are distinct because steps <= slots).
+     wk_b = jnp.transpose(write_key, (1, 0, 2)).astype(slot_key.dtype).astype(jnp.float32)
+-  if shared_qk and SIM_SCATTER:
++  if shared_qk and single_read:
++    sim_wT = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q)
++    _wm_b = wm.reshape(batch, steps).astype(jnp.float32)  # (B,T) mass as stored
++    _sw_new = sim_wT + jnp.log(_wm_b + 1e-6)[:, :, None]
++    _vw_new = wv.reshape(batch, steps, value_dim)  # rows as stored
++    if _ratio is None:  # constant shift: surviving sums scale by decay
++      _rn, _cn = _single_read_combine(_su, decay * _no, decay * _zo, _sw_new, _vw_new, decay)
++    else:
++      _rn, _cn = _single_read_combine(_su, _nn, _zn, _sw_new, _vw_new, _wn)
++    retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
++  elif shared_qk and SIM_SCATTER:
+     # Patch the written rows of the (dead after the first read) similarity buffer
+     # in place: B*T rows of T*A floats instead of a full (B,M,Q) select pass.
+     sim_wT = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q)
+@@ -600,7 +722,22 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     w_af_big = jnp.concatenate([w_af, w_mem_col, w_vsn_col], axis=-1)
+     hr = jnp.einsum("...i,io->...o", r, jnp.concatenate([w_rb, w_t, w_nt], axis=-1))  # (T,B,3R)
+     h_rb, h_t, h_nt = hr[..., :rank], hr[..., rank:2 * rank], hr[..., 2 * rank:]
+-    ha = jnp.einsum("...i,io->...o", action_feat, w_af_big)  # (T,B,A,R+2)
++    if GLUE_BLOCK and shared_qk:
++      # Block-decomposed action-feature GEMM: the retrieved_old/new rows (2V of the
++      # 205) contract in their native batch-major (B,T*A,V) layout, so neither the
++      # (T,B,A,205) concat nor the (T,B,A,V) transpose of retrieved_new is built;
++      # only the (B,T*A,R+2) partial result is transposed.  conf rows are scalars.
++      # Exact up to summation order.
++      n_small = o_ro
++      af_small = jnp.concatenate([probs[..., None], scaled[..., None], taken[..., None],
++                                  agent_out["z"], key_source], axis=-1)
++      assert af_small.shape[-1] == n_small
++      h_ret = (jnp.einsum("bqv,vo->bqo", _ro, w_af_big[o_ro:o_ro + value_dim])
++               + jnp.einsum("bqv,vo->bqo", _rn, w_af_big[o_ro + value_dim:o_ro + 2 * value_dim]))
++      ha = (jnp.einsum("...i,io->...o", af_small, w_af_big[:n_small]) + _bm_to_tb(h_ret, steps, n_act)
++            + conf_old * w_af_big[o_ro + 2 * value_dim] + conf_new * w_af_big[o_ro + 2 * value_dim + 1])
++    else:
++      ha = jnp.einsum("...i,io->...o", action_feat, w_af_big)  # (T,B,A,R+2)
+     credit_h = jnp.where(taken[..., None] > 0, (h_rb + h_t)[..., None, :], (h_rb + h_nt)[..., None, :])
+     pi_h = jax.nn.relu(credit_h + ha[..., :rank] + params["pi_in"]["b"])
+     val_score_new = ha[..., rank + 1] + vr["b"][0]
+@@ -675,6 +812,13 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+          "retrieved_old": retrieved_old, "retrieved_new": retrieved_new,
+          "conf_old": conf_old, "conf_new": conf_new, "val_score": val_score, "val_score_new": val_score_new,
+          "write_val": write_val, "write_key": write_key}
++  if shared_qk and single_read:
++    # ND_SINGLE_READ diagnostics (dead code unless consumed): smallest positive
++    # pre-write mass among surviving slots and the implied relative-weight error
++    # bound of the constant-shift variant.
++    _live_m = jnp.where(_is_w | (_m32 <= 0), jnp.inf, _m32)
++    out["sr_min_live_mass"] = jnp.min(_live_m, axis=-1)
++    out["sr_rel_err_bound"] = (1.0 - decay) * 1e-6 / (decay * out["sr_min_live_mass"])
+
+   if vec_memory.ndim == 1:
+     mem_in = jnp.mean(x, axis=(0, 1))

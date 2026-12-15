@@ -1,53 +1,88 @@
-"""CPU-runnable performance gate for throughput optimization work.
+"""CPU-runnable throughput + quality gate for the discrete and continuous inner loops.
 
-Measures transitions/sec for both the discrete and continuous inner loops on
-fixed small workloads, plus deterministic quality fingerprints (first-step loss
-values and post-N-step parameter checksums) that must stay within tolerance of
-the recorded baseline.  Prints a machine-readable verdict line:
+Usage:
+  python bench/perf_gate.py --write-baseline   # record reports/throughput_baseline.json
+  python bench/perf_gate.py                    # compare against the baseline
+  python bench/perf_gate.py --quick            # fewer timing repeats
+  python bench/perf_gate.py --quality-only     # fingerprint check only, no timing
 
-  PERF_GATE verdict=PASS disc_mult=1.00 cont_mult=1.00 quality=OK
+Needs no GPU and no Brax: discrete uses the procedural "det" MDP, continuous uses
+procedural cbandit/cmemory tasks with shipped artifacts.
 
-Usage: python bench/perf_gate.py [--write-baseline]
-Baseline numbers live in reports/throughput_baseline.json.
-Cloud agents without GPUs: run with JAX_PLATFORMS=cpu (works everywhere).
+Quality check: inner-learning validation curves and mean inner losses are
+compared with the baseline (rel tol 5e-3, abs 1e-3).  Reordered float math
+changes low bits, so exact equality is not required, but a curve that moves
+beyond tolerance fails.  Throughput: transitions/s per workload; the speedup is
+reported vs the baseline's best-of-N time.  Baseline numbers are only
+comparable when taken on the same machine; the verdict also prints a
+`ref_probe` (fixed matmul GFLOP/s) so cross-machine drift is visible.
+
+Last line is machine readable:  PERF_GATE verdict=PASS|FAIL quality=... speedup_discrete=... speedup_cont=...
 """
 from __future__ import annotations
 
-import sys, os, time, json, pickle
+import argparse
+import json
+import os
+import pickle
+import sys
+import time
+
+os.environ.setdefault("JAX_PLATFORMS", "cpu")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
 import numpy as np
 import jax
 import jax.numpy as jnp
 
-sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
-import nanodisco.compilecache as _cc
-_cc.enable()
+from nanodisco import mdps, agent as dagent, rule_episodic, meta_train
+from nanodisco import contmdps, agent_cont, rule_cont, cont_train
+from nanodisco.core import Adam
+from nanodisco.discovery.evaluate import make_env as make_discrete_env
 
-BASELINE_PATH = os.path.join(os.path.dirname(__file__), "..", "reports", "throughput_baseline.json")
+BASELINE = os.path.join(ROOT, "reports", "throughput_baseline.json")
+RTOL, ATOL = 5e-3, 1e-3
 
 
-def bench_discrete():
-  from nanodisco import mdps, agent as compact_agent, rule_episodic, meta_train
-  from nanodisco.core import Adam
-  from nanodisco.discovery.evaluate import make_env
+def _best_time(fn, repeats):
+  out = fn()
+  jax.block_until_ready(out)  # compile + warm
+  if repeats == 0:
+    return float("nan"), out
+  ts = []
+  for _ in range(repeats):
+    t0 = time.perf_counter()
+    out = fn()
+    jax.block_until_ready(out)
+    ts.append(time.perf_counter() - t0)
+  return min(ts), out
 
-  rp = pickle.load(open("artifacts/nanodisco_rule_v11exp.pkl", "rb"))
-  if isinstance(rp, dict) and "rule" in rp:
-    rp = rp["rule"]
-  batch, inner_steps = 64, 20
-  env = make_env("det", 50001, batch=batch)
+
+def ref_probe():
+  a = jnp.ones((512, 512), jnp.float32)
+  f = jax.jit(lambda x: x @ x @ x)
+  f(a).block_until_ready()
+  t0 = time.perf_counter()
+  for _ in range(10):
+    f(a).block_until_ready()
+  dt = (time.perf_counter() - t0) / 10
+  return 2 * 2 * 512 ** 3 / dt / 1e9
+
+
+def build_discrete(batch=64, inner_steps=4):
+  """Returns (jitted fn, args tuple, transitions per call)."""
+  d = pickle.load(open(os.path.join(ROOT, "artifacts/nanodisco_rule_v1.pkl"), "rb"))
+  rp, agent = d["rule"], d["agents"]["default"]
+  mc = dict(d.get("memconfig", {"value_dim": 64, "slots": 512}))
+  env = make_discrete_env("det", 50001, batch=batch)
   num_actions, horizon = env["num_actions"], env["horizon"]
-  hidden = 64
-  rng = jax.random.PRNGKey(0)
-  agent = compact_agent.init_params(rng, env["obs_dim"], num_actions, hidden=hidden) if hasattr(compact_agent, "init_params") else None
-  if agent is None:
-    raise RuntimeError("agent init not found")
-
-  def env_step(rng, state, action):
-    return mdps.step(rng, state, action, env)
-
+  hidden = int(agent["gru_h"]["w"].shape[0])
+  env_step = mdps.Stepper(env)
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000), env)
-  h = compact_agent.initial_state(batch, hidden)
-  mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64, value_dim=64, slots=512)
+  h = dagent.initial_state(batch, hidden)
+  mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
+                                     value_dim=mc.get("value_dim", 64), slots=mc.get("slots", 512))
   rngs = jax.random.split(jax.random.PRNGKey(42000), (inner_steps, horizon))
   vf = lambda p: jnp.zeros((1,))
   scan = jax.jit(lambda carry, rr: meta_train.scan_online_inner_updates_adam_curve_vec(
@@ -55,83 +90,146 @@ def bench_discrete():
       num_actions, hidden, 1e-2, vf, val_dim=1, y_cost=0.0, z_cost=0.0,
       inner_backprop=False, rule_impl=rule_episodic, validation_stride=inner_steps + 1))
   carry = (agent, Adam.init(agent), mem, es, obs, h)
-  out = scan(carry, rngs)  # compile
-  jax.block_until_ready(out)
-  ts = []
-  for _ in range(3):
-    t0 = time.time()
-    out = scan(carry, rngs)
-    jax.block_until_ready(out)
-    ts.append(time.time() - t0)
-  dt = min(ts)
-  total = inner_steps * horizon * batch
-  tps = total / dt
-  # quality fingerprint: checksum of trained params
-  flat = jnp.concatenate([jnp.ravel(x) for x in jax.tree.leaves(out[0][0] if isinstance(out[0], tuple) else out[0])[:8]])
-  fp = float(jnp.sum(jnp.abs(flat[:2000])))
-  return {"tps": tps, "fingerprint": fp}
+  return scan, (carry, rngs), inner_steps * horizon * batch
 
 
-def bench_continuous():
-  from nanodisco import contenvs, cont_train, rule_cont, agent_cont
-  from nanodisco.cont_train import Adam
-  HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 32, 64, 128, 12, 64, 20
-  rparams = pickle.load(open("artifacts/contsup_final.pkl", "rb"))
-  if isinstance(rparams, dict) and "rule" in rparams:
-    rparams = rparams["rule"]
-  batch, inner_steps = 32, 12
-  env = contenvs.make_env("halfcheetah", batch=batch, horizon=HORIZON)
-  obs_dim, act_d = env["obs_dim"], env["act_dim"]
-  k1, k2 = jax.random.split(jax.random.PRNGKey(0))
-  aparams = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NUM_PROBES, hidden=HIDDEN, latent=LATENT, rank=8, key_dim=KEY_DIM)
-  memory = rule_cont.initial_memory(MEMVEC, batch, key_dim=64, value_dim=VALUE_DIM, slots=SLOTS)
-  opt = Adam.init(aparams)
-  env_state, obs = env["reset"](k2)
-  astate = agent_cont.initial_state(batch, HIDDEN)
-  rngs = jax.random.split(jax.random.PRNGKey(7), inner_steps)
-  rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
-  scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
-      ap, op, rparams, rm, env["step"], env_state, obs, astate, rngs,
-      act_d, HIDDEN, 1e-3, lambda p: jnp.asarray(0.0), epochs=2, validation_stride=inner_steps + 1, y_cost=0.0, z_cost=0.0))
-  carry = scan(aparams, opt, memory)
-  jax.block_until_ready(carry)
-  ts = []
-  for _ in range(3):
-    t0 = time.time()
-    carry = scan(aparams, opt, memory)
-    jax.block_until_ready(carry)
-    ts.append(time.time() - t0)
-  dt = min(ts)
-  total = inner_steps * HORIZON * batch
-  tps = total / dt
-  flat = jnp.concatenate([jnp.ravel(x) for x in jax.tree.leaves(carry[0][0])[:6]])
-  fp = float(jnp.sum(jnp.abs(flat[:2000])))
-  return {"tps": tps, "fingerprint": fp}
+def discrete(repeats, batch=64):
+  scan, (carry, rngs), ntrans = build_discrete(batch=batch)
+  t0 = time.perf_counter()
+  best, out = _best_time(lambda: scan(carry, rngs), repeats)
+  total = time.perf_counter() - t0
+  final, val = out
+  # fingerprint: validation vector + final param/memory norms
+  fp = {"val": np.nan_to_num(np.asarray(val)).ravel().tolist(),
+        "leaf_norms": [float(jnp.linalg.norm(x.astype(jnp.float32))) for x in jax.tree.leaves(final[0])],
+        "param_norm": float(jnp.sqrt(sum(jnp.sum(x ** 2) for x in jax.tree.leaves(final[0])))),
+        "mem_norm": float(jnp.sqrt(sum(jnp.sum(x.astype(jnp.float32) ** 2) for x in jax.tree.leaves(final[5]))))}
+  return {"tps": ntrans / best, "best_s": best, "wall_incl_compile_s": total}, fp
+
+
+def load_cont_rule():
+  art = pickle.load(open(os.path.join(ROOT, "artifacts/contbptt_final.pkl"), "rb"))
+  rp = dict(art.get("rule", art.get("best", art)))
+  rp.setdefault("kernel_tau", jnp.asarray(-1.2, jnp.float32))
+  for k in ("_contrast_dir", "_dirscale"):
+    if k in rp:
+      rp[k] = jnp.asarray(rp[k], jnp.float32)
+  return rp
+
+
+def build_continuous(kind, batch=32, inner_steps=6, epochs=2, rp=None):
+  """Returns (jitted fn, args tuple, transitions per call)."""
+  rp = load_cont_rule() if rp is None else rp
+  H, LAT, KD, VD, SL, MV, NP, HOR = 96, 8, 32, 64, 128, 12, 16, 20
+  env = contmdps.make_env(kind, batch, horizon=HOR, act_dim=4, seed=0)
+  act_d, obs_dim = env["act_dim"], env["obs_dim"]
+  k1, kr = jax.random.split(jax.random.PRNGKey(0))
+  ap = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NP, hidden=H, latent=LAT, rank=8, key_dim=KD)
+  mem = rule_cont.initial_memory(MV, batch, key_dim=64, value_dim=VD, slots=SL)
+  opt = Adam.init(ap)
+  es, obs = env["reset"](kr)
+  ast = agent_cont.initial_state(batch, H)
+
+  def validation_fn(p):
+    def vstep(c, r):
+      s, o, hh = c
+      out_t, nh = agent_cont.forward(p, hh, o, act_d)
+      ns, no, rew, _ = env["step"](jax.random.split(r)[1], s, out_t["mu"])
+      return (ns, no, nh), rew
+    _, rews = jax.lax.scan(vstep, (es, obs, ast), jax.random.split(jax.random.PRNGKey(123), HOR))
+    return jnp.mean(rews)
+
+  rngs = jax.vmap(lambda r: jax.random.split(r, HOR))(jax.random.split(jax.random.PRNGKey(7), inner_steps))
+  scan = jax.jit(lambda a, o_, m: cont_train.scan_online_inner_updates_cont(
+      a, o_, rp, m, env["step"], es, obs, ast, rngs, act_d, H, 1e-3, validation_fn,
+      epochs=epochs, validation_stride=1, y_cost=0.0, z_cost=0.0))
+  return scan, (ap, opt, mem), inner_steps * HOR * batch
+
+
+def continuous(repeats, batch=32):
+  rp = load_cont_rule()
+  res, fps, t_total = {}, {}, 0.0
+  tps_all = []
+  for kind in ("cbandit", "cmemory"):
+    scan, (ap, opt, mem), ntrans = build_continuous(kind, batch=batch, rp=rp)
+    t0 = time.perf_counter()
+    best, out = _best_time(lambda: scan(ap, opt, mem), repeats)
+    t_total += time.perf_counter() - t0
+    _, (vals, losses) = out
+    tps_all.append(ntrans / best)
+    fps[kind] = {"val_curve": np.asarray(vals).tolist(), "losses": np.asarray(losses).tolist()}
+    res[kind] = {"tps": tps_all[-1], "best_s": best}
+  res["tps"] = float(np.exp(np.mean(np.log(tps_all))))  # geometric mean
+  res["wall_incl_compile_s"] = t_total
+  return res, fps
+
+
+def _close(a, b):
+  a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+  if a.shape != b.shape or not np.all(np.isfinite(a) == np.isfinite(b)):
+    return False
+  m = np.isfinite(a)
+  return bool(np.all(np.abs(a[m] - b[m]) <= ATOL + RTOL * np.abs(b[m])))
+
+
+def compare_fp(cur, base, path=""):
+  bad = []
+  if isinstance(base, dict):
+    for k in base:
+      bad += compare_fp(cur.get(k), base[k], f"{path}/{k}") if k in cur else [f"{path}/{k} missing"]
+  elif not _close(cur, base):
+    bad.append(path)
+  return bad
 
 
 def main():
-  write_baseline = "--write-baseline" in sys.argv
-  try:
-    disc = bench_discrete()
-  except Exception as e:
-    print(f"discrete bench skipped ({type(e).__name__}); continuous gate still authoritative")
-    disc = {"tps": 1.0, "fingerprint": 0.0}
-  cont = bench_continuous()
-  result = {"disc_tps": disc["tps"], "cont_tps": cont["tps"],
-            "disc_fp": disc["fingerprint"], "cont_fp": cont["fingerprint"]}
-  if write_baseline or not os.path.exists(BASELINE_PATH):
-    json.dump(result, open(BASELINE_PATH, "w"), indent=2)
-    print(f"baseline written: disc {disc['tps']:,.0f} tps, cont {cont['tps']:,.0f} tps")
-    return
-  base = json.load(open(BASELINE_PATH))
-  dm = disc["tps"] / base["disc_tps"]
-  cm = cont["tps"] / base["cont_tps"]
-  fp_ok = (abs(disc["fingerprint"] - base["disc_fp"]) / max(abs(base["disc_fp"]), 1e-9) < 0.05 and
-           abs(cont["fingerprint"] - base["cont_fp"]) / max(abs(base["cont_fp"]), 1e-9) < 0.05)
-  verdict = "PASS" if fp_ok else "FAIL"
-  print(f"PERF_GATE verdict={verdict} disc_mult={dm:.2f} cont_mult={cm:.2f} quality={'OK' if fp_ok else 'DEGRADED'} "
-        f"disc_tps={disc['tps']:,.0f} cont_tps={cont['tps']:,.0f}")
+  ap = argparse.ArgumentParser()
+  ap.add_argument("--write-baseline", action="store_true")
+  ap.add_argument("--quick", action="store_true")
+  ap.add_argument("--quality-only", action="store_true",
+                  help="check the quality fingerprint only (no timing; safe under machine contention)")
+  ap.add_argument("--batch-discrete", type=int, default=64)
+  ap.add_argument("--batch-cont", type=int, default=32)
+  ap.add_argument("--only", choices=("discrete", "continuous"), default=None)
+  ap.add_argument("--json-out", default=None, help="write measurements + fingerprint here (used by perf_ab.py)")
+  args = ap.parse_args()
+  repeats = 0 if args.quality_only else (3 if args.quick else 7)
+  probe = ref_probe()
+  nan_c = {"tps": float("nan"), "cbandit": {"tps": float("nan")}, "cmemory": {"tps": float("nan")}}
+  d_perf, d_fp = discrete(repeats, args.batch_discrete) if args.only != "continuous" else ({"tps": float("nan")}, {})
+  c_perf, c_fp = continuous(repeats, args.batch_cont) if args.only != "discrete" else (nan_c, {})
+  cur = {"ref_probe_gflops": probe, "jax": jax.__version__, "backend": jax.default_backend(),
+         "batch_discrete": args.batch_discrete, "batch_cont": args.batch_cont,
+         "discrete": d_perf, "continuous": c_perf,
+         "fingerprint": {"discrete": d_fp, "continuous": c_fp}}
+  print(f"ref_probe {probe:.1f} GFLOP/s | discrete {d_perf['tps']:.0f} tps | "
+        f"continuous {c_perf['tps']:.0f} tps (cbandit {c_perf['cbandit']['tps']:.0f}, cmemory {c_perf['cmemory']['tps']:.0f})")
+  if args.json_out:
+    json.dump(cur, open(args.json_out, "w"))
+    return 0
+  if args.write_baseline:
+    os.makedirs(os.path.dirname(BASELINE), exist_ok=True)
+    json.dump(cur, open(BASELINE, "w"), indent=1)
+    print(f"wrote {BASELINE}")
+    print("PERF_GATE verdict=BASELINE_WRITTEN")
+    return 0
+  if not os.path.exists(BASELINE):
+    print("no baseline; run with --write-baseline on unmodified code")
+    print("PERF_GATE verdict=NO_BASELINE")
+    return 2
+  base = json.load(open(BASELINE))
+  ran = [w for w in ("discrete", "continuous") if cur["fingerprint"][w]]
+  bad = compare_fp({w: cur["fingerprint"][w] for w in ran}, {w: base["fingerprint"][w] for w in ran})
+  sd = d_perf["tps"] / base["discrete"]["tps"]
+  sc = c_perf["tps"] / base["continuous"]["tps"]
+  drift = probe / base["ref_probe_gflops"]
+  for b in bad:
+    print("QUALITY MISMATCH:", b)
+  verdict = "PASS" if not bad else "FAIL"
+  print(f"PERF_GATE verdict={verdict} quality={'ok' if not bad else 'MISMATCH'} "
+        f"speedup_discrete={sd:.2f}x speedup_cont={sc:.2f}x machine_drift={drift:.2f}")
+  return 0 if not bad else 1
 
 
 if __name__ == "__main__":
-  main()
+  sys.exit(main())

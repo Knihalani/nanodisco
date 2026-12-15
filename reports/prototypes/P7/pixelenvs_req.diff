@@ -1,0 +1,76 @@
+diff --git a/nanodisco/pixelenvs.py b/nanodisco/pixelenvs.py
+index d05b349..204bb97 100644
+--- a/nanodisco/pixelenvs.py
++++ b/nanodisco/pixelenvs.py
+@@ -9,12 +9,59 @@ only — the phase clock cycles independently and does not force termination).
+
+ from __future__ import annotations
+
++import os
++import warnings
++
+ import jax
+ import jax.numpy as jnp
+ import gymnax
+
+
++def _gymnax_version():
++  try:
++    from importlib.metadata import version
++    return version("gymnax")
++  except Exception:  # pragma: no cover
++    return "unknown"
++
++
++def fast_minatar_mode():
++  """Which MinAtar implementation make_env uses: "fast", "packed" or "gymnax".
++
++  ND_FAST_MINATAR: unset/"auto" -> fast iff gymnax is the verified version and jax_enable_x64 is off
++  (the rewrites are bitwise identical there); "1"/"on"/"fast" -> fast; "packed" -> fast with a packed
++  int32 carry (different carry pytree, same outputs); "0"/"off"/"gymnax" -> original gymnax envs.
++  """
++  v = os.environ.get("ND_FAST_MINATAR", "auto").strip().lower()
++  if v in ("0", "off", "false", "gymnax", "no"):
++    return "gymnax"
++  if v == "packed":
++    return "packed"
++  if v in ("1", "on", "true", "fast", "yes"):
++    return "fast"
++  from nanodisco import minatar_fast
++  ok = _gymnax_version() == minatar_fast.VERIFIED_GYMNAX and not jax.config.jax_enable_x64
++  if not ok:
++    warnings.warn(f"ND_FAST_MINATAR=auto: gymnax {_gymnax_version()} (verified: "
++                  f"{minatar_fast.VERIFIED_GYMNAX}) or jax_enable_x64 set; using original gymnax MinAtar envs.")
++  return "fast" if ok else "gymnax"
++
++
+ def make_env(name: str, batch: int, horizon: int = 20):
++  from nanodisco import minatar_fast
++  if name in minatar_fast.FAST_ENVS:
++    mode = fast_minatar_mode()
++    if mode != "gymnax":
++      return minatar_fast.make_fast_env(name, batch, horizon, packed=(mode == "packed"))
++  return make_gymnax_env(name, batch, horizon)
++
++
++def make_gymnax_env(name: str, batch: int, horizon: int = 20):
++  """Original adapter: any registered gymnax env, vmapped (reference implementation for MinAtar)."""
++  if name not in gymnax.registered_envs:
++    hint = (" Seaquest-MinAtar is not implemented in gymnax " + _gymnax_version() + "."
++            if name.startswith("Seaquest") else "")
++    raise ValueError(f"pixelenvs: '{name}' is not a registered gymnax environment.{hint}")
+   env, params = gymnax.make(name)
+   obs0, state0 = env.reset(jax.random.PRNGKey(0), params)
+   flat_dim = int(obs0.size)
+diff --git a/requirements.txt b/requirements.txt
+index 1759e52..4c70475 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,6 +1,6 @@
+ jax[cuda12]
+ numpy
+-gymnax
++gymnax==0.0.9  # MinAtar fast path (nanodisco/minatar_fast.py) is verified bit-exact against 0.0.9; no Seaquest in 0.0.9
+ dm-haiku
+ optax
+ distrax

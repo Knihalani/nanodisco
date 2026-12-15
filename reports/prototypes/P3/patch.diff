@@ -1,0 +1,661 @@
+diff --git a/bench/test_outer_opt.py b/bench/test_outer_opt.py
+new file mode 100644
+--- /dev/null
++++ b/bench/test_outer_opt.py
+@@ -0,0 +1,127 @@
++"""Synthetic checks for nanodisco/discovery/outer_opt.py (no jax needed).
++
++Objective mimics the discovery fitness: a locally linear signal, a chaotic noise
++floor that does NOT shrink with the perturbation radius, and a large
++per-generation common-random-number offset (the env batch rotates).
++  f(x) = c_gen + g.x - 0.5*kappa*|x|^2 + sigma_n * eps
++D=260, probe sigma 0.08, |g| such that probe-scale signal std sigma*|g| = 1 and
++noise variance = ratio * signal variance (ratio 10 and 17).
++
++Run:  python bench/test_outer_opt.py
++"""
++import sys, os
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
++import numpy as np
++from nanodisco.discovery.outer_opt import (ridge_gradient, RidgeTR, SNES, SepCMA,
++                                           antithetic_normal, make_outer_optimizer)
++
++D, POP, SIG = 260, 24, 0.08
++
++
++def make_problem(seed, ratio, kappa=4.0, offset_sd=5.0):
++  r = np.random.default_rng(seed)
++  g = r.standard_normal(D); g *= (1.0 / SIG) / np.linalg.norm(g)
++  sn = np.sqrt(ratio)
++
++  def f(X, gen_rng):
++    c = offset_sd * gen_rng.standard_normal()
++    return c + X @ g - 0.5 * kappa * np.sum(X ** 2, axis=1) + sn * gen_rng.standard_normal(len(X))
++
++  def ftrue(x):
++    return float(x @ g - 0.5 * kappa * x @ x)
++  return g, f, ftrue
++
++
++def cos(a, b):
++  return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
++
++
++def es_direction(z, fits, mu=6):
++  w = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1)); w /= w.sum()
++  sel = np.argsort(fits)[::-1][:mu]
++  return w @ z[sel]
++
++
++def test_estimators(ratio, trials=200):
++  """Cosine to the true gradient: CMA-style mu-recombination (1 gen), antithetic
++  rank ES (1 gen), ridge 1 gen, ridge over 3 gens (CRN-centred vs not)."""
++  out = {k: [] for k in ("cma_mu6_1gen", "anti_rank_1gen", "ridge_1gen", "ridge_3gen", "ridge_3gen_nocenter")}
++  for t in range(trials):
++    g, f, _ = make_problem(t, ratio, kappa=0.0)
++    rng = np.random.default_rng(1000 + t)
++    Xs, ys, gs = [], [], []
++    for gen in range(3):
++      z = rng.standard_normal((POP, D))
++      y = f(SIG * z, rng)
++      if gen == 2:
++        out["cma_mu6_1gen"].append(cos(es_direction(z, y), g))
++        za = antithetic_normal(rng, POP, D); ya = f(SIG * za, rng)
++        ranks = np.argsort(np.argsort(ya)) / (POP - 1) - 0.5
++        out["anti_rank_1gen"].append(cos(ranks @ za, g))
++        g1, _ = ridge_gradient(SIG * z, y, np.zeros(POP))
++        out["ridge_1gen"].append(cos(g1, g))
++      Xs.append(SIG * z); ys.append(y); gs.append(np.full(POP, gen))
++    X, Y, G = np.vstack(Xs), np.concatenate(ys), np.concatenate(gs)
++    out["ridge_3gen"].append(cos(ridge_gradient(X, Y, G)[0], g))
++    out["ridge_3gen_nocenter"].append(cos(ridge_gradient(X, Y, np.zeros(len(Y)))[0], g))
++  return {k: (float(np.mean(v)), float(np.std(v) / np.sqrt(len(v)))) for k, v in out.items()}
++
++
++class IsoES:
++  """The de-facto behaviour of the default CMA at D~260: isotropic ES, fixed
++  sigma, mu=pop//4 log weights (C and sigma do not move in 100 generations)."""
++
++  def __init__(self, mean, pop, rng, sigma=SIG):
++    self.mean = mean.copy(); self.pop = pop; self.rng = rng; self.sigma = sigma
++
++  def ask(self):
++    self.z = self.rng.standard_normal((self.pop, D)); return self.mean + self.sigma * self.z
++
++  def tell(self, x, per_term, w, gen):
++    fits = w @ per_term
++    self.mean = self.mean + self.sigma * es_direction(self.z, fits, self.pop // 4)
++
++
++def run_opt(name, ratio, seed, gens=60, kappa=4.0, **kw):
++  g, f, ftrue = make_problem(seed, ratio, kappa=kappa)
++  rng = np.random.default_rng(5000 + seed)
++  mean0 = np.zeros(D)
++  opt = IsoES(mean0, POP, rng) if name == "iso_cma" else make_outer_optimizer(name, mean0, POP, rng, SIG, kw.pop("antithetic", True), **kw)
++  for gen in range(gens):
++    x = opt.ask()
++    fits = f(x - 0.0, rng)
++    opt.tell(x, fits[None, :], np.ones(1), gen)
++  return ftrue(opt.mean)
++
++
++def test_optimizers(ratio, seeds=12, gens=60, kappa=4.0):
++  """kappa>0: fraction of f* = |g|^2/(2 kappa) reached.  kappa=0 (purely linear):
++  f gained, in units of the probe-scale signal std (sigma*|g| = 1)."""
++  g, _, ftrue = make_problem(0, ratio)
++  fstar = float(g @ g / (2 * kappa)) if kappa > 0 else 1.0
++  res = {}
++  for name, kw in (("iso_cma", {}), ("ridge", {}), ("ridge", {"history": 1}), ("ridge", {"antithetic": False}),
++                   ("snes", {}), ("sepcma", {}), ("snes", {"antithetic": False})):
++    vals = [run_opt(name, ratio, s, gens, kappa=kappa, **dict(kw)) / fstar for s in range(seeds)]
++    res[name + ("" if not kw else str(kw))] = (float(np.mean(vals)), float(np.std(vals) / np.sqrt(seeds)))
++  return res
++
++
++if __name__ == "__main__":
++  ok = True
++  for ratio in (10.0, 17.0):
++    est = test_estimators(ratio)
++    print("ratio", ratio, "gradient cosine (mean, se):")
++    for k, v in est.items():
++      print("   %-22s %.4f +- %.4f" % (k, *v))
++    ok &= est["ridge_3gen"][0] > 1.3 * est["cma_mu6_1gen"][0]
++    ok &= est["ridge_3gen"][0] > est["ridge_3gen_nocenter"][0] + 0.02
++    for kappa in (4.0, 1.0, 0.0):
++      opt = test_optimizers(ratio, kappa=kappa)
++      print("ratio", ratio, "kappa", kappa, ("fraction of f*" if kappa else "linear gain (probe-signal units)"),
++            "after 60 gens x 24 evals (mean, se over 12 seeds):")
++      for k, v in opt.items():
++        print("   %-32s %.3f +- %.3f" % (k, *v))
++      ok &= opt["ridge"][0] > opt["iso_cma"][0] - 2.0 * opt["ridge"][1]
++  print("ALL CHECKS PASS" if ok else "CHECK FAILED")
++  sys.exit(0 if ok else 1)
+diff --git a/nanodisco/discovery/blackbox_cma.py b/nanodisco/discovery/blackbox_cma.py
+index 656fc61..4f99328 100644
+--- a/nanodisco/discovery/blackbox_cma.py
++++ b/nanodisco/discovery/blackbox_cma.py
+@@ -78,8 +78,13 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
+                hidden=64, inner_steps=50, scen=8, pop=32, iters=160,
+                mixed=False, pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
+                y_cost=0.0, z_cost=0.0, strict=True,
+-               time_limit=None, out_path=None, log=True):
+-  """CMA-ES refinement of the rule head.  Returns (result_dict, history)."""
++               time_limit=None, out_path=None, log=True,
++               optimizer="cma", antithetic=False, opt_kwargs=None, db_path=None):
++  """CMA-ES refinement of the rule head.  Returns (result_dict, history).
++
++  optimizer/antithetic/opt_kwargs/db_path: opt-in outer-optimizer options, see
++  nanodisco/discovery/outer_opt.py; the defaults reproduce plain CMA exactly."""
++  from nanodisco.discovery.outer_opt import make_outer_optimizer, EvalDB
+   B, T, S, A, H, HID, K = batch, horizon, num_states, num_actions, horizon, hidden, inner_steps
+   rm = rule_impl.initial_memory(12, B, **memconfig)
+ 
+@@ -168,6 +173,8 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
+   chiN = np.sqrt(D) * (1.0 - 1.0 / (4.0 * D) + 1.0 / (21.0 * D ** 2))
+   pc = np.zeros(D); ps = np.zeros(D); rng = np.random.default_rng(123)
+   best = -1e9; bestmean = mean.copy(); hist = []; t0 = time.time()
++  evaldb = EvalDB(db_path, ["fitness"]) if db_path else None
++  opt = make_outer_optimizer(optimizer, mean, pop, rng, sigma, antithetic, **dict(opt_kwargs or {})) if optimizer != "cma" else None
+   if log:
+     print("compile cma dim", D, "pop", pop, "scen", scen, "mixed", mixed,
+           "initial", float(fitness(jnp.array(mean, dtype=jnp.float32), envc, qc, vc, esobs, rngs0)), flush=True)
+@@ -178,26 +185,38 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
+             "config": dict(B=B, T=T, A=A, HID=HID), "memconfig": dict(memconfig)}
+ 
+   for gen in range(iters):
+-    C = (C + C.T) / 2.0
+-    eigval, eigvecs = np.linalg.eigh(C); eigval = np.maximum(eigval, 1e-12)
+-    Dhalf = np.sqrt(eigval)
+-    z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
+-    x = mean + sigma * y
+     rotate = gen // 4
++    if opt is not None:
++      x = opt.ask()
++    else:
++      C = (C + C.T) / 2.0
++      eigval, eigvecs = np.linalg.eigh(C); eigval = np.maximum(eigval, 1e-12)
++      Dhalf = np.sqrt(eigval)
++      z = rng.standard_normal((pop, D))
++      if antithetic:
++        z[pop // 2: 2 * (pop // 2)] = -z[:pop // 2]
++      y = z @ (eigvecs * Dhalf).T
++      x = mean + sigma * y
+     envtr, qtr, vtr, envlist = make_envbatch(200000 + 17 * rotate, B, S, A, H, obs_dim, scen, mixed=mixed)
+     rngs_gen = make_rngs(100000 + rotate)
+     esobs_gen = make_scenarios(300000 + rotate, envlist)
+     fits = np.array(popfitness(jnp.array(x, dtype=jnp.float32), envtr, qtr, vtr, esobs_gen, rngs_gen))
+     order = np.argsort(fits)[::-1]; sel = order[:mu]
+-    yw = np.sum(weights[:, None] * y[sel], axis=0)
+-    mean = mean + sigma * yw
+-    invsqrtC = (eigvecs * (1.0 / np.sqrt(eigval))) @ eigvecs.T
+-    ps = (1.0 - cs) * ps + np.sqrt(cs * (2.0 - cs) * mueff) * (invsqrtC @ yw)
+-    hs = (np.linalg.norm(ps) / np.sqrt(1.0 - (1.0 - cs) ** (2 * (gen + 1))) / chiN) < (1.4 + 2.0 / (D + 1))
+-    pc = (1.0 - cc) * pc + (np.sqrt(cc * (2.0 - cc) * mueff) * yw if hs else 0.0)
+-    artmp = y[sel]
+-    C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
+-    sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
++    if evaldb is not None:
++      evaldb.add(gen, rotate, x, fits[None, :], np.ones(1), mean, opt.sigma_scalar() if opt is not None else sigma)
++    if opt is not None:
++      opt.tell(x, fits[None, :], np.ones(1), gen)
++      mean = opt.mean.copy(); sigma = opt.sigma_scalar()
++    else:
++      yw = np.sum(weights[:, None] * y[sel], axis=0)
++      mean = mean + sigma * yw
++      invsqrtC = (eigvecs * (1.0 / np.sqrt(eigval))) @ eigvecs.T
++      ps = (1.0 - cs) * ps + np.sqrt(cs * (2.0 - cs) * mueff) * (invsqrtC @ yw)
++      hs = (np.linalg.norm(ps) / np.sqrt(1.0 - (1.0 - cs) ** (2 * (gen + 1))) / chiN) < (1.4 + 2.0 / (D + 1))
++      pc = (1.0 - cc) * pc + (np.sqrt(cc * (2.0 - cc) * mueff) * yw if hs else 0.0)
++      artmp = y[sel]
++      C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
++      sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
+     center = float(fitness(jnp.array(mean, dtype=jnp.float32), envc, qc, vc, esobs, rngs0))
+     hist.append(center)
+     elite = float(fitness(jnp.array(x[order[0]], dtype=jnp.float32), envc, qc, vc, esobs, rngs0))
+@@ -210,8 +229,12 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
+             "meanfit", float(np.mean(fits)), "sigma", sigma, "best", best, "elapsed", time.time() - t0, flush=True)
+     if (gen + 1) % 50 == 0 and out_path:
+       pickle.dump(snapshot(), open(out_path, "wb"))
++    if (gen + 1) % 50 == 0 and evaldb is not None:
++      evaldb.save()
+     if time_limit and time.time() - t0 > time_limit:
+       break
+   if out_path:
+     pickle.dump(snapshot(), open(out_path, "wb"))
++  if evaldb is not None:
++    evaldb.save()
+   return snapshot(), {"hist": hist, "best": best, "seconds": time.time() - t0}
+diff --git a/nanodisco/discovery/blackbox_groups.py b/nanodisco/discovery/blackbox_groups.py
+index ed0d8f4..95c456e 100644
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -22,6 +22,7 @@ from nanodisco.core import Adam
+ from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
+ from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
+ from nanodisco.discovery.blackbox_cma import HEAD_KEYS
++from nanodisco.discovery.outer_opt import make_outer_optimizer, EvalDB
+ 
+ 
+ def cma_refine_groups(rule_impl, base_rule, memconfig,
+@@ -32,7 +33,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+                       time_limit=None, out_path=None, log=True, seed=0,
+                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
+                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
+-                      families=None, train_keys=None, core_keys_subset=None):
++                      families=None, train_keys=None, core_keys_subset=None,
++                      optimizer="cma", antithetic=False, opt_kwargs=None, db_path=None,
++                      val_seed_offset=0):
++  # optimizer: "cma" (default, unchanged), "ridge" (ridge-regression trust-region
++  # ES over a multi-generation evaluation database), "sepcma", "snes" -- see
++  # nanodisco/discovery/outer_opt.py.  antithetic: mirrored sampling (z, -z)
++  # under the generation's common random numbers.  db_path: save every
++  # (candidate, per-term fitness) evaluation of the wave to an npz.
++  # val_seed_offset: shift the fixed validation-batch seeds (0 = unchanged); with
++  # iters=0 this gives a fresh-seed CRN-paired evaluation via info["initial"].
+   # adversarial: instead of uniform averaging across groups/families, weight
+   # each group's fitness contribution inversely to the current rule's
+   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
+@@ -243,7 +253,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+       es, obs, _, _ = catch_mod.reset(jax.random.PRNGKey(sd + 1), catch_mod.init(batch, 8, 8))
+       return (es, obs), jax.random.split(jax.random.PRNGKey(sd + 2), (CATCH_K, 8))
+ 
+-    catch_val_inputs = make_catch_inputs(7777)
++    catch_val_inputs = make_catch_inputs(7777 + val_seed_offset)
+ 
+ 
+   pixel_fns = {}
+@@ -329,9 +339,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   # Fixed validation batches (heldout-ish within-run comparison) for center/elite tracking.
+   val_envs = {}
+   for gi, g in enumerate(groups):
+-    arrays, qtab, vtab, init_obs = make_group_batch(1000 + 13 * gi, g, scen_per_group, batch, families=families)
++    arrays, qtab, vtab, init_obs = make_group_batch(1000 + 13 * gi + val_seed_offset, g, scen_per_group, batch, families=families)
+     T = g["horizon"]
+-    rngs = jax.random.split(jax.random.PRNGKey(888 + gi), (scen_per_group, K, T))
++    rngs = jax.random.split(jax.random.PRNGKey(888 + gi + val_seed_offset), (scen_per_group, K, T))
+     val_envs[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
+ 
+   pixel_val_inputs = {pn: pixel_inputs_fn[pn](7777 + 31 * i) for i, pn in enumerate(pixel_envs)} if pixel_envs else None
+@@ -433,6 +443,12 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   chiN = np.sqrt(D) * (1.0 - 1.0 / (4.0 * D) + 1.0 / (21.0 * D ** 2))
+   pc = np.zeros(D); ps = np.zeros(D); rng = np.random.default_rng(123 + seed)
+   best = -1e9; bestmean = mean.copy(); hist = []; t0 = time.time()
++  term_names = group_names + (["catch"] if include_catch else []) + list(pixel_envs)
++  evaldb = EvalDB(db_path, term_names) if db_path else None
++  opt = None
++  if optimizer != "cma":
++    opt = make_outer_optimizer(optimizer, mean, pop, rng, sigma, antithetic, **dict(opt_kwargs or {}))
++  opt_log = []
+   if log or adversarial:
+     if log:
+       print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
+@@ -450,24 +466,48 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+             "memconfig": dict(memconfig)}
+ 
+   for gen in range(iters):
+-    C = (C + C.T) / 2.0
+-    eigval, eigvecs = np.linalg.eigh(C); eigval = np.maximum(eigval, 1e-12)
+-    Dhalf = np.sqrt(eigval)
+-    z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
+-    x = mean + sigma * y
+-    gen_envs = build_gen_envs(gen)
+-    w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
+-    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
+-    order = np.argsort(fits)[::-1]; sel = order[:mu]
+-    yw = np.sum(weights[:, None] * y[sel], axis=0)
+-    mean = mean + sigma * yw
+-    invsqrtC = (eigvecs * (1.0 / np.sqrt(eigval))) @ eigvecs.T
+-    ps = (1.0 - cs) * ps + np.sqrt(cs * (2.0 - cs) * mueff) * (invsqrtC @ yw)
+-    hs = (np.linalg.norm(ps) / np.sqrt(1.0 - (1.0 - cs) ** (2 * (gen + 1))) / chiN) < (1.4 + 2.0 / (D + 1))
+-    pc = (1.0 - cc) * pc + (np.sqrt(cc * (2.0 - cc) * mueff) * yw if hs else 0.0)
+-    artmp = y[sel]
+-    C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
+-    sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
++    if opt is not None:
++      x = opt.ask()
++      gen_envs = build_gen_envs(gen)
++      w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
++      weff = w if w is not None else np.full(nterms, 1.0 / nterms)
++      pg = popfitness_by_group(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, gen_pixel_inputs(gen))
++      fits = np.array(jnp.array(combine(pg, weff), dtype=jnp.float32))
++      order = np.argsort(fits)[::-1]
++      if evaldb is not None:
++        evaldb.add(gen, gen // rotate_every, x, pg, weff, mean, opt.sigma_scalar())
++      opt_log.append(opt.tell(x, pg, weff, gen))
++      mean = opt.mean.copy(); sigma = opt.sigma_scalar()
++      if log:
++        print("   opt", {k: (round(v, 5) if isinstance(v, float) else v) for k, v in opt_log[-1].items()}, flush=True)
++    else:
++      C = (C + C.T) / 2.0
++      eigval, eigvecs = np.linalg.eigh(C); eigval = np.maximum(eigval, 1e-12)
++      Dhalf = np.sqrt(eigval)
++      z = rng.standard_normal((pop, D))
++      if antithetic:
++        z[pop // 2: 2 * (pop // 2)] = -z[:pop // 2]
++      y = z @ (eigvecs * Dhalf).T
++      x = mean + sigma * y
++      gen_envs = build_gen_envs(gen)
++      w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
++      if evaldb is None:
++        fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
++      else:
++        weff = w if w is not None else np.full(nterms, 1.0 / nterms)
++        pg = popfitness_by_group(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, gen_pixel_inputs(gen))
++        fits = np.array(jnp.array(combine(pg, weff), dtype=jnp.float32))
++        evaldb.add(gen, gen // rotate_every, x, pg, weff, mean, sigma)
++      order = np.argsort(fits)[::-1]; sel = order[:mu]
++      yw = np.sum(weights[:, None] * y[sel], axis=0)
++      mean = mean + sigma * yw
++      invsqrtC = (eigvecs * (1.0 / np.sqrt(eigval))) @ eigvecs.T
++      ps = (1.0 - cs) * ps + np.sqrt(cs * (2.0 - cs) * mueff) * (invsqrtC @ yw)
++      hs = (np.linalg.norm(ps) / np.sqrt(1.0 - (1.0 - cs) ** (2 * (gen + 1))) / chiN) < (1.4 + 2.0 / (D + 1))
++      pc = (1.0 - cc) * pc + (np.sqrt(cc * (2.0 - cc) * mueff) * yw if hs else 0.0)
++      artmp = y[sel]
++      C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
++      sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
+     center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+     hist.append(center)
+     elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+@@ -484,8 +524,17 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+         print("   advw", np.round(adv_weights(center_fg, update_ema=False), 3), flush=True)
+     if (gen + 1) % 20 == 0 and out_path:
+       pickle.dump(snapshot(), open(out_path, "wb"))
++    if (gen + 1) % 20 == 0 and evaldb is not None:
++      evaldb.save()
+     if time_limit and time.time() - t0 > time_limit:
+       break
+   if out_path:
+     pickle.dump(snapshot(), open(out_path, "wb"))
+-  return snapshot(), {"hist": hist, "best": best, "seconds": time.time() - t0}
++  if evaldb is not None:
++    evaldb.save()
++  info = {"hist": hist, "best": best, "seconds": time.time() - t0}
++  if log or adversarial:
++    info["initial"] = initv; info["initial_by_term"] = init_fg
++  if opt is not None:
++    info["opt_log"] = opt_log
++  return snapshot(), info
+diff --git a/nanodisco/discovery/outer_opt.py b/nanodisco/discovery/outer_opt.py
+new file mode 100644
+--- /dev/null
++++ b/nanodisco/discovery/outer_opt.py
+@@ -0,0 +1,279 @@
++"""Alternative outer optimizers for black-box rule discovery (opt-in options).
++
++Why: at D~260, lambda=24, full CMA-ES has c1~3e-5 / cmu~6e-5, so the covariance
++never adapts within a wave and CSA sigma barely moves -- in practice it is an
++isotropic ES with sigma~0.08 that throws away every evaluation after one
++generation.  The fitness is a locally linear signal plus a chaotic noise floor
++that does not shrink with perturbation radius, so (i) reusing evaluations
++across generations and (ii) decoupling the probe radius from the step size are
++the two cheap levers.  Everything here is host-side numpy; the default CMA path
++in blackbox_groups is untouched.
++
++Interface (ask/tell):
++  x = opt.ask()                       # (pop, D) float64 candidates
++  opt.tell(x, per_term, w, gen)       # per_term: (nterms, pop) fitness per term,
++                                      # w: (nterms,) term weights (higher = better)
++  opt.mean, opt.sigma_scalar()
++"""
++from __future__ import annotations
++
++import numpy as np
++
++
++def antithetic_normal(rng, n, D):
++  """n standard-normal rows; rows come in mirrored pairs (z, -z).  An odd
++  leftover row is an independent draw."""
++  half = n // 2
++  z = rng.standard_normal((n, D))
++  z[half:2 * half] = -z[:half]
++  return z
++
++
++def ridge_gradient(X, y, groups, lam=None, lam_grid=None):
++  """Fixed-effect ridge gradient: y ~ c_group + X g + noise.
++
++  Rows are centred within each `groups` label (per-generation CRN mean), which
++  removes the generation-specific offset exactly.  Solved in the dual
++  (N << D), lambda by GCV over a grid relative to tr(K)/N unless given.
++  Returns (g, info)."""
++  X = np.asarray(X, dtype=np.float64); y = np.asarray(y, dtype=np.float64)
++  Xc = X.copy(); yc = y.copy()
++  for gl in np.unique(groups):
++    m = groups == gl
++    Xc[m] -= Xc[m].mean(axis=0); yc[m] -= yc[m].mean()
++  N = Xc.shape[0]
++  n_eff = N - len(np.unique(groups))
++  K = Xc @ Xc.T
++  s, U = np.linalg.eigh(K); s = np.maximum(s, 0.0)
++  uy = U.T @ yc
++  scale = max(np.trace(K) / max(n_eff, 1), 1e-12)
++  if lam is None:
++    grid = scale * (lam_grid if lam_grid is not None else 10.0 ** np.linspace(-2, 3, 26))
++    best = None
++    for l in grid:
++      h = s / (s + l)
++      resid = np.sum(((1.0 - h) * uy) ** 2)
++      df = np.sum(h)
++      gcv = resid / max(n_eff - df, 1e-3) ** 2
++      if best is None or gcv < best[0]:
++        best = (gcv, l)
++    lam = best[1]
++  alpha = U @ (uy / (s + lam))
++  g = Xc.T @ alpha
++  h = s / (s + lam)
++  resid_var = float(np.sum(((1.0 - h) * uy) ** 2) / max(n_eff - np.sum(h), 1.0))
++  return g, {"lam": float(lam), "lam_rel": float(lam / scale), "n": int(N), "resid_sd": float(np.sqrt(resid_var))}
++
++
++class RidgeTR:
++  """Ridge-regression trust-region ES.
++
++  Keeps every evaluation of the last `history` generations; fits a fixed-effect
++  ridge gradient (per-generation centring = CRN-aware); steps the mean a trust
++  radius along it; adapts the radius from realised vs predicted improvement,
++  where realised = f(new mean) - f(old mean), both evaluated as anchor rows on
++  the next generation's common random numbers.  Because the noise floor does
++  not shrink with the radius, the ratio test is noise-aware: over the last
++  `rho_window` steps, z = (R - rho_target*P) / (sqrt(2k)*resid_sd); shrink if
++  z < -z_thresh, grow if z > z_grow (default 1.5: growing needs stronger
++  evidence, which bench/test_outer_opt.py shows is what keeps the radius from
++  random-walking up into curvature-driven drift), else keep.  z_grow=1.0 with
++  history=5 is the aggressive, linear-regime setting.  Probes are sampled isotropic
++  (antithetic by default) at a fixed probe sigma decoupled from the step."""
++
++  def __init__(self, mean, pop, rng, probe_sigma=0.08, trust0=None, trust_min=0.02,
++               trust_max=3.0, history=3, antithetic=True, grow=1.25, shrink=0.8,
++               rho_target=0.5, z_thresh=1.0, z_grow=1.5, rho_window=3, lam=None, anchors=True):
++    self.mean = np.array(mean, dtype=np.float64)
++    self.D = self.mean.size; self.pop = int(pop); self.rng = rng
++    self.probe_sigma = float(probe_sigma)
++    self.trust = float(trust0 if trust0 is not None else probe_sigma * np.sqrt(self.D) * 0.25)
++    self.trust_min, self.trust_max = trust_min, trust_max
++    self.history = int(history); self.antithetic = antithetic
++    self.grow, self.shrink, self.rho_target, self.z_thresh = grow, shrink, rho_target, z_thresh
++    self.z_grow = z_thresh if z_grow is None else z_grow
++    self.resid_sd = None
++    self.rho_window = int(rho_window); self.lam = lam; self.anchors = anchors
++    self.db = []            # list of (gen, X (n,D), per_term (nterms,n))
++    self.prev_mean = None   # mean before the last step
++    self.last_pred = None   # predicted combined-fitness gain of the last step (per unit w)
++    self.rho_hist = []      # (realised, predicted)
++    self.log = []
++
++  def sigma_scalar(self):
++    return self.probe_sigma
++
++  def ask(self):
++    rows = [self.mean.copy()] if self.anchors else []
++    if self.anchors and self.prev_mean is not None:
++      rows.append(self.prev_mean.copy())
++    nprobe = self.pop - len(rows)
++    z = antithetic_normal(self.rng, nprobe, self.D) if self.antithetic else self.rng.standard_normal((nprobe, self.D))
++    x = np.vstack([np.array(rows).reshape(-1, self.D), self.mean + self.probe_sigma * z])
++    self._n_anchor = len(rows)
++    return x
++
++  def tell(self, x, per_term, w, gen):
++    w = np.asarray(w, dtype=np.float64); per_term = np.asarray(per_term, dtype=np.float64)
++    self.db.append((gen, np.array(x, dtype=np.float64), per_term))
++    self.db = [e for e in self.db if e[0] > gen - self.history]
++    entry = {"gen": gen}
++    # trust-radius adaptation from the CRN-paired anchor rows
++    if self.anchors and self._n_anchor == 2 and self.last_pred is not None:
++      comb = w @ per_term
++      realised = float(comb[0] - comb[1])
++      self.rho_hist.append((realised, self.last_pred))
++      self.rho_hist = self.rho_hist[-self.rho_window:]
++      r = sum(a for a, _ in self.rho_hist); p = sum(b for _, b in self.rho_hist)
++      k = len(self.rho_hist)
++      zstat = (r - self.rho_target * p) / (np.sqrt(2.0 * k) * max(self.resid_sd, 1e-12))
++      if zstat < -self.z_thresh:
++        self.trust *= self.shrink
++      elif zstat > self.z_grow:
++        self.trust *= self.grow
++      self.trust = float(np.clip(self.trust, self.trust_min, self.trust_max))
++      entry.update(realised=realised, predicted=self.last_pred, rho=(r / p if abs(p) > 1e-12 else float("nan")),
++                   zstat=float(zstat))
++    # gradient from the whole database, current term weights
++    X = np.vstack([e[1] for e in self.db]) - self.mean
++    y = np.concatenate([w @ e[2] for e in self.db])
++    groups = np.concatenate([np.full(e[1].shape[0], e[0]) for e in self.db])
++    g, info = ridge_gradient(X, y, groups, lam=self.lam)
++    self.resid_sd = info["resid_sd"]
++    gnorm = float(np.linalg.norm(g))
++    # cross-fitted directional slope: fit a direction on one half of the
++    # database, then 1-D OLS of the other half's (group-centred) fitness on the
++    # projection onto it.  Unbiased for the true slope along that direction
++    # (independent noise), so unlike |g| it is neither inflated by the noise
++    # floor nor crushed by ridge shrinkage.  Slightly conservative for the
++    # full-data direction.
++    idx = np.arange(X.shape[0]); half = self.rng.permutation(idx)
++    a, b = np.sort(half[: len(idx) // 2]), np.sort(half[len(idx) // 2:])
++    slopes = []
++    for fit_i, ev_i in ((a, b), (b, a)):
++      gh, _ = ridge_gradient(X[fit_i], y[fit_i], groups[fit_i], lam=info["lam"])
++      nh = np.linalg.norm(gh)
++      if nh <= 0:
++        continue
++      Xe, ye = X[ev_i].copy(), y[ev_i].copy()
++      for gl in np.unique(groups[ev_i]):
++        m = groups[ev_i] == gl
++        Xe[m] -= Xe[m].mean(axis=0); ye[m] -= ye[m].mean()
++      t = Xe @ (gh / nh)
++      slopes.append(float(t @ ye) / max(float(t @ t), 1e-12))
++    slope = max(float(np.mean(slopes)) if slopes else 0.0, 0.0)
++    self.prev_mean = self.mean.copy()
++    if gnorm > 0:
++      self.mean = self.mean + self.trust * g / gnorm
++    self.last_pred = self.trust * slope
++    entry.update(trust=self.trust, gnorm=gnorm, slope=slope, lam_rel=info["lam_rel"], n=info["n"],
++                 resid_sd=info["resid_sd"])
++    self.log.append(entry)
++    return entry
++
++
++class SNES:
++  """Separable NES (Schaul et al. 2011): diagonal sigma, eta_sigma=(3+ln D)/(5 sqrt D)
++  (~0.12 at D=260), so per-coordinate scales adapt within one wave."""
++
++  def __init__(self, mean, pop, rng, sigma=0.08, antithetic=False, eta_mu=1.0, eta_sigma=None):
++    self.mean = np.array(mean, dtype=np.float64); self.D = self.mean.size
++    self.pop = int(pop); self.rng = rng; self.antithetic = antithetic
++    self.sig = np.full(self.D, float(sigma))
++    self.eta_mu = eta_mu
++    self.eta_sigma = eta_sigma if eta_sigma is not None else (3.0 + np.log(self.D)) / (5.0 * np.sqrt(self.D))
++    n = self.pop
++    u = np.maximum(0.0, np.log(n / 2.0 + 1.0) - np.log(np.arange(1, n + 1)))
++    self.util = u / np.sum(u) - 1.0 / n
++
++  def sigma_scalar(self):
++    return float(np.exp(np.mean(np.log(self.sig))))
++
++  def ask(self):
++    self.z = antithetic_normal(self.rng, self.pop, self.D) if self.antithetic else self.rng.standard_normal((self.pop, self.D))
++    return self.mean + self.sig * self.z
++
++  def tell(self, x, per_term, w, gen):
++    fits = np.asarray(w, dtype=np.float64) @ np.asarray(per_term, dtype=np.float64)
++    order = np.argsort(fits)[::-1]
++    u = np.empty(self.pop); u[order] = self.util
++    gmu = u @ self.z; gsig = u @ (self.z ** 2 - 1.0)
++    self.mean = self.mean + self.eta_mu * self.sig * gmu
++    self.sig = self.sig * np.exp(0.5 * self.eta_sigma * gsig)
++    return {"gen": gen, "sigma": self.sigma_scalar(), "sig_min": float(self.sig.min()), "sig_max": float(self.sig.max())}
++
++
++class SepCMA:
++  """sep-CMA-ES (Ros & Hansen 2008): diagonal covariance with c1/cmu scaled by
++  (D+2)/3, plus CSA.  mu = pop//2 by default."""
++
++  def __init__(self, mean, pop, rng, sigma=0.08, antithetic=False, mu=None):
++    self.mean = np.array(mean, dtype=np.float64); D = self.D = self.mean.size
++    self.pop = int(pop); self.rng = rng; self.antithetic = antithetic; self.sigma = float(sigma)
++    self.mu = mu or self.pop // 2
++    wts = np.log(self.mu + 0.5) - np.log(np.arange(1, self.mu + 1)); self.w = wts / wts.sum()
++    me = self.mueff = 1.0 / np.sum(self.w ** 2)
++    self.cc = (4.0 + me / D) / (D + 4.0 + 2.0 * me / D); self.cs = (me + 2.0) / (D + me + 5.0)
++    c1 = 2.0 / ((D + 1.3) ** 2 + me)
++    cmu = min(1.0 - c1, 2.0 * (me - 2.0 + 1.0 / me) / ((D + 2.0) ** 2 + me))
++    sc = (D + 2.0) / 3.0
++    self.c1 = min(1.0, c1 * sc); self.cmu = min(1.0 - self.c1, cmu * sc)
++    self.ds = 1.0 + 2.0 * max(0.0, np.sqrt((me - 1.0) / (D + 1.0)) - 1.0) + self.cs
++    self.chiN = np.sqrt(D) * (1.0 - 1.0 / (4.0 * D) + 1.0 / (21.0 * D ** 2))
++    self.C = np.ones(D); self.pc = np.zeros(D); self.ps = np.zeros(D); self.t = 0
++
++  def sigma_scalar(self):
++    return float(self.sigma * np.exp(np.mean(np.log(np.sqrt(self.C)))))
++
++  def ask(self):
++    self.z = antithetic_normal(self.rng, self.pop, self.D) if self.antithetic else self.rng.standard_normal((self.pop, self.D))
++    self.y = self.z * np.sqrt(self.C)
++    return self.mean + self.sigma * self.y
++
++  def tell(self, x, per_term, w, gen):
++    fits = np.asarray(w, dtype=np.float64) @ np.asarray(per_term, dtype=np.float64)
++    sel = np.argsort(fits)[::-1][: self.mu]
++    yw = self.w @ self.y[sel]; zw = self.w @ self.z[sel]
++    self.mean = self.mean + self.sigma * yw
++    self.t += 1
++    self.ps = (1 - self.cs) * self.ps + np.sqrt(self.cs * (2 - self.cs) * self.mueff) * zw
++    hs = np.linalg.norm(self.ps) / np.sqrt(1 - (1 - self.cs) ** (2 * self.t)) / self.chiN < 1.4 + 2.0 / (self.D + 1)
++    self.pc = (1 - self.cc) * self.pc + (np.sqrt(self.cc * (2 - self.cc) * self.mueff) * yw if hs else 0.0)
++    self.C = (1 - self.c1 - self.cmu) * self.C + self.c1 * self.pc ** 2 + self.cmu * (self.w @ (self.y[sel] ** 2))
++    self.C = np.maximum(self.C, 1e-12)
++    self.sigma *= np.exp((self.cs / self.ds) * (np.linalg.norm(self.ps) / self.chiN - 1.0))
++    self.sigma = float(np.clip(self.sigma, 1e-3, 1.0))
++    return {"gen": gen, "sigma": self.sigma_scalar(), "c1": self.c1, "cmu": self.cmu,
++            "C_min": float(self.C.min()), "C_max": float(self.C.max())}
++
++
++def make_outer_optimizer(name, mean, pop, rng, sigma, antithetic, **kw):
++  if name == "ridge":
++    return RidgeTR(mean, pop, rng, probe_sigma=kw.pop("probe_sigma", sigma), antithetic=antithetic, **kw)
++  if name == "snes":
++    return SNES(mean, pop, rng, sigma=sigma, antithetic=antithetic, **kw)
++  if name == "sepcma":
++    return SepCMA(mean, pop, rng, sigma=sigma, antithetic=antithetic, **kw)
++  raise ValueError("unknown optimizer %r" % (name,))
++
++
++class EvalDB:
++  """Accumulates every population evaluation of a wave; saved as one npz."""
++
++  def __init__(self, path, term_names):
++    self.path = path; self.term_names = list(term_names)
++    self.X, self.F, self.gen, self.rot, self.W, self.M, self.S = [], [], [], [], [], [], []
++
++  def add(self, gen, rotate, x, per_term, w, mean, sigma):
++    self.X.append(np.asarray(x, dtype=np.float32)); self.F.append(np.asarray(per_term, dtype=np.float32).T)
++    self.gen.append(np.full(len(x), gen, dtype=np.int32)); self.rot.append(np.full(len(x), rotate, dtype=np.int32))
++    self.W.append(np.asarray(w, dtype=np.float32)); self.M.append(np.asarray(mean, dtype=np.float32))
++    self.S.append(np.float32(sigma))
++
++  def save(self):
++    if not self.path or not self.X:
++      return
++    np.savez_compressed(self.path, x=np.concatenate(self.X), per_term=np.concatenate(self.F),
++                        gen=np.concatenate(self.gen), rotate=np.concatenate(self.rot),
++                        term_weights=np.stack(self.W), mean_before=np.stack(self.M),
++                        sigma=np.array(self.S), term_names=np.array(self.term_names))

@@ -1,0 +1,638 @@
+diff --git a/bench/round11_launcher.sh b/bench/round11_launcher.sh
+index 34ceda6..75594d0 100755
+--- a/bench/round11_launcher.sh
++++ b/bench/round11_launcher.sh
+@@ -7,7 +7,10 @@ echo "[$(date -u +%H:%M)] round-10 exited; launching round-11 in parallel with r
+ XLA_PYTHON_CLIENT_MEM_FRACTION=0.35 bash bench/round10_chain.sh > logs/round10_chain_run.log 2>&1 &
+ CHAINPID=$!
+ sleep 900  # let validation compiles finish before the wave grabs memory
+-setsid nohup env XLA_PYTHON_CLIENT_MEM_FRACTION=0.45 /home/ubuntu/venvs/discorl/bin/python bench/waves/round11_wave.py checkpoints/round10_wave.pkl > logs/round11.log 2>&1 < /dev/null &
++# adopt round-10 only if the CRN-paired fresh-seed gate accepts it (else seed from round-10's own input)
++SEED=$(PY=/home/ubuntu/venvs/discorl/bin/python bash bench/gate_adopt.sh checkpoints/round10_wave.pkl --log logs/round10.log)
++echo "[$(date -u +%H:%M)] round-11 seed: $SEED ($(tail -1 logs/gate_round10_wave.log))" >> logs/round11_watch.log
++setsid nohup env XLA_PYTHON_CLIENT_MEM_FRACTION=0.45 /home/ubuntu/venvs/discorl/bin/python bench/waves/round11_wave.py "$SEED" > logs/round11.log 2>&1 < /dev/null &
+ wait $CHAINPID
+ XLA_PYTHON_CLIENT_MEM_FRACTION=0.2 timeout 1800 /home/ubuntu/venvs/discorl/bin/python bench/control_probe.py checkpoints/round10_wave.pkl round10 > logs/control_round10.log 2>&1
+ echo "[$(date -u +%H:%M)] round-10 validation+control done; round-11 training" >> logs/round11_watch.log
+@@ -17,4 +20,6 @@ echo "[$(date -u +%H:%M)] round-11 exited; validating" >> logs/round11_watch.log
+ sed 's/round10_wave/round11_wave/g; s/pixel_round10/pixel_round11/g; s/fval_round10/fval_round11/g; s/chain_round10/chain_round11/g' bench/round10_chain.sh > bench/round11_chain.sh
+ XLA_PYTHON_CLIENT_MEM_FRACTION=0.5 bash bench/round11_chain.sh > logs/round11_chain_run.log 2>&1
+ XLA_PYTHON_CLIENT_MEM_FRACTION=0.3 timeout 1800 /home/ubuntu/venvs/discorl/bin/python bench/control_probe.py checkpoints/round11_wave.pkl round11 > logs/control_round11.log 2>&1
++# gate round-11 (wave flag CONTRAST_DIR) -> checkpoints/round11_wave_gated.pkl is what round-12 must chain on
++PY=/home/ubuntu/venvs/discorl/bin/python bash bench/gate_adopt.sh checkpoints/round11_wave.pkl --contrast-dir 1 --log logs/round11.log >> logs/round11_watch.log
+ echo "[$(date -u +%H:%M)] round-11 validation+control done" >> logs/round11_watch.log
+diff --git a/bench/validation_server.py b/bench/validation_server.py
+new file mode 100644
+index 0000000..75e30e1
+--- /dev/null
++++ b/bench/validation_server.py
+@@ -0,0 +1,274 @@
++"""Paired, compile-once, vmapped held-out validation for N rules x S seeds x cells (D5-P2).
++
++Every rule sees exactly the same (env instance, fresh-agent seed, run seed) per unit
++(common random numbers), so per-unit differences against a reference rule cancel
++env/agent/RNG luck.  One XLA program per (group shape, K, n_rules, n_runs-per-chunk):
++all six families of a group, all seeds and all rules are vmapped into it (family
++differences are array-valued; reward_noise is made a traced scalar so the six
++families share one static signature -- numerically identical for noise 0 since
++0*N(0,1)=0 and the noise RNG is split unconditionally).
++
++Fresh seeds follow the audit recipe and are never used by discovery or fval:
++  env_seed = 3_100_000 + 10007*gi + 1009*fi + 101*rep
++  agent    = envgroups.init_agent_for_group(group, seed=env_seed)
++  run seed = env_seed (PRNGKey(42000+seed) rollouts, PRNGKey(43000+seed) reset)
++
++Metrics per run (modal greedy regret, lower is better; vals[..., 2]):
++  final = vals[-1]   (== the audit's vals[-1][2])
++  late  = mean of validation rows in the last 25% of inner steps
++  auc   = mean of all validation rows
++Per cell: tail = worst (max) seed regret.
++
++Library:  run_grid(rules, ...) -> Grid;  paired(grid, ref=0) -> per-cell diffs.
++CLI:      python bench/validation_server.py rule_a.pkl[:key] rule_b.pkl[:key] ... \
++            [--reps 2] [--groups base16,...] [--K 150] [--bench-seq] [--json out]
++"""
++from __future__ import annotations
++
++import argparse
++import functools
++import json
++import os
++import pickle
++import sys
++import time
++
++os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.1")
++_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++if _ROOT not in sys.path:
++  sys.path.insert(0, _ROOT)
++
++import numpy as np
++import jax
++import jax.numpy as jnp
++
++from nanodisco import rule_episodic, mdps
++from nanodisco.envgroups import GROUP_CONFIGS, HIGHDIM_GROUPS, make_one_env, init_agent_for_group
++from nanodisco.discovery.evaluate import _eval_discovered_program, _split_static, eval_discovered
++
++AUDIT_GROUPS = ("base16", "chainlike", "fewact", "manyact", "hidim")
++AUDIT_FAMILIES = ("det", "stoch", "noisy", "sparse", "det_dense", "chain")
++_GCFG = {g["name"]: g for g in tuple(GROUP_CONFIGS) + tuple(HIGHDIM_GROUPS)}
++SEED_BASE = 3_100_000
++
++
++def env_seed(gi, fi, rep):
++  return SEED_BASE + 10007 * gi + 1009 * fi + 101 * rep
++
++
++def set_flags(key_ema=True, iter_reads=1, contrast_dir=None, dirscale=None):
++  """Module-level rule flags; must be set before the first trace."""
++  rule_episodic.KEY_EMA = bool(key_ema)
++  rule_episodic.ITER_READS = int(iter_reads)
++  if contrast_dir is not None:
++    rule_episodic.CONTRAST_DIR = bool(contrast_dir)
++    os.environ["ND_CONTRAST_DIR"] = "1" if contrast_dir else "0"
++  if dirscale is not None:
++    os.environ["ND_DIRSCALE"] = str(dirscale)
++
++
++def load_rule(spec):
++  """'path.pkl' (best_rule|rule) or 'path.pkl:key' (e.g. :initial_rule)."""
++  path, _, key = spec.partition(":")
++  d = pickle.load(open(path, "rb"))
++  if key:
++    return d[key], d
++  return (d.get("best_rule") or d["rule"]), d
++
++
++# ---------------------------------------------------------------- units / envs
++_ENV_CACHE = {}
++
++
++def make_unit(group, gi, family, fi, rep, batch=24):
++  """(env with traced reward_noise, qtab, vtab, agent, run_seed) for one unit.  Cached."""
++  k = (group, gi, family, fi, rep, batch)
++  if k in _ENV_CACHE:
++    return _ENV_CACHE[k]
++  g = _GCFG[group]
++  s = env_seed(gi, fi, rep)
++  e = make_one_env(family, s, batch, g["num_states"], g["num_actions"], g["horizon"],
++                   obs_dim=g.get("obs_dim", 16), embed_mode=g.get("embed_mode", "unit"))
++  q, v = mdps.q_tables(e, gamma=0.99)
++  e["reward_noise"] = np.float32(e.get("reward_noise", 0.0))   # traced -> one compile for all families
++  ag = init_agent_for_group(g, seed=s)
++  _ENV_CACHE[k] = (e, np.asarray(q), np.asarray(v), ag, s)
++  return _ENV_CACHE[k]
++
++
++# ---------------------------------------------------------------- the program
++@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "inner_steps", "validation_stride"))
++def _grid_program(rules, memory, agents, env_arrays, qtabs, vtabs, seeds, inner_lr, *, rule_static,
++                  env_static, inner_steps, validation_stride):
++  """rules: stacked [R,...]; agents/env/q/v/seeds stacked [N,...].  Returns vals [R,N,T,3]."""
++  def run(rp, ag, ea, q, v, s):
++    _, vals = _eval_discovered_program.__wrapped__(
++        rp, memory, ag, ea, q, v, inner_lr, s, rule_static=rule_static, env_static=env_static,
++        rule_impl=rule_episodic, inner_steps=inner_steps, y_cost=0.0, z_cost=0.0,
++        validation_stride=validation_stride)
++    return vals                                       # drop finals: memory-heavy, unused
++  over_runs = jax.vmap(run, in_axes=(None, 0, 0, 0, 0, 0))
++  return jax.vmap(over_runs, in_axes=(0, None, None, None, None, None))(
++      rules, agents, env_arrays, qtabs, vtabs, seeds)
++
++
++def _stack(xs):
++  return jax.tree.map(lambda *a: jnp.stack([jnp.asarray(x) for x in a]), *xs)
++
++
++def summarize_curve(vals, K):
++  """vals [..., T, 3] -> dict of [...] arrays (modal regret)."""
++  m = vals[..., 2]
++  rows = np.arange(m.shape[-1])
++  late = rows >= int(0.75 * K)
++  return {"final": m[..., -1], "late": np.nanmean(np.where(late, m, np.nan), axis=-1),
++          "auc": np.nanmean(m, axis=-1)}
++
++
++class Grid:
++  """Results: metric arrays shaped [R, n_cells, reps]; cells listed in .cells."""
++
++  def __init__(self, cells, reps, metrics, seconds, compiles):
++    self.cells, self.reps, self.metrics, self.seconds, self.compiles = cells, reps, metrics, seconds, compiles
++
++  def merge(self, other):
++    assert self.cells == other.cells
++    m = {k: np.concatenate([self.metrics[k], other.metrics[k]], axis=2) for k in self.metrics}
++    return Grid(self.cells, self.reps + other.reps, m, self.seconds + other.seconds,
++                self.compiles + other.compiles)
++
++
++def run_grid(rules, groups=AUDIT_GROUPS, families=AUDIT_FAMILIES, reps=(0,), K=150, batch=24,
++             slots=1024, value_dim=64, inner_lr=1e-2, chunk=6, log=False):
++  """Evaluate every rule on every (group, family, rep) unit with CRN pairing.
++
++  rules: list of rule pytrees with identical structure/static fields (stacked on a rule axis).
++  chunk: runs per launch, fixed (padded) so results are reproducible across batching; keep it constant
++  within an experiment.  Default 6 = one rep of the six families (CPU-optimal; raise on GPU, e.g. 48).
++  """
++  rp_list = [_split_static(r) for r in rules]
++  rule_static = rp_list[0][1]
++  if any(st != rule_static for _, st in rp_list):
++    raise ValueError("rules differ in static fields; evaluate them in separate grids")
++  rstack = _stack([r for r, _ in rp_list])
++  mem = rule_episodic.initial_memory(12, batch, value_dim=value_dim, slots=slots)
++  reps = tuple(reps)
++  cells = [(g, f) for g in groups for f in families]
++  R = len(rules)
++  out = {k: np.full((R, len(cells), len(reps)), np.nan) for k in ("final", "late", "auc")}
++  t0 = time.time(); compiles = 0
++  for g in groups:
++    gi = AUDIT_GROUPS.index(g) if g in AUDIT_GROUPS else 50 + list(_GCFG).index(g)
++    units = [(ci, fi, ri) for ci, (gg, f) in enumerate(cells) if gg == g
++             for fi in [AUDIT_FAMILIES.index(f) if f in AUDIT_FAMILIES else 50 + families.index(f)]
++             for ri in range(len(reps))]
++    for start in range(0, len(units), chunk):
++      part = units[start:start + chunk]
++      # Always pad to exactly `chunk` runs: one executable per group AND a fixed vmap width.  Per-run
++      # results depend (chaotically, via float summation order) on the launch width, so a fixed width
++      # makes every unit's value invariant to how reps are grouped into looks/batches.
++      pad = part + [part[-1]] * (chunk - len(part))
++      built = [make_unit(g, gi, cells[ci][1], fi, reps[ri], batch) for ci, fi, ri in pad]
++      split = [_split_static(b[0]) for b in built]
++      env_static = split[0][1]
++      before = _grid_program._cache_size()
++      vals = _grid_program(rstack, mem, _stack([b[3] for b in built]), _stack([e for e, _ in split]),
++                           _stack([b[1] for b in built]), _stack([b[2] for b in built]),
++                           jnp.asarray([b[4] for b in built], dtype=jnp.int32), jnp.float32(inner_lr),
++                           rule_static=rule_static, env_static=env_static, inner_steps=int(K),
++                           validation_stride=10)
++      vals = np.asarray(vals)[:, :len(part)]
++      compiles += _grid_program._cache_size() - before
++      s = summarize_curve(vals, K)
++      for j, (ci, fi, ri) in enumerate(part):
++        for k in out:
++          out[k][:, ci, ri] = s[k][:, j]
++      if log:
++        print(f"  [{g}] {start + len(part)}/{len(units)} units x {R} rules  t={time.time() - t0:.0f}s", flush=True)
++  return Grid(cells, list(reps), out, time.time() - t0, compiles)
++
++
++def run_sequential(rules, groups, families, reps, K=150, batch=24, slots=1024, value_dim=64):
++  """fval_v4-style reference path: one eval_discovered call per (rule, unit)."""
++  mem = rule_episodic.initial_memory(12, batch, value_dim=value_dim, slots=slots)
++  cells = [(g, f) for g in groups for f in families]
++  out = np.full((len(rules), len(cells), len(reps)), np.nan)
++  t0 = time.time()
++  for ci, (g, f) in enumerate(cells):
++    gi, fi = AUDIT_GROUPS.index(g), AUDIT_FAMILIES.index(f)
++    for ri, rep in enumerate(reps):
++      e, q, v, ag, s = make_unit(g, gi, f, fi, rep, batch)
++      e = dict(e); e["reward_noise"] = float(e["reward_noise"])   # original static path
++      for r, rp in enumerate(rules):
++        vals, _ = eval_discovered(rp, mem, ag, e, q, v, rule_episodic, inner_steps=K, seed=s)
++        out[r, ci, ri] = vals[-1][2]
++  return out, time.time() - t0
++
++
++# ---------------------------------------------------------------- paired analysis
++def paired(grid, ref=0, metric="final"):
++  """Per-cell paired, cell-normalised improvement of each rule vs `ref`.
++
++  delta[r, c] = mean_rep(reg_ref - reg_r) / mean_rep(reg_ref)   (positive = rule r better)
++  Also per-unit deltas (normalised by the cell mean of the reference) for sign/Wilcoxon tests."""
++  m = grid.metrics[metric]
++  base = np.nanmean(m[ref], axis=-1)                    # [C]
++  scale = np.where(np.abs(base) > 1e-6, base, np.nan)
++  unit = (m[ref][None] - m) / scale[None, :, None]      # [R, C, reps]
++  cell = np.nanmean(unit, axis=-1)                      # [R, C]
++  worst = (np.nanmax(m[ref], -1)[None] - np.nanmax(m, -1)) / scale[None]
++  return {"cell": cell, "unit": unit, "worst_seed": worst, "scale": base}
++
++
++def seeds_needed(unit_deltas, effect=0.05, alpha=0.05, power=0.8):
++  """Paired units needed to detect a mean normalised regret difference `effect` (two-sided)."""
++  from scipy.stats import norm
++  sd = float(np.nanstd(unit_deltas, ddof=1))
++  z = norm.ppf(1 - alpha / 2) + norm.ppf(power)
++  return {"unit_sd": sd, "units": int(np.ceil((z * sd / effect) ** 2))}
++
++
++def main():
++  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++  ap.add_argument("rules", nargs="+", help="pkl[:key]; first is the reference")
++  ap.add_argument("--reps", type=int, default=1)
++  ap.add_argument("--groups", default=",".join(AUDIT_GROUPS))
++  ap.add_argument("--families", default=",".join(AUDIT_FAMILIES))
++  ap.add_argument("--K", type=int, default=150)
++  ap.add_argument("--chunk", type=int, default=6)
++  ap.add_argument("--contrast-dir", type=int, default=None)
++  ap.add_argument("--iter-reads", type=int, default=1)
++  ap.add_argument("--bench-seq", action="store_true", help="also time the sequential fval path on group 1")
++  ap.add_argument("--json", default=None)
++  a = ap.parse_args()
++  set_flags(True, a.iter_reads, contrast_dir=a.contrast_dir)
++  rules = [load_rule(s)[0] for s in a.rules]
++  groups, fams = a.groups.split(","), a.families.split(",")
++  grid = run_grid(rules, groups, fams, reps=range(a.reps), K=a.K, chunk=a.chunk, log=True)
++  n_rc = len(rules) * len(grid.cells) * a.reps
++  print(f"grid: {len(rules)} rules x {len(grid.cells)} cells x {a.reps} reps in {grid.seconds:.1f}s "
++        f"({grid.seconds / n_rc:.2f}s per rule-cell-rep, {grid.compiles} compiles)")
++  res = {"rules": a.rules, "seconds": grid.seconds, "compiles": grid.compiles, "per_rule_unit_s": grid.seconds / n_rc}
++  for r in range(1, len(rules)):
++    for metric in ("final", "late", "auc"):
++      p = paired(grid, 0, metric)
++      c = p["cell"][r]
++      print(f"rule{r} vs ref [{metric:5s}] mean cell delta {np.nanmean(c):+.4f}  wins {int(np.sum(c > 0))}/{len(c)}"
++            + (f"  worst-seed delta {np.nanmean(p['worst_seed'][r]):+.4f}" if metric == "final" else ""))
++    sn = seeds_needed(paired(grid, 0, "final")["unit"][r])
++    print(f"rule{r}: per-unit sd {sn['unit_sd']:.3f} -> {sn['units']} paired units for 5% @ a=.05, power .8")
++    res[f"rule{r}"] = {"cell_delta_final": paired(grid, 0, "final")["cell"][r].tolist(), **sn}
++  if a.bench_seq:
++    g1 = groups[:1]
++    sub = run_grid(rules, g1, fams, reps=range(a.reps), K=a.K, chunk=a.chunk)   # warm, same shapes
++    seq, ts = run_sequential(rules, g1, fams, range(a.reps), K=a.K)
++    nn = len(rules) * len(fams) * a.reps
++    print(f"[{g1[0]}] vmapped warm {sub.seconds / nn:.2f}s/rule-cell-rep vs sequential {ts / nn:.2f}s "
++          f"(x{ts / max(sub.seconds, 1e-9):.2f}); max |final diff| {np.nanmax(np.abs(seq - sub.metrics['final'])):.3g}")
++    res["bench_seq"] = {"vmapped_s": sub.seconds / nn, "sequential_s": ts / nn}
++  if a.json:
++    json.dump(res, open(a.json, "w"), indent=1)
++
++
++if __name__ == "__main__":
++  main()
+diff --git a/bench/wave_gate.py b/bench/wave_gate.py
+new file mode 100644
+index 0000000..ef19c5a
+--- /dev/null
++++ b/bench/wave_gate.py
+@@ -0,0 +1,287 @@
++"""Wave gate: accept a discovery wave's output only if it beats its input on fresh, CRN-paired held-out data.
++
++Motivation: a fresh-seed audit found 4 of 6 waves did not improve held-out regret (3 regressed by 8-19%)
++while every log claimed +2-6% -- exactly what max-of-noisy-evaluations selection produces.
++
++Usage
++  python bench/wave_gate.py checkpoints/round11_wave.pkl --contrast-dir 1 --log logs/round11.log
++  python bench/wave_gate.py --a old.pkl --b new.pkl          # two rule pickles (a = incumbent)
++Checkpoint mode compares initial_rule (incumbent) vs best_rule (or --cand-key rule).
++
++Evaluation (bench/validation_server.py): 5 groups x 6 families = 30 cells, K150, B24, 1024 slots, fresh
++seeds 3,100,000+10007*gi+1009*fi+101*rep, fresh init_agent_for_group agent per unit, KEY_EMA=True,
++ITER_READS=1 (+ wave flags), both rules on identical env/agent/run seeds; one compile per group.
++
++Statistics (unit = cell; positive delta = candidate better):
++  delta_c = mean_rep(reg_inc - reg_cand) / mean_rep(reg_inc)
++  look k: z_k = mean(delta) / (sd(delta)/sqrt(C)); O'Brien-Fleming two-sided bounds b_k = c_L*sqrt(L/k)
++     z_k >= b_k  -> ACCEPT (stop)           z_k <= -b_k -> REJECT, regression (stop)
++     z_k <  0 at k >= 2 -> REJECT, futility (stop; non-binding, conservative for adoption)
++     final look without crossing -> REJECT, not shown to improve
++  --stat strat uses z_strat = mean(delta) / sqrt(pooled within-cell seed var / (C*reps)) instead: the estimand is
++  the fixed 30-cell suite (seeds random), ~4x more power for small effects, >=2 reps per look.
++  Also reported: cell-bootstrap 95% CI, cell sign test, Wilcoxon, pair-level sign SPRT (--rule sprt uses it
++  as the stopping rule instead: H0 p=.5 vs H1 p=.5+d on unit-level wins), late-window and worst-seed deltas.
++  --min-effect requires the point estimate to exceed it as well.
++Exit status: 0 ACCEPT, 1 REJECT, 2 error.  --json writes the full record.
++"""
++from __future__ import annotations
++
++import argparse
++import json
++import math
++import os
++import re
++import sys
++import time
++
++os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.1")
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import numpy as np
++from scipy import stats
++
++import validation_server as vs
++
++# two-sided alpha=0.05 O'Brien-Fleming constants c_L (Jennison & Turnbull table 2.3)
++OBF_C = {1: 1.960, 2: 1.977, 3: 2.004, 4: 2.024, 5: 2.040, 6: 2.053, 8: 2.072, 10: 2.087}
++
++
++def obf_bound(k, L):
++  c = OBF_C.get(L) or OBF_C[min(OBF_C, key=lambda x: abs(x - L))]
++  return c * math.sqrt(L / k)
++
++
++# ---------------------------------------------------------------- log-claim null
++_GEN = re.compile(r"^(\d+) center (\S+) eliteval (\S+) .*best (\S+) elapsed (\S+)")
++
++
++def log_claim_null(path):
++  """Claimed gain (best-initial)/|initial| vs E[max of N iid N(0,s^2)] / |initial|.
++
++  s = sd of logged center/elite validation fitnesses; N = 2 evaluations per generation (center, elite),
++  generation count extrapolated from the elapsed-time of logged generations to the wave's total seconds."""
++  init, vals, best, gens, el, total = None, [], None, [], [], None
++  for line in open(path):
++    line = line.strip()
++    if line.startswith("initial "):
++      init = float(line.split()[1])
++    m = _GEN.match(line)
++    if m:
++      g, c, e, b, t = int(m[1]), float(m[2]), float(m[3]), float(m[4]), float(m[5])
++      vals += [c, e]; best = b; gens.append(g); el.append(t)
++    if "DONE" in line and "seconds" in line:
++      toks = line.split()
++      best = float(toks[toks.index("seconds") - 1]); total = float(toks[toks.index("seconds") + 1])
++  if init is None or len(vals) < 4:
++    return None
++  if len(gens) >= 2:
++    per_gen = (el[-1] - el[0]) / max(gens[-1] - gens[0], 1)
++    n_gen = gens[-1] + 1 + max(0, int(((total or el[-1]) - el[-1]) / per_gen))
++  else:
++    n_gen = gens[-1] + 1
++  N = 2 * n_gen
++  s = float(np.std(vals, ddof=1))
++  # E[max of N iid N(0,1)] by quadrature
++  x = np.linspace(-8, 8, 20001)
++  emax = float(np.trapezoid(x * N * stats.norm.pdf(x) * stats.norm.cdf(x) ** (N - 1), x))
++  claim = (best - init) / abs(init)
++  null = emax * s / abs(init)
++  p = 1.0 - stats.norm.cdf((best - init) / s) ** N
++  return {"initial": init, "best": best, "claimed_gain": claim, "N_evals": N, "s": s,
++          "null_expected_max_gain": null, "p_claim_under_null": float(p),
++          "claim_explained_by_noise": bool(claim <= 2 * null or p > 0.05)}
++
++
++# ---------------------------------------------------------------- statistics
++def analyse(grid, metric="final", n_boot=10000, seed=0):
++  p = vs.paired(grid, 0, metric)
++  cell = p["cell"][1]; cell = cell[np.isfinite(cell)]
++  unit = p["unit"][1].ravel(); unit = unit[np.isfinite(unit)]
++  C = len(cell)
++  mean = float(np.mean(cell)); sd = float(np.std(cell, ddof=1))
++  z = mean / (sd / math.sqrt(C)) if sd > 0 else 0.0
++  rng = np.random.default_rng(seed)
++  boots = np.mean(cell[rng.integers(0, C, (n_boot, C))], axis=1)
++  wins = int(np.sum(cell > 0)); losses = int(np.sum(cell < 0))
++  sign_p = float(stats.binomtest(wins, wins + losses, 0.5).pvalue) if wins + losses else 1.0
++  try:
++    wil_p = float(stats.wilcoxon(cell).pvalue)
++  except ValueError:
++    wil_p = 1.0
++  uw = int(np.sum(unit > 0)); ul = int(np.sum(unit < 0))
++  # stratified (fixed-suite) z: SE from pooled within-cell seed variance only; needs >= 2 reps per cell
++  U = p["unit"][1]
++  r = U.shape[-1]
++  z_strat = None
++  if r >= 2:
++    sw2 = float(np.nanmean(np.nanvar(U, axis=-1, ddof=1)))
++    z_strat = mean / math.sqrt(sw2 / (C * r)) if sw2 > 0 else 0.0
++  return {"metric": metric, "cells": C, "units": int(unit.size), "mean_delta": mean, "z": z, "z_strat": z_strat,
++          "ci95": [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))],
++          "cell_wins": wins, "cell_losses": losses, "sign_p": sign_p, "wilcoxon_p": wil_p,
++          "unit_wins": uw, "unit_losses": ul, "unit_sd": float(np.std(unit, ddof=1)) if unit.size > 1 else None,
++          "worst_seed_delta": float(np.nanmean(p["worst_seed"][1]))}
++
++
++def sprt_llr(wins, losses, d=0.15):
++  p1 = 0.5 + d
++  return wins * math.log(p1 / 0.5) + losses * math.log((1 - p1) / 0.5)
++
++
++# ---------------------------------------------------------------- catch (optional, informational/veto)
++def catch_paired(rules, n_seeds=4, inner_steps=300, slots=1024):
++  """Paired Catch final greedy return (mean of last 4 validation rows); fresh agent per seed.  Higher=better."""
++  import jax, jax.numpy as jnp
++  from nanodisco import catch, agent as compact_agent, meta_train, rule_episodic
++  from nanodisco.core import Adam
++  from nanodisco.discovery.evaluate import _split_static, _join_static
++  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++  from catch_nano_eval import greedy_validation, ROWS, COLS, A
++  batch = 64
++  env = catch.init(batch, ROWS, COLS)
++  vf = greedy_validation({"rows": ROWS, "cols": COLS, "batch_size": batch, "num_actions": A}, hidden=64)
++  mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64, value_dim=64, slots=slots)
++  split = [_split_static(r) for r in rules]
++  rst = split[0][1]
++  rstack = jax.tree.map(lambda *a: jnp.stack(a), *[r for r, _ in split])
++  seeds = [3_200_000 + 101 * i for i in range(n_seeds)]
++  agents = jax.tree.map(lambda *a: jnp.stack(a), *[
++      compact_agent.init_params(jax.random.PRNGKey(s), ROWS * COLS, A, hidden=64, latent=8, rank=8, torso=(48,),
++                                key_dim=32, key_mode=3, key_center=0) for s in seeds])
++
++  @jax.jit
++  def prog(rstack, agents, seeds):
++    def one(rp, ag, s):
++      rp = _join_static(rp, rst)
++      def env_step(rng, state, action):
++        return catch.step(rng, state, action, env)
++      es, obs, _, _ = catch.reset(jax.random.PRNGKey(51000 + s), env)
++      h = compact_agent.initial_state(batch, 64)
++      rngs = jax.random.split(jax.random.PRNGKey(52000 + s), (inner_steps, ROWS))
++      _, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
++          ag, Adam.init(ag), rp, mem, env_step, es, obs, h, rngs, A, 64, 1e-2, vf, val_dim=1,
++          y_cost=0.0, z_cost=0.0, inner_backprop=False, rule_impl=rule_episodic, validation_stride=15)
++      return vals[:, 0]
++    return jax.vmap(lambda rp: jax.vmap(lambda ag, s: one(rp, ag, s))(agents, seeds))(rstack)
++  t0 = time.time()
++  v = np.asarray(prog(rstack, agents, jnp.asarray(seeds, dtype=jnp.int32)))   # [R, S, T]
++  fin = np.array([[np.mean(row[np.isfinite(row)][-4:]) for row in r] for r in v])
++  d = fin[1] - fin[0]
++  return {"seeds": n_seeds, "inc_final": fin[0].tolist(), "cand_final": fin[1].tolist(),
++          "mean_delta_return": float(np.mean(d)), "wins": int(np.sum(d > 0)), "losses": int(np.sum(d < 0)),
++          "seconds": time.time() - t0}
++
++
++# ---------------------------------------------------------------- gate
++def gate(inc, cand, *, looks=4, reps_per_look=1, rule="obf", stat="cells", min_effect=0.0, sprt_d=0.15, alpha=0.05,
++         groups=vs.AUDIT_GROUPS, families=vs.AUDIT_FAMILIES, K=150, chunk=6, log=print, stop=True):
++  """Group-sequential paired gate.  stop=False runs every look (calibration) but keeps the first decision."""
++  grid = None; history = []; decision = None; reason = None; stop_look = None
++  A_s, B_s = math.log((1 - 0.2) / alpha), math.log(0.2 / (1 - alpha))   # SPRT bounds, beta=0.2
++  t0 = time.time()
++  for k in range(1, looks + 1):
++    reps = range((k - 1) * reps_per_look, k * reps_per_look)
++    g = vs.run_grid([inc, cand], groups, families, reps=reps, K=K, chunk=chunk)
++    grid = g if grid is None else grid.merge(g)
++    st = analyse(grid)
++    st["look"] = k; st["elapsed_s"] = time.time() - t0
++    st["late_mean_delta"] = analyse(grid, "late")["mean_delta"]
++    b = obf_bound(k, looks)
++    st["obf_bound"] = b
++    zz = st["z_strat"] if stat == "strat" else st["z"]
++    st["z_used"] = zz
++    llr = sprt_llr(st["unit_wins"], st["unit_losses"], sprt_d); st["sprt_llr"] = llr
++    history.append(st)
++    log(f"look {k}/{looks}: {st['units']} paired units  delta {st['mean_delta']:+.4f} "
++        f"CI[{st['ci95'][0]:+.4f},{st['ci95'][1]:+.4f}]  z {st['z']:+.2f}"
++        + (f" z_strat {st['z_strat']:+.2f}" if st['z_strat'] is not None else "") + f" (bound {b:.2f}, {stat})  "
++        f"cells {st['cell_wins']}W/{st['cell_losses']}L sign p {st['sign_p']:.3g}  wilcoxon p {st['wilcoxon_p']:.3g}  "
++        f"late {st['late_mean_delta']:+.4f}  worst-seed {st['worst_seed_delta']:+.4f}  "
++        f"sprt {llr:+.2f} [{B_s:.2f},{A_s:.2f}]  t={st['elapsed_s']:.0f}s")
++    if decision is not None:
++      pass
++    elif rule == "obf":
++      if zz >= b and st["mean_delta"] > min_effect:
++        decision, reason = "ACCEPT", f"OBF efficacy bound crossed at look {k} ({stat})"
++      elif zz <= -b:
++        decision, reason = "REJECT", f"OBF harm bound crossed at look {k} ({stat}, regression)"
++      elif k >= 2 and zz < 0 and k < looks:
++        decision, reason = "REJECT", f"futility at look {k} (z<0)"
++    else:
++      if llr >= A_s and st["mean_delta"] > min_effect:
++        decision, reason = "ACCEPT", f"sign SPRT upper bound at look {k}"
++      elif llr <= B_s:
++        decision, reason = "REJECT", f"sign SPRT lower bound at look {k}"
++    if decision and stop_look is None:
++      stop_look = k
++      if stop:
++        break
++  if decision is None:
++    decision, reason = "REJECT", f"no bound crossed after {looks} looks (not shown to improve)"
++    stop_look = looks
++  h = history[stop_look - 1]
++  return {"decision": decision, "reason": reason, "looks": history, "stop_look": stop_look,
++          "seconds": h["elapsed_s"], "units_used": h["units"], "runs_used": 2 * h["units"],
++          "total_seconds": time.time() - t0, "cells": [list(c) for c in grid.cells],
++          "raw_final": grid.metrics["final"].tolist()}   # [2 rules, cells, reps] modal regret
++
++
++def main():
++  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++  ap.add_argument("ckpt", nargs="?", help="wave checkpoint (initial_rule vs best_rule)")
++  ap.add_argument("--cand-key", default="best_rule", help="best_rule | rule")
++  ap.add_argument("--a", help="incumbent rule pkl[:key]"); ap.add_argument("--b", help="candidate rule pkl[:key]")
++  ap.add_argument("--log", help="wave log for the log-claim null check")
++  ap.add_argument("--looks", type=int, default=4); ap.add_argument("--reps-per-look", type=int, default=1)
++  ap.add_argument("--rule", choices=("obf", "sprt"), default="obf")
++  ap.add_argument("--stat", choices=("cells", "strat"), default="cells",
++                  help="cells: cells are random units (audit recipe; generalises to new cells, detects >~10%%); "
++                       "strat: fixed 30-cell suite, within-cell seed variance only (detects ~5%%; forces >=2 reps/look)")
++  ap.add_argument("--min-effect", type=float, default=0.0)
++  ap.add_argument("--no-stop", action="store_true", help="run all looks (for calibration)")
++  ap.add_argument("--contrast-dir", type=int, default=None); ap.add_argument("--dirscale", type=float, default=None)
++  ap.add_argument("--iter-reads", type=int, default=1)
++  ap.add_argument("--groups", default=",".join(vs.AUDIT_GROUPS))
++  ap.add_argument("--K", type=int, default=150)
++  ap.add_argument("--chunk", type=int, default=6, help="fixed vmap width (keep constant; 48 on GPU)")
++  ap.add_argument("--catch", type=int, default=0, help="also run N paired Catch seeds (informational)")
++  ap.add_argument("--catch-veto", action="store_true", help="REJECT if Catch return drops on a majority of seeds")
++  ap.add_argument("--json", default=None)
++  a = ap.parse_args()
++  if a.ckpt:
++    import pickle
++    d = pickle.load(open(a.ckpt, "rb"))
++    from nanodisco import rule_episodic
++    rule_episodic.apply_artifact_arch(d)
++    inc, cand = d["initial_rule"], (d.get(a.cand_key) or d["rule"])
++  else:
++    inc, cand = vs.load_rule(a.a)[0], vs.load_rule(a.b)[0]
++  vs.set_flags(True, a.iter_reads, contrast_dir=a.contrast_dir, dirscale=a.dirscale)
++  out = {"ckpt": a.ckpt, "a": a.a, "b": a.b, "flags": {"KEY_EMA": True, "ITER_READS": a.iter_reads,
++                                                        "CONTRAST_DIR": vs.rule_episodic.CONTRAST_DIR}}
++  if a.log:
++    out["log_null"] = ln = log_claim_null(a.log)
++    if ln:
++      print(f"log claim: {ln['claimed_gain']:+.2%} over initial; max-of-{ln['N_evals']} noise null "
++            f"E={ln['null_expected_max_gain']:+.2%} (s={ln['s']:.4f}), P(claim|null)={ln['p_claim_under_null']:.2f}"
++            f" -> {'explained by noise' if ln['claim_explained_by_noise'] else 'exceeds noise'}", flush=True)
++  if a.stat == "strat":
++    a.reps_per_look = max(2, a.reps_per_look)
++  res = gate(inc, cand, looks=a.looks, reps_per_look=a.reps_per_look, rule=a.rule, stat=a.stat, min_effect=a.min_effect,
++             groups=a.groups.split(","), K=a.K, chunk=a.chunk, log=lambda s: print(s, flush=True), stop=not a.no_stop)
++  out.update(res)
++  if a.catch:
++    c = catch_paired([inc, cand], a.catch)
++    out["catch"] = c
++    print(f"catch: mean delta return {c['mean_delta_return']:+.3f} ({c['wins']}W/{c['losses']}L of {c['seeds']}) "
++          f"{c['seconds']:.0f}s", flush=True)
++    if a.catch_veto and out["decision"] == "ACCEPT" and c["losses"] > c["seeds"] // 2:
++      out["decision"], out["reason"] = "REJECT", "catch veto: return dropped on a majority of seeds"
++  print(f"WAVE GATE: {out['decision']} -- {out['reason']}  ({out['runs_used']} runs, {out['seconds']:.0f}s)", flush=True)
++  if a.json:
++    json.dump(out, open(a.json, "w"), indent=1, default=float)
++  sys.exit(0 if out["decision"] == "ACCEPT" else 1)
++
++
++if __name__ == "__main__":
++  main()
+diff --git a/bench/gate_adopt.sh b/bench/gate_adopt.sh
+new file mode 100644
+index 0000000..62d7e77
+--- /dev/null
++++ b/bench/gate_adopt.sh
+@@ -0,0 +1,36 @@
++#!/bin/bash
++# Gate a finished wave checkpoint and emit the checkpoint the next wave should be seeded from.
++#
++#   SEED=$(bash bench/gate_adopt.sh checkpoints/round10_wave.pkl [wave_gate flags...])
++#   python bench/waves/round11_wave.py "$SEED"
++#
++# Writes checkpoints/<name>_gated.pkl = the wave checkpoint with rule/best_rule set to the
++# candidate (best_rule) on ACCEPT, or to the wave's own initial_rule on REJECT, plus a "gate"
++# record; prints only that path on stdout (all gate output goes to logs/gate_<name>.log and
++# logs/gate_<name>.json).  Every wave script loads d.get("best_rule") or d["rule"], so the next
++# wave never chains on a regressed output.  If the gate errors, falls back to the incumbent (fail closed).
++# Pass the wave's own flags, e.g. --contrast-dir 1, and --log logs/<wave>.log for the claim-null check.
++set -u
++CKPT=$1; shift
++REPO=$(cd "$(dirname "$0")/.." && pwd)
++PY=${PY:-python}
++NAME=$(basename "$CKPT" .pkl)
++OUT=$REPO/checkpoints/${NAME}_gated.pkl
++cd "$REPO"
++XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.1} timeout ${GATE_TIMEOUT:-3600} \
++  $PY bench/wave_gate.py "$CKPT" --json logs/gate_${NAME}.json "$@" > logs/gate_${NAME}.log 2>&1
++RC=$?
++$PY - "$CKPT" "$OUT" "$RC" logs/gate_${NAME}.json <<'PYEOF' >&2
++import json, os, pickle, sys
++ckpt, out, rc, js = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
++d = pickle.load(open(ckpt, "rb"))
++accept = rc == 0
++rec = json.load(open(js)) if os.path.exists(js) else {"decision": "ERROR", "rc": rc}
++chosen = (d.get("best_rule") or d["rule"]) if accept else d["initial_rule"]
++g = dict(d); g["rule"] = chosen; g["best_rule"] = chosen
++g["gate"] = {"decision": "ACCEPT" if accept else ("REJECT" if rc == 1 else "ERROR->REJECT"),
++             "reason": rec.get("reason"), "source": ckpt, "stats": rec.get("looks", [])[-1:] }
++pickle.dump(g, open(out, "wb"))
++print(f"gate {os.path.basename(ckpt)}: {g['gate']['decision']} ({rec.get('reason')}) -> {out}")
++PYEOF
++echo "$OUT"

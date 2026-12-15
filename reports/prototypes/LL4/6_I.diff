@@ -1,0 +1,60 @@
+--- a/nanodisco/cont_train.py
++++ b/nanodisco/cont_train.py
+@@ -34,7 +34,37 @@
+                                    pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                    validation_stride: int = 1):
+   from . import rule_cont as rule_impl
+-  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
++  # Flat-buffer Adam: the live (non-frozen) leaves' m/v are carried as one flat
++  # vector, and each update is one elementwise pass over concatenated grads/params
++  # (same per-element ops as Adam.update; measured rounding-level, <=1.2e-7). Frozen leaves keep
++  # m = v = 0 and p unchanged, exactly as Adam.update(frozen=...) leaves them.
++  frozen_all = FROZEN + ("key_version",)
++  live = [k for k in agent_params if k not in frozen_all]
++  live_tree = {k: agent_params[k] for k in live}
++  live_leaves, live_def = jax.tree.flatten(live_tree)
++  sizes = [x.size for x in live_leaves]
++  offs = [sum(sizes[:i]) for i in range(len(sizes) + 1)]
++
++  def flat(tree):
++    return jnp.concatenate([jnp.ravel(x) for x in jax.tree.leaves({k: tree[k] for k in live})])
++
++  def unflat(vec):
++    return jax.tree.unflatten(live_def, [vec[offs[i]:offs[i + 1]].reshape(x.shape)
++                                         for i, x in enumerate(live_leaves)])
++
++  def adam_flat(p_e, grads, opt_e, lr, beta1=0.9, beta2=0.999, eps=1e-8, max_norm=1.0):
++    g = flat(grads)
++    t = opt_e["t"] + 1
++    m = beta1 * opt_e["m"] + (1.0 - beta1) * g
++    v = beta2 * opt_e["v"] + (1.0 - beta2) * jnp.square(g)
++    bc1 = 1.0 - beta1 ** t
++    bc2 = 1.0 - beta2 ** t
++    step = lr * (m / bc1) / (jnp.sqrt(jax.lax.stop_gradient(v) / bc2) + eps)
++    new_p = flat(p_e) - jnp.clip(step, -max_norm, max_norm)
++    return dict(p_e) | unflat(new_p), {"m": m, "v": v, "t": t}
++
++  opt_flat = {"m": flat(opt_state["m"]), "v": flat(opt_state["v"]), "t": opt_state["t"]}
++  init = (agent_params, opt_flat, env_state, obs, agent_state, rule_memory)
+ 
+   def step(carry, scan_input):
+     step_rngs, step_index = scan_input
+@@ -114,8 +144,7 @@
+ 
+     def epoch_update(p_e, opt_e, hint):
+       loss, grads = jax.value_and_grad(batch_loss)(p_e, hint)
+-      grads = freeze_key_grads(grads)
+-      p_e, opt_e = Adam.update(p_e, grads, opt_e, lr=eff_lr, frozen=FROZEN + ("key_version",))
++      p_e, opt_e = adam_flat(p_e, grads, opt_e, lr=eff_lr)
+       return (p_e, opt_e), loss
+ 
+     # Epoch 0 replays exactly the parameters the rollout used, so its hidden
+@@ -135,4 +164,7 @@
+     return (p, opt_state, new_env_state, final_obs, final_h, new_memory), (val, jnp.mean(losses))
+ 
+   indices = jnp.arange(rngs.shape[0])
+-  return jax.lax.scan(step, init, (rngs, indices))
++  (p, opt_f, *rest), ys = jax.lax.scan(step, init, (rngs, indices))
++  opt_out = {"m": dict(opt_state["m"]) | unflat(opt_f["m"]),
++             "v": dict(opt_state["v"]) | unflat(opt_f["v"]), "t": opt_f["t"]}
++  return (p, opt_out, *rest), ys

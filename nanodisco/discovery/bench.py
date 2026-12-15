@@ -31,8 +31,7 @@ def bench_rule(rule_impl, rule_params, agent_params, memconfig, inner_steps=100,
   for B in batch_sizes:
     env = mdps.init(B, num_states=16, num_actions=num_actions, horizon=horizon, obs_dim=16, seed=44)
 
-    def env_step(rng, state, action):
-      return mdps.step(rng, state, action, env)
+    env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
     rm = rule_impl.initial_memory(12, B, **memconfig)
     rng = jax.random.PRNGKey(0)
     es, obs, _, _ = mdps.reset(rng, env)

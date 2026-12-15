@@ -1,0 +1,106 @@
+diff --git a/nanodisco/discovery/blackbox_groups.py b/nanodisco/discovery/blackbox_groups.py
+index 9cce508..1fc0a36 100644
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -10,6 +10,7 @@ training curve.
+ """
+ from __future__ import annotations
+
++import os
+ import time
+ import pickle
+ import numpy as np
+@@ -19,7 +20,8 @@ from jax.flatten_util import ravel_pytree
+
+ from nanodisco import mdps, agent as compact_agent, meta_train
+ from nanodisco.core import Adam
+-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
++from nanodisco.mdp_validate import (zero_hidden_regret_soft_hard, modal_returns,
++                                    zero_hidden_policy_all, exact_policy_regret, all_states_soft_hard)
+ from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
+ from nanodisco.discovery.blackbox_cma import HEAD_KEYS
+
+@@ -32,7 +34,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+                       time_limit=None, out_path=None, log=True, seed=0,
+                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
+                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
+-                      families=None, train_keys=None, core_keys_subset=None):
++                      families=None, train_keys=None, core_keys_subset=None,
++                      fitness_mode=None, catch_weight=None):
+   # adversarial: instead of uniform averaging across groups/families, weight
+   # each group's fitness contribution inversely to the current rule's
+   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
+@@ -43,6 +46,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   B = batch
+   HID = hidden
+   K = inner_steps
++  # Fitness objective (semantic-by-design switch; default = production):
++  #   "prod"          strided soft/hard + modal validation, latemin-weighted aggregate, raw-mean combine.
++  #   "exact_auc"     validation = -exact softmax-policy regret over ALL (lane,t,s) (backward induction
++  #                   on the known P,R); aggregate = AUC (nanmean over every recorded point);
++  #                   combine = per-group z-score across the population, catch down-weighted.
++  #   "exact_auc_mix" as exact_auc, but validation = -(0.25 exact + 0.25 hard_all + 0.5 modal).
++  fitness_mode = fitness_mode or os.environ.get("ND_FITNESS", "prod")
++  assert fitness_mode in ("prod", "exact_auc", "exact_auc_mix"), fitness_mode
++  EXACT = fitness_mode != "prod"
++  catch_weight = float(os.environ.get("ND_CATCH_W", "0.25") if catch_weight is None else catch_weight)
+
+   keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
+   # scalar trainables that may be absent from the base artifact: zero-init means
+@@ -160,14 +173,23 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+         return mdps.step(rng, state, action, env)
+
+       def validation_fn(p):
+-        soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
++        if fitness_mode == "exact_auc":
++          return -exact_policy_regret(p, env, vtab, A, HID)
++        if fitness_mode == "exact_auc_mix":
++          probs = zero_hidden_policy_all(p, env, A, HID)
++          exact = exact_policy_regret(p, env, vtab, A, HID, probs=probs)
++          _, hard = all_states_soft_hard(probs, qtab, vtab)
++        else:
++          soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
+         mr = modal_returns(p, env, A, HID)
+         modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr) / env["horizon"]
+-        return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
++        return -((0.25 * exact if EXACT else 0.25 * soft) + 0.25 * hard + 0.5 * modal)
+       finals, vals = meta_train.scan_online_inner_updates_adam_curve(
+           ap, os0, rp, rm, env_step, es, obs, h0, rngs, A, HID, 1e-2,
+           validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+           rule_impl=rule_impl, validation_stride=5)
++      if EXACT:
++        return jnp.nanmean(vals)  # AUC over every recorded validation point
+       late = meta_train.recorded_points(vals, 5)[-8:]
+       finite = jnp.isfinite(late)
+       latemin = jnp.min(jnp.where(finite, late, -1.0))
+@@ -224,6 +246,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+           cap, os0, rp, crm, env_step, es, obs, h0, rngs, CA, 64, 1e-2,
+           validation_fn, y_cost=y_cost, z_cost=z_cost, inner_backprop=False,
+           rule_impl=rule_impl, validation_stride=5)
++      if EXACT:
++        return jnp.nanmean(vals)  # AUC over every recorded validation point
+       late = meta_train.recorded_points(vals, 5)[-8:]
+       finite = jnp.isfinite(late)
+       latemin = jnp.min(jnp.where(finite, late, -1.0))
+@@ -406,8 +430,21 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+         w[under] += excess * w[under] / np.sum(w[under])
+     return w / np.sum(w)
+
++  catch_idx = len(groups) if include_catch else None
++
+   def combine(per_group, w):
+     # per_group: (nterms, pop) or (nterms,)
++    if EXACT:
++      w = np.array(w, dtype=np.float64)
++      if catch_idx is not None:
++        w[catch_idx] *= catch_weight
++      w = w / np.sum(w)
++      if per_group.ndim == 2:
++        # per-group z-score across the population: each group contributes rank-scale
++        # signal regardless of its raw regret scale; constant groups contribute 0.
++        mu_g = np.mean(per_group, axis=1, keepdims=True)
++        sd_g = np.std(per_group, axis=1, keepdims=True)
++        per_group = np.where(sd_g > 1e-12, (per_group - mu_g) / np.maximum(sd_g, 1e-12), 0.0)
+     return np.sum(per_group * w.reshape((-1,) + (1,) * (per_group.ndim - 1)), axis=0)
+
+   def full_popfitness(headvs, envs, catch_inputs=None, w=None, pixel_inputs=None):

@@ -1,0 +1,27 @@
+--- a/nanodisco/rule_cont.py
++++ b/nanodisco/rule_cont.py
+@@ -25,6 +25,7 @@
+ # post-write read reuses the pre-write (B,M,Q) similarity matrix and recomputes
+ # only the `steps` written slot rows.  Env toggle for A/B on other hardware.
+ CONT_SHARED_QK = _os.environ.get("ND_CONT_SHARED_QK", "1") == "1"
++CONT_ZCOL = _os.environ.get("ND_CONT_ZCOL", "1") == "1"
+ 
+ 
+ def _read_slots(simT, temp, logmass, vals, t, a):
+@@ -36,7 +37,15 @@
+   scores = temp * simT + logmass[:, :, None]
+   smax = jnp.max(scores, axis=1, keepdims=True)
+   e = jnp.exp(scores - smax)
+-  u = jnp.einsum("bmq,bmv->bqv", e, vals.astype(jnp.float32))
++  v32 = vals.astype(jnp.float32)
++  if CONT_ZCOL:
++    # Z = e @ 1 as an extra value column of the AV GEMM instead of a separate sum
++    # reduction re-reading the (B,M,Q) exponentials (float reassociation only).
++    u = _bm_to_tb(jnp.einsum("bmq,bmv->bqv", e, jnp.concatenate(
++        [v32, jnp.ones(v32.shape[:-1] + (1,), jnp.float32)], axis=-1)), t, a)
++    z = u[..., -1:]
++    return u[..., :-1] / z, 1.0 / z
++  u = jnp.einsum("bmq,bmv->bqv", e, v32)
+   z = _bm_to_tb(jnp.transpose(jnp.sum(e, axis=1, keepdims=True), (0, 2, 1)), t, a)
+   return _bm_to_tb(u, t, a) / z, 1.0 / z
+ 

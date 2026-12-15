@@ -1,0 +1,36 @@
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -431,12 +431,13 @@
+   ds = 1.0 + 2.0 * max(0.0, np.sqrt((mueff - 1.0) / (D + 1.0)) - 1.0) + cs
+   chiN = np.sqrt(D) * (1.0 - 1.0 / (4.0 * D) + 1.0 / (21.0 * D ** 2))
+   pc = np.zeros(D); ps = np.zeros(D); rng = np.random.default_rng(123 + seed)
+-  best = -1e9; bestmean = mean.copy(); hist = []; t0 = time.time()
++  best = -1e9; bestmean = mean.copy(); hist = []; t0 = time.time(); mean_fg = None
+   if log or adversarial:
+     if log:
+       print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
+             "scen/group", scen_per_group, flush=True)
+     initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++    mean_fg = init_fg
+     if log:
+       print("initial", initv, flush=True)
+     if adversarial:
+@@ -455,7 +456,9 @@
+     z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
+     x = mean + sigma * y
+     gen_envs = build_gen_envs(gen)
+-    w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
++    # mean is unchanged since it was last validated (previous gen's center or the initial
++    # evaluation, same program and inputs), so its per-group fitness is reused, not recomputed.
++    w = adv_weights(mean_fg) if adversarial else None
+     fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
+     order = np.argsort(fits)[::-1]; sel = order[:mu]
+     yw = np.sum(weights[:, None] * y[sel], axis=0)
+@@ -468,6 +471,7 @@
+     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
+     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
+     center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++    mean_fg = center_fg
+     hist.append(center)
+     elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+     if elite > best:

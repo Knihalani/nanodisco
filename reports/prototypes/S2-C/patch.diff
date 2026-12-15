@@ -1,0 +1,217 @@
+diff --git a/nanodisco/discovery/blackbox_groups.py b/nanodisco/discovery/blackbox_groups.py
+index b5969b7..37f7962 100644
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -33,7 +33,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
+                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
+                       families=None, train_keys=None, core_keys_subset=None, trace=None,
+-                      exact_engine=True, batch_val_evals=False):
++                      exact_engine=True, batch_val_evals=False,
++                      catch_seeds=1, catch_val_seeds=1, catch_chunk=4):
+   # adversarial: instead of uniform averaging across groups/families, weight
+   # each group's fitness contribution inversely to the current rule's
+   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
+@@ -57,6 +58,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   #    host sync per evaluation instead of one per group.
+   # batch_val_evals (rounding-level change, default off): evaluate center and
+   # elite on the validation set as one 2-member population call per group.
++  # catch_seeds / catch_val_seeds (S2-C, default 1 = legacy single catch run,
++  # bitwise): score the catch term as the mean over n independent replicates
++  # (agent init, env reset, inner rng streams), shared by all members (CRN).
++  # Replicate j=0 is exactly the legacy draw.  The replicates run inside ONE
++  # program: lax.map over chunks of catch_chunk seeds with vmap inside each
++  # chunk (catch_chunk<=0 or >=n: a single vmap).  The program returns
++  # (pop, n); the host takes the mean.  catch_val_seeds does the same for the
++  # fixed center/elite validation inputs (seed 7777).
+   B = batch
+   HID = hidden
+   K = inner_steps
+@@ -224,6 +233,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+ 
+   catch_fns = None
+   catch_agent = None
++  n_catch = max(int(catch_seeds), 1)
++  n_catch_val = max(int(catch_val_seeds), 1)
++  catch_rep_fns = None
++  catch_caps = None
++
++  class _CatchReps(tuple):
++    # (n, caps_n, (init_esobs, rngs)) -- marks multi-replicate catch inputs.
++    pass
++
+   if include_catch:
+     from nanodisco import catch as catch_mod
+     CA = 3
+@@ -287,6 +305,37 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+ 
+     catch_val_inputs = make_catch_inputs(7777)
+ 
++    n_cap = max(n_catch, n_catch_val)
++    if n_cap > 1:
++      # S2-C replicates: j=0 is exactly the legacy agent init / env reset / rngs.
++      caps = [cap] + [compact_agent.init_params(jax.random.PRNGKey(300 + seed + 7919 * j), 64, CA, hidden=64,
++                                                latent=8, rank=8, torso=(64,), key_dim=32, key_mode=3)
++                      for j in range(1, n_cap)]
++      catch_caps = jax.tree.map(lambda *a: jnp.stack(a), *caps)
++
++      def catch_rep(headv, c, caps_n, init_esobs, rngs):
++        # (n,) catch fitness over replicates, one program.
++        n = int(rngs.shape[0])
++        f = lambda xs: catch_one(headv, c, *xs)
++        if catch_chunk and 0 < int(catch_chunk) < n:
++          return jax.lax.map(f, (caps_n, init_esobs, rngs), batch_size=int(catch_chunk))
++        return jax.vmap(f)((caps_n, init_esobs, rngs))
++
++      def catch_popfitness_rep(headvs, c, caps_n, init_esobs, rngs):
++        return jax.vmap(lambda hh: catch_rep(hh, c, caps_n, init_esobs, rngs))(headvs)  # (pop, n)
++
++      catch_rep_fns = (jax.jit(catch_popfitness_rep), jax.jit(catch_rep))
++
++    def make_catch_inputs_multi(sd, n):
++      if n == 1:
++        return make_catch_inputs(sd)
++      ins = [make_catch_inputs(sd + 1_000_003 * j) for j in range(n)]
++      return _CatchReps((n, jax.tree.map(lambda a: a[:n], catch_caps),
++                         jax.tree.map(lambda *a: jnp.stack(a), *ins)))
++
++    if n_catch_val > 1:
++      catch_val_inputs = make_catch_inputs_multi(7777, n_catch_val)
++
+ 
+   pixel_fns = {}
+   pixel_agents = {}
+@@ -366,9 +415,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
+     return out
+ 
++  _catch_in_cache = {}
++
+   def gen_catch_inputs(gen):
+     rotate = gen // rotate_every
+-    return make_catch_inputs(5000 + rotate * 13)
++    if n_catch == 1:
++      return make_catch_inputs(5000 + rotate * 13)
++    if rotate not in _catch_in_cache:
++      _catch_in_cache.clear()
++      _catch_in_cache[rotate] = make_catch_inputs_multi(5000 + rotate * 13, n_catch)
++    return _catch_in_cache[rotate]
+ 
+   # Fixed validation batches (heldout-ish within-run comparison) for center/elite tracking.
+   val_envs = {}
+@@ -387,20 +443,50 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+   nterms = len(groups) + (1 if include_catch else 0) + len(pixel_envs)
+ 
+   group_names = [g["name"] for g in groups]
++  last_catch_reps = None  # per-replicate catch fitness of the latest eval: (pop, n) or (n,)
+ 
+   def _eval_terms(which, headv, envs, catch_inputs, pixel_inputs):
+     # which: 0 = population program, 1 = single-member program.  With
+     # exact_engine all terms are dispatched before the single host fetch.
++    nonlocal last_catch_reps
+     sync = (lambda a: a) if exact_engine else jax.device_get
+     out = []
+     for g in groups:
+       out.append(sync(group_fns[g["name"]][which](headv, consts, agents[g["name"]], *envs[g["name"]])))
++    catch_rep = False
+     if include_catch and catch_inputs is not None:
+-      out.append(sync(catch_fns[which](headv, consts, catch_agent, *catch_inputs)))
++      if isinstance(catch_inputs, _CatchReps):
++        catch_rep = True
++        _, caps_n, cin = catch_inputs
++        out.append(sync(catch_rep_fns[which](headv, consts, caps_n, *cin)))
++      else:
++        out.append(sync(catch_fns[which](headv, consts, catch_agent, *catch_inputs)))
+     if pixel_envs and pixel_inputs is not None:
+       for pname in pixel_envs:
+         out.append(sync(pixel_fns[pname][which](headv, consts, pixel_agents[pname], *pixel_inputs[pname])))
+-    return jax.device_get(out)
++    out = jax.device_get(out)
++    if include_catch and catch_inputs is not None:
++      ci = len(groups)
++      if catch_rep:
++        last_catch_reps = np.asarray(out[ci])
++        out[ci] = np.mean(last_catch_reps, axis=-1, dtype=np.float64).astype(np.float32)
++      else:
++        last_catch_reps = np.asarray(out[ci])[..., None]
++    return out
++
++  def split_half_rel(reps):
++    # Spearman-Brown corrected split-half (even vs odd replicates) Spearman
++    # reliability of the replicate-mean catch fitness across members.
++    if reps is None or reps.ndim != 2 or reps.shape[1] < 2 or reps.shape[0] < 3:
++      return float("nan")
++    a = reps[:, 0::2].mean(1); b = reps[:, 1::2].mean(1)
++    ra = np.argsort(np.argsort(a)); rb = np.argsort(np.argsort(b))
++    if np.std(ra) == 0 or np.std(rb) == 0:
++      return float("nan")
++    r = float(np.corrcoef(ra, rb)[0, 1])
++    # Spearman-Brown only for r > 0; for r <= 0 it diverges toward -inf as
++    # r -> -1 (e.g. r=-0.71 -> -5.0), so report the raw split-half r instead.
++    return 2.0 * r / (1.0 + r) if r > 0.0 else r
+ 
+   def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None):
+     return np.stack([np.array(o) for o in _eval_terms(0, headvs, envs, catch_inputs, pixel_inputs)], axis=0)  # (nterms, pop)
+@@ -496,9 +582,12 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+       adv_ema = init_fg.copy(); adv_initialized = True
+ 
+   def snapshot():
++    config = dict(B=B, K=K, HID=HID, groups=[g["name"] for g in groups])
++    if n_catch != 1 or n_catch_val != 1:
++      config.update(catch_seeds=n_catch, catch_val_seeds=n_catch_val, catch_chunk=catch_chunk)
+     return {"rule": jax.device_get(with_head(head_in(mean), consts)), "best_rule": jax.device_get(with_head(head_in(bestmean), consts)),
+             "initial_rule": jax.device_get(base_rule), "agents": jax.device_get(agents),
+-            "config": dict(B=B, K=K, HID=HID, groups=[g["name"] for g in groups]),
++            "config": config,
+             "memconfig": dict(memconfig)}
+ 
+   for gen in range(iters):
+@@ -516,6 +605,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+     else:
+       w = None
+     fits = np.array(full_popfitness(head_in(x), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
++    catch_reps = last_catch_reps if include_catch else None
+     order = np.argsort(fits)[::-1]; sel = order[:mu]
+     yw = np.sum(weights[:, None] * y[sel], axis=0)
+     mean = mean + sigma * yw
+@@ -530,17 +620,28 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+       center_fg, elite_fg = val_pair_by_group(mean, x[order[0]])
+       wu = np.full(nterms, 1.0 / nterms)
+       center, elite = float(combine(center_fg, wu)), float(combine(elite_fg, wu))
++      center_catch_reps = None if not include_catch else last_catch_reps[0]
++      elite_catch_reps = None if not include_catch else last_catch_reps[1]
+     else:
+       center, center_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++      center_catch_reps = last_catch_reps if include_catch else None
+       elite, _ = full_fitness(head_in(x[order[0]]), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++      elite_catch_reps = last_catch_reps if include_catch else None
+     hist.append(center)
+     if elite > best:
+       best = elite; bestmean = x[order[0]].copy()
+     if center > best:
+       best = center; bestmean = mean.copy()
+     if trace is not None:
+-      trace.append({"mean": mean.copy(), "sigma": sigma, "fits": np.array(fits), "w": None if w is None else np.array(w),
+-                    "center": center, "center_fg": np.array(center_fg), "elite": elite, "t": time.time() - t0})
++      tr = {"mean": mean.copy(), "sigma": sigma, "fits": np.array(fits), "w": None if w is None else np.array(w),
++            "center": center, "center_fg": np.array(center_fg), "elite": elite, "t": time.time() - t0}
++      if include_catch:
++        # diagnostics only (S2-C): per-replicate catch fitness, (pop, n) train and (n,) val
++        tr.update(catch_reps=np.array(catch_reps), center_catch_reps=np.array(center_catch_reps),
++                  elite_catch_reps=np.array(elite_catch_reps))
++        if n_catch > 1:
++          tr["catch_rel"] = split_half_rel(catch_reps)
++      trace.append(tr)
+     if log and gen in (0, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200):
+       print(gen, "center", round(center, 4), "eliteval", round(elite, 4),
+             "trainmax", round(float(fits[order[0]]), 4),
+@@ -548,6 +649,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
+             "best", round(best, 4), "elapsed", round(time.time() - t0, 1), flush=True)
+       if adversarial:
+         print("   advw", np.round(adv_weights(center_fg, update_ema=False), 3), flush=True)
++      if include_catch and n_catch > 1:
++        print("   catch seeds", n_catch, "split-half rel", round(split_half_rel(catch_reps), 3),
++              "rep sd", round(float(np.mean(np.std(catch_reps, axis=1))), 4), flush=True)
+     if (gen + 1) % 20 == 0 and out_path:
+       pickle.dump(snapshot(), open(out_path, "wb"))
+     if time_limit and time.time() - t0 > time_limit:

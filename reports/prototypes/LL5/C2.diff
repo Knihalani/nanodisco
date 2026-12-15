@@ -1,0 +1,39 @@
+--- a/nanodisco/discovery/blackbox_groups.py
++++ b/nanodisco/discovery/blackbox_groups.py
+@@ -421,6 +421,15 @@
+       w = np.full(nterms, 1.0 / nterms)
+     return float(combine(fg, w)), fg
+ 
++  def pair_fitness(a, b):
++    # Validate two heads (center + elite) in ONE pop=2 launch per group instead of two
++    # single-head launches (the single-head `fitness` programs are then never compiled).
++    # float64 combine with uniform weights, as full_fitness.
++    pg = popfitness_by_group(jnp.array(np.stack([a, b]), dtype=jnp.float32), val_envs,
++                             catch_val_inputs if include_catch else None, pixel_val_inputs).astype(np.float64)
++    w = np.full(nterms, 1.0 / nterms)
++    return float(combine(pg[:, 0], w)), pg[:, 0], float(combine(pg[:, 1], w)), pg[:, 1]
++
+   mean = np.array(flat0, dtype=np.float64); sigma = 0.08; C = np.eye(D)
+   mu = pop // 4
+   weights = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1)); weights = weights / np.sum(weights)
+@@ -436,7 +445,7 @@
+     if log:
+       print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
+             "scen/group", scen_per_group, flush=True)
+-    initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++    initv, init_fg, _, _ = pair_fitness(mean, mean)
+     mean_fg = init_fg
+     if log:
+       print("initial", initv, flush=True)
+@@ -470,10 +479,9 @@
+     artmp = y[sel]
+     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
+     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
+-    center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
++    center, center_fg, elite, _ = pair_fitness(mean, x[order[0]])
+     mean_fg = center_fg
+     hist.append(center)
+-    elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+     if elite > best:
+       best = elite; bestmean = x[order[0]].copy()
+     if center > best:

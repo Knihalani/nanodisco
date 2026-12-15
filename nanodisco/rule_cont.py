@@ -18,7 +18,24 @@ import jax.numpy as jnp
 
 from .core import dense, categorical_kl, sign_log
 from .rule_episodic import (init_params, initial_memory, reverse_linear_memory,
-                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA)
+                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32)
+
+
+def attend_bm(qb4, keys, vals, logmass, temp, read):
+  """attend_fp32 for a query already in batch-major (B,T,A,K) layout, plus the
+  val_read projection of the retrieved values evaluated in that layout (one fewer
+  (T,B,A,V) relayout copy).  Same softmax ops as attend_fp32.
+  Returns (val, conf, val_score) in (T,B,A,...) layout."""
+  b, t, a, k = qb4.shape
+  qb = qb4.reshape(b, t * a, k)
+  sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
+  scores = temp * sim + logmass[:, None, :]
+  attn = jax.nn.softmax(scores, axis=-1)
+  val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
+  conf = jnp.max(attn, axis=-1)
+  vs = dense(val, read)[..., 0]
+  tr = lambda x: jnp.swapaxes(x.reshape((b, t, a) + x.shape[2:]), 0, 1)
+  return tr(val), tr(conf)[..., None], tr(vs)
 
 
 def kernel_weights(actions, probes, tau):
@@ -95,17 +112,25 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   centered = logits - jnp.mean(logits, axis=-1, keepdims=True)
   scaled = centered / (jnp.std(centered, axis=-1, keepdims=True) + 1e-5)
   taken = weights  # soft kernel weights replace the one-hot
-  rb = jnp.repeat(r[..., None, :], logits.shape[-1], axis=-2)
 
   key_source = agent_out.get("key", agent_out["z"])
   z_taken = klookup(agent_out["z"], weights)
-  if taken_keys is None:
-    key_taken = klookup(key_source, weights)
-  else:
-    key_taken = taken_keys
   key_scale = params.get("key_in_scale", 1.0)
   key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
-  write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
+  # Split keys: key = [key_state (shared by all probes), key_act], so key @ W is
+  # key_state @ W_top (once per (T,B)) + key_act @ W_bot -- no (T,B,P,2K) operand.
+  split_keys = ("key_state" in agent_out and "key_act" in agent_out and "key" in agent_out
+                and (taken_keys is None or isinstance(taken_keys, tuple)))
+  if split_keys:
+    kd_s = agent_out["key_state"].shape[-1]
+    st_proj = jnp.einsum("...i,io->...o", agent_out["key_state"], key_w[:kd_s])
+  if isinstance(taken_keys, tuple):
+    tk_state, tk_act = taken_keys
+    write_pre = jnp.einsum("...i,io->...o", tk_state, key_w[:tk_state.shape[-1]]) + jnp.einsum("...i,io->...o", tk_act, key_w[tk_state.shape[-1]:])
+  else:
+    key_taken = klookup(key_source, weights) if taken_keys is None else taken_keys
+    write_pre = jnp.einsum("...i,io->...o", key_taken, key_w)
+  write_key = jnp.tanh(write_pre + params["key_in"]["b"])
   raw_write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
   write_key = raw_write_key
   if KEY_EMA and "key_mean" in memory:
@@ -137,8 +162,21 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   rank = r.shape[-1]
   latent = z_taken.shape[-1]
 
-  query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
-  query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+  read_p = params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)})
+  # Batch-major query: retrieval wants (B,T*P,K); building the query from inputs
+  # transposed at (T,B,P,K_act)/(T,B,K) size avoids relayouting the (T,B,P,2K) query.
+  bm_query = split_keys and ITER_READS <= 1 and not (KEY_EMA and "key_mean" in memory)
+  if bm_query:
+    qa = jnp.einsum("tbpi,io->btpo", agent_out["key_act"], key_w[kd_s:])
+    query_bm = jnp.tanh(jnp.swapaxes(st_proj, 0, 1)[:, :, None, :] + qa + params["key_in"]["b"])
+    query_bm = query_bm / (jnp.linalg.norm(query_bm, axis=-1, keepdims=True) + 1e-3)
+  elif split_keys:
+    query = jnp.tanh(st_proj[..., None, :] + jnp.einsum("...i,io->...o", agent_out["key_act"], key_w[kd_s:])
+                     + params["key_in"]["b"])
+  else:
+    query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
+  if not bm_query:
+    query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
   if KEY_EMA and "key_mean" in memory:
     kmq = memory["key_mean"].astype(query.dtype)
     query_c = query - kmq[None, :, None, :]
@@ -146,14 +184,18 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
 
   def retrieve(keys, vals, mass):
-    sim = jnp.einsum("tbak,bmk->tbam", query, keys.astype(jnp.float32))
-    scores = temp * sim + jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2))[None, :, None, :]
-    attn = jax.nn.softmax(scores, axis=-1)
-    val = jnp.einsum("tbam,bmv->tbav", attn, vals.astype(jnp.float32))
-    conf = jnp.max(attn, axis=-1)[..., None]
-    return val, conf
+    return attend_fp32(query, keys, vals, jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2)), temp)
 
-  retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+  if bm_query:
+    retrieved_old, conf_old, val_score = attend_bm(
+        query_bm, slot_key, slot_val, jnp.log(jnp.maximum(slot_mass.astype(jnp.float32), 1e-2)), temp, read_p)
+  else:
+    retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+    val_score = None
+  if ITER_READS <= 1:
+    # Order the slot-table scatters after the pre-write read, so XLA updates the
+    # tables in place instead of copying them (identity on values).
+    conf_old, slot_key = jax.lax.optimization_barrier((conf_old, slot_key))
   if ITER_READS > 1 and "qrefine" in params:
     base_query = query
     for _round in range(ITER_READS - 1):
@@ -163,40 +205,38 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
       query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
       retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
   current_prior = klookup(retrieved_old, weights)
-  val_score = dense(retrieved_old, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+  if val_score is None:
+    val_score = dense(retrieved_old, read_p)[..., 0]
   current_scalar = klookup(val_score[..., None], weights)[..., 0]
   conf_scalar = klookup(conf_old, weights)[..., 0]
   mean_scalar = jnp.mean(val_score, axis=-1)
   policy_scalar = jnp.sum(probs * val_score, axis=-1)
   max_scalar = jnp.max(val_score, axis=-1)
-  next_probs = jnp.concatenate([probs[1:], jnp.zeros_like(probs[:1])], axis=0)
-  next_values = jnp.concatenate([retrieved_old[1:], jnp.zeros_like(retrieved_old[:1])], axis=0)
-  next_scalar = jnp.concatenate([val_score[1:], jnp.zeros_like(val_score[:1])], axis=0)
-  next_prior = jnp.sum(next_probs[..., None] * next_values, axis=-2)
+  # Next-step quantities are the current-step ones shifted by one in time (zero
+  # row appended), so each reduction over the probe axis is computed once.
+  def _shift(v):
+    return jnp.concatenate([v[1:], jnp.zeros_like(v[:1])], axis=0)
+  policy_current = jnp.sum(probs[..., None] * retrieved_old, axis=-2)
+  max_current = jnp.max(retrieved_old, axis=-2)
   live = (1.0 - terminal.astype(jnp.float32))[..., None]
-  next_prior = next_prior * live
-  next_policy_scalar = jnp.sum(next_probs * next_scalar, axis=-1) * live[..., 0]
-  next_max_scalar = jnp.max(next_scalar, axis=-1) * live[..., 0]
+  next_prior = _shift(policy_current) * live
+  next_policy_scalar = _shift(policy_scalar) * live[..., 0]
+  next_max_scalar = _shift(max_scalar) * live[..., 0]
 
   state_key = agent_out.get("state_key", agent_out["z"][:, :, 0, :])
-  next_state_key = jnp.concatenate([state_key[1:], jnp.zeros_like(state_key[:1])], axis=0)
+  next_state_key = _shift(state_key)
   next_state_key = next_state_key * live
   value_inputs = [r, z_taken, (rewards + (params.get("nov_gain", 0.0) if isinstance(params, dict) else 0.0) * novelty)[..., None], next_state_key, current_prior, next_prior]
   width = params["val_in"]["w"].shape[0]
   if width >= rank + latent + state_key.shape[-1] + 1 + 4 * value_dim:
-    next_w = jnp.concatenate([weights[1:], jnp.zeros_like(weights[:1])], axis=0)
-    realized_next = klookup(next_values, next_w) * live
-    max_next = jnp.max(next_values, axis=-2) * live
+    realized_next = _shift(current_prior) * live
+    max_next = _shift(max_current) * live
     value_inputs.extend([realized_next, max_next])
   if width >= rank + latent + state_key.shape[-1] + 1 + 7 * value_dim:
     mean_current = jnp.mean(retrieved_old, axis=-2)
-    policy_current = jnp.sum(probs[..., None] * retrieved_old, axis=-2)
-    max_current = jnp.max(retrieved_old, axis=-2)
     value_inputs.extend([mean_current, policy_current, max_current])
   if width >= rank + latent + state_key.shape[-1] + 9 + 7 * value_dim:
-    next_actions_scalar = jnp.concatenate([actions[1:], jnp.zeros_like(actions[:1])], axis=0)
-    next_w2 = jnp.concatenate([weights[1:], jnp.zeros_like(weights[:1])], axis=0)
-    next_realized_scalar = klookup(next_scalar[..., None], next_w2)[..., 0]
+    next_realized_scalar = _shift(current_scalar)
     scalar_stats = jnp.stack([
         current_scalar, mean_scalar, policy_scalar, max_scalar,
         next_policy_scalar, next_max_scalar, conf_scalar, next_realized_scalar * live[..., 0]], axis=-1)
@@ -244,33 +284,65 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
   new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
   new_ptr = (memory["ptr"] + steps + 1) % slots
-  retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
-  val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+  if bm_query:
+    retrieved_new, conf_new, val_score_new = attend_bm(
+        query_bm, new_slot_key, new_slot_val, jnp.log(jnp.maximum(new_slot_mass.astype(jnp.float32), 1e-2)), temp, read_p)
+  else:
+    retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
+    val_score_new = dense(retrieved_new, read_p)[..., 0]
 
+  pi_scale = params.get("pi_in_scale", 1.0)
+  pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
+  R = r.shape[-1]
+  # pi_in rows: [rb | taken*rb | (1-taken)*rb | action_feat].  rb is r broadcast over
+  # probes, so its three blocks are one (T,B,R)x(R,3O) GEMM, combined per probe with
+  # the kernel weight; with split keys the state-key rows are applied per (T,B) too.
+  r3 = jnp.einsum("...i,iko->...ko", r, pi_w[:3 * R].reshape(3, R, -1).transpose(1, 0, 2))
+  base_pre = r3[..., 0, :]
+  af_w = pi_w[3 * R:]
+  n_pre = 3 + agent_out["z"].shape[-1]  # probs, scaled, taken, z
+  if split_keys:
+    base_pre = base_pre + jnp.einsum("...i,io->...o", agent_out["key_state"], af_w[n_pre:n_pre + kd_s])
+    key_feat = agent_out["key_act"]
+    af_w = jnp.concatenate([af_w[:n_pre], af_w[n_pre + kd_s:]], axis=0)
+  else:
+    key_feat = key_source
   action_feat = jnp.concatenate([
       probs[..., None],
       scaled[..., None],
       taken[..., None],
       agent_out["z"],
-      key_source,
+      key_feat,
       retrieved_old,
       retrieved_new,
       conf_old,
       conf_new,
   ], axis=-1)
-  credit_feat = jnp.concatenate([
-      taken[..., None] * rb,
-      (1.0 - taken[..., None]) * rb,
-  ], axis=-1)
-  pi_input = jnp.concatenate([rb, credit_feat, action_feat], axis=-1)
-  pi_scale = params.get("pi_in_scale", 1.0)
-  pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
-  pi_h = jax.nn.relu(jnp.einsum("...i,io->...o", pi_input, pi_w) + params["pi_in"]["b"])
-  mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
-  if params["pi_mem"]["w"].shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
-    clk_conf = clk1[None, :, None, None]
-    mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
-  mem_score = dense(mem_input, params["pi_mem"])[..., 0]
+  pm_w = params["pi_mem"]["w"]
+  # pi_mem is linear in [retrieved_old, retrieved_new, conf_old, conf_new] (the last
+  # rows of action_feat) plus per-probe scalars: it rides along as one extra output
+  # column of the action-feature GEMM instead of its own (T,B,P,2V+6) concat.
+  ride = pm_w.shape == (2 * value_dim + 6, 1)
+  if ride:
+    nv = 2 * value_dim + 2
+    col = jnp.concatenate([jnp.zeros((af_w.shape[0] - nv, 1), af_w.dtype), pm_w[:nv]], axis=0)
+    af_out = jnp.einsum("...i,io->...o", action_feat, jnp.concatenate([af_w, col], axis=1))
+    af_pi = af_out[..., :-1]
+    clk_c = clk1[None, :, None]
+    mem_score = (af_out[..., -1] + val_score * pm_w[nv, 0] + val_score_new * pm_w[nv + 1, 0]
+                 + conf_old[..., 0] * clk_c * pm_w[nv + 2, 0] + conf_new[..., 0] * clk_c * pm_w[nv + 3, 0]
+                 + params["pi_mem"]["b"][0])
+  else:
+    af_pi = jnp.einsum("...i,io->...o", action_feat, af_w)
+  pi_pre = (base_pre[..., None, :] + taken[..., None] * r3[..., None, 1, :]
+            + (1.0 - taken[..., None]) * r3[..., None, 2, :] + af_pi)
+  pi_h = jax.nn.relu(pi_pre + params["pi_in"]["b"])
+  if not ride:
+    mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
+    if pm_w.shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
+      clk_conf = clk1[None, :, None, None]
+      mem_input = jnp.concatenate([mem_input, conf_old * clk_conf, conf_new * clk_conf], axis=-1)
+    mem_score = dense(mem_input, params["pi_mem"])[..., 0]
   pi_raw = dense(pi_h, params["pi_out"])[..., 0] + mem_score
   pi_raw = pi_raw - jnp.mean(pi_raw, axis=-1, keepdims=True)
   _rms = jnp.sqrt(jnp.mean(jnp.square(pi_raw), axis=-1, keepdims=True) + 1e-8)

@@ -1,0 +1,23 @@
+--- a/nanodisco/agent.py
++++ b/nanodisco/agent.py
+@@ -233,13 +233,15 @@
+   def body(carry, inp):
+     g_t, d_t, u_t, r_t = inp
+     a = g_t + jnp.where(r_t[:, None] > 0, jnp.zeros_like(carry), carry)
+-    dhp = jnp.concatenate([a, a, a], axis=-1) * d_t
++    dhp = (a[:, None, :] * d_t).reshape(a.shape[0], -1)
+     return a * u_t + jnp.einsum("bo,io->bi", dhp, wh), a
+ 
+-  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D, U, rmask), reverse=True)
+-  A3 = jnp.concatenate([A, A, A], axis=-1)
+-  dXP = A3 * C
+-  dHP = A3 * D
++  D3 = D.reshape(D.shape[:-1] + (3, D.shape[-1] // 3))
++  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D3, U, rmask), reverse=True)
++  # [A,A,A] * C / D as broadcast multiplies over (T,B,3,H) views (no (T,B,3H) concat buffer)
++  A4 = A[..., None, :]
++  dXP = (A4 * C.reshape(D3.shape)).reshape(C.shape)
++  dHP = (A4 * D3).reshape(D.shape)
+   dwh = jnp.einsum("tbi,tbo->io", H_in, dHP)
+   dbh = jnp.sum(dHP, axis=(0, 1))
+   return dwh, dbh, dXP, dh0

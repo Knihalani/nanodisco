@@ -1,0 +1,178 @@
+From d5237360a504fe682b70ef83bf0dbebb4329c56d Mon Sep 17 00:00:00 2001
+From: int <int@localhost>
+Date: Mon, 14 Dec 2026 22:35:44 +0000
+Subject: [PATCH 03/19] INT L2: LL2/P2_C1_validation_hoist.diff [exact]
+
+---
+ nanodisco/agent.py              | 15 ++++++
+ nanodisco/discovery/evaluate.py | 13 +++--
+ nanodisco/mdp_validate.py       | 85 +++++++++++++++++++++------------
+ 3 files changed, 79 insertions(+), 34 deletions(-)
+
+diff --git a/nanodisco/agent.py b/nanodisco/agent.py
+index 60f5e66..955b671 100644
+--- a/nanodisco/agent.py
++++ b/nanodisco/agent.py
+@@ -85,6 +85,21 @@ def cell(params, state, obs):
+   return x, gru_from_pre(xp, hp, state)
+ 
+ 
++def cell_zero_state(params, obs):
++  """cell(params, zeros, obs) without the recurrent (N,H)x(H,3H) GEMM.
++
++  Every row of 0 @ Wh is the same (3H,) vector sum_i 0*Wh[i, :]: +-0 where the
++  column of Wh is finite, NaN where it holds a NaN/inf.  It is computed once on
++  Wh itself (an (H,3H) elementwise op, no GEMM) and added to bh, so the result
++  matches cell() for non-finite Wh too (NaN propagates exactly as in the GEMM);
++  for finite Wh it is bh + 0 == bh."""
++  x = apply_mlp(obs, params["torso"])
++  xp = dense(x, params["gru_x"])
++  wh, bh = params["gru_h"]["w"], params["gru_h"]["b"]
++  hp = jnp.broadcast_to(bh + jnp.sum(wh * jnp.zeros((), wh.dtype), axis=-2), xp.shape)
++  return x, gru_from_pre(xp, hp, jnp.zeros(xp.shape[:-1] + (hp.shape[-1] // 3,), xp.dtype))
++
++
+ def policy_logits(params, x, h, num_actions: int):
+   """Only the policy logits (what action sampling needs); same ops as heads()."""
+   head = dense(h, params["heads"])
+diff --git a/nanodisco/discovery/evaluate.py b/nanodisco/discovery/evaluate.py
+index c9d0870..c9dcb02 100644
+--- a/nanodisco/discovery/evaluate.py
++++ b/nanodisco/discovery/evaluate.py
+@@ -16,7 +16,8 @@ import jax.numpy as jnp
+ from nanodisco import mdps, agent as compact_agent, meta_train
+ from nanodisco.core import Adam
+ from nanodisco.meta_train import discounted_returns
+-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
++from nanodisco.mdp_validate import (zero_hidden_regret_soft_hard, modal_returns,
++                                    make_zero_hidden_regret_soft_hard, make_modal_returns)
+ 
+ 
+ def make_env(kind, seed, batch=32, num_states=16, num_actions=4, horizon=20, obs_dim=16):
+@@ -40,10 +41,14 @@ def make_env(kind, seed, batch=32, num_states=16, num_actions=4, horizon=20, obs
+ 
+ 
+ def valvec_fn(env, qtab, vtab, num_actions, hidden):
++  # Parameter-independent probe grids, q/v gathers and transition noise are built
++  # here, once, outside the inner-training scan; f only evaluates the agent.
++  soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, num_actions, hidden, stride=4)
++  modal_fn = make_modal_returns(env, num_actions, hidden)
++  v0 = jnp.array(vtab)[:, 0, :]
+   def f(p):
+-    soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, num_actions, hidden, stride=4)
+-    mr = modal_returns(p, env, num_actions, hidden)
+-    modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr)
++    soft, hard = soft_hard(p)
++    modal = jnp.mean(v0 - modal_fn(p))
+     return jnp.stack([soft, hard, modal])
+   return f
+ 
+diff --git a/nanodisco/mdp_validate.py b/nanodisco/mdp_validate.py
+index c866798..944cebb 100644
+--- a/nanodisco/mdp_validate.py
++++ b/nanodisco/mdp_validate.py
+@@ -34,8 +34,9 @@ def zero_hidden_regret(agent_params, env, qtab, vtab, num_actions, hidden, strid
+   return jnp.mean(regret)
+ 
+ 
+-def zero_hidden_regret_soft_hard(agent_params, env, qtab, vtab, num_actions, hidden, stride=1):
+-  """Soft and modal zero-hidden exact action-value regrets."""
++def _zero_hidden_grid(env, qtab, vtab, stride):
++  """Parameter-independent part of the zero-hidden probes: observations and the
++  exact q/v rows of every (lane, state, time) probe point."""
+   B=env['batch_size'];S=env['num_states'];H=env['horizon']
+   states=[]
+   for t in range(H):
+@@ -48,37 +49,61 @@ def zero_hidden_regret_soft_hard(agent_params, env, qtab, vtab, num_actions, hid
+   emb=env['embed'][lane,stb[:,0]]
+   timefeat=(stb[:,1:2].astype(jnp.float32)/jnp.maximum(1,H-1))
+   obs=jnp.concatenate([emb,timefeat],axis=-1)
+-  h=compact_agent.initial_state(stb.shape[0],hidden)
+-  out,_=compact_agent.forward(agent_params,h,obs,num_actions)
+-  probs=jax.nn.softmax(out['logits'],axis=-1)
+   q=jnp.array(qtab)[lane,stb[:,1],stb[:,0]]
+   v=jnp.array(vtab)[lane,stb[:,1],stb[:,0]]
+-  soft=jnp.sum(probs*(v[:,None]-q),axis=-1)
+-  greedy=jnp.argmax(probs,axis=-1)
+-  hard=(v-jnp.take_along_axis(q,greedy[:,None],axis=-1)[:,0])
+-  return jnp.mean(soft),jnp.mean(hard)
++  return obs,q,v
++
++
++def make_zero_hidden_regret_soft_hard(env, qtab, vtab, num_actions, hidden, stride=1):
++  """f(agent_params) -> zero_hidden_regret_soft_hard(agent_params, ...), with the
++  parameter-independent grid built once here (outside any training scan)."""
++  obs,q,v=_zero_hidden_grid(env,qtab,vtab,stride)
++  def f(agent_params):
++    x,h=compact_agent.cell_zero_state(agent_params,obs)
++    probs=jax.nn.softmax(compact_agent.policy_logits(agent_params,x,h,num_actions),axis=-1)
++    soft=jnp.sum(probs*(v[:,None]-q),axis=-1)
++    greedy=jnp.argmax(probs,axis=-1)
++    hard=(v-jnp.take_along_axis(q,greedy[:,None],axis=-1)[:,0])
++    return jnp.mean(soft),jnp.mean(hard)
++  return f
++
++
++def zero_hidden_regret_soft_hard(agent_params, env, qtab, vtab, num_actions, hidden, stride=1):
++  """Soft and modal zero-hidden exact action-value regrets."""
++  return make_zero_hidden_regret_soft_hard(env, qtab, vtab, num_actions, hidden, stride)(agent_params)
++
++
++def make_modal_returns(env, num_actions, hidden, gamma=0.99, rng=None):
++  """f(agent_params) -> modal_returns(agent_params, ...); the transition-sampling noise
++  (parameter-independent: fixed keys) is drawn once here.
++  categorical(key, logits) == argmax(gumbel(key, logits.shape) + logits)."""
++  B=env['batch_size'];S=env['num_states'];H=env['horizon']
++  stoch=env["transition_probs"] is not None
++  if stoch:
++    keys=[jax.random.PRNGKey(t+0 if rng is None else 0) if rng is None else jax.random.fold_in(rng,t) for t in range(H)]
++    gumbels=[jax.random.gumbel(k,(B*S,S),jnp.float32) for k in keys]
++  def f(agent_params):
++    lane=jnp.repeat(jnp.arange(B),S)
++    state=jnp.stack([jnp.tile(jnp.arange(S,dtype=jnp.int32),B),jnp.zeros(B*S,dtype=jnp.int32)],axis=-1)
++    h=None
++    total=jnp.zeros((B*S,),dtype=jnp.float32)
++    for t in range(H):
++      emb=env['embed'][lane,state[:,0]]
++      obs=jnp.concatenate([emb,state[:,1:2].astype(jnp.float32)/jnp.maximum(1,H-1)],axis=-1)
++      x,h=compact_agent.cell_zero_state(agent_params,obs) if h is None else compact_agent.cell(agent_params,h,obs)
++      action=jnp.argmax(compact_agent.policy_logits(agent_params,x,h,num_actions),axis=-1).astype(jnp.int32)
++      rew=env['reward'][lane,state[:,0],action]
++      if not stoch:
++        ns=env["transition"][lane,state[:,0],action]
++      else:
++        logits=jnp.log(env["transition_probs"][lane,state[:,0],action]+1e-12)
++        ns=jnp.argmax(gumbels[t]+logits,axis=-1).astype(jnp.int32)
++      total=total+(gamma**t)*rew
++      state=jnp.stack([ns,state[:,1]+1],axis=-1)
++    return total.reshape((B,S))
++  return f
+ 
+ 
+ def modal_returns(agent_params, env, num_actions, hidden, gamma=0.99, rng=None):
+   """Exact greedy finite-horizon returns for every initial state in every lane."""
+-  B=env['batch_size'];S=env['num_states'];H=env['horizon']
+-  lane=jnp.repeat(jnp.arange(B),S)
+-  state=jnp.stack([jnp.tile(jnp.arange(S,dtype=jnp.int32),B),jnp.zeros(B*S,dtype=jnp.int32)],axis=-1)
+-  h=compact_agent.initial_state(B*S,hidden)
+-  total=jnp.zeros((B*S,),dtype=jnp.float32)
+-  idx=jnp.arange(B*S)
+-  for t in range(H):
+-    emb=env['embed'][lane,state[:,0]]
+-    obs=jnp.concatenate([emb,state[:,1:2].astype(jnp.float32)/jnp.maximum(1,H-1)],axis=-1)
+-    out,h=compact_agent.forward(agent_params,h,obs,num_actions)
+-    action=jnp.argmax(out['logits'],axis=-1).astype(jnp.int32)
+-    rew=env['reward'][lane,state[:,0],action]
+-    if env["transition_probs"] is None:
+-      ns=env["transition"][lane,state[:,0],action]
+-    else:
+-      key=jax.random.PRNGKey(t+0 if rng is None else 0) if rng is None else jax.random.fold_in(rng,t)
+-      logits=jnp.log(env["transition_probs"]+1e-12)
+-      ns=jax.random.categorical(key,logits[lane,state[:,0],action],axis=-1).astype(jnp.int32)
+-    total=total+(gamma**t)*rew
+-    state=jnp.stack([ns,state[:,1]+1],axis=-1)
+-  return total.reshape((B,S))
++  return make_modal_returns(env, num_actions, hidden, gamma, rng)(agent_params)
+-- 
+2.43.0
+

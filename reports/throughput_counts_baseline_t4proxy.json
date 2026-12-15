@@ -1,0 +1,18 @@
+{
+ "discrete": {
+  "flops_per_transition": 1419290.0,
+  "bytes_per_transition": 149844.1859375,
+  "kernels_per_step": 2650.25
+ },
+ "cont_cbandit": {
+  "flops_per_transition": 2849978.0,
+  "bytes_per_transition": 298123.5213541667,
+  "kernels_per_step": 6107.666666666667
+ },
+ "cont_cmemory": {
+  "flops_per_transition": 2856893.7333333334,
+  "bytes_per_transition": 298987.5963541667,
+  "kernels_per_step": 6435.333333333333
+ },
+ "_note": "perf_counts T4-proxy metric (unrolled threefry, in-place DUS bytes) on ORIGINAL code 72d6693. Compare kernels/bytes against this, not throughput_counts_baseline.json (CPU-rolled-RNG metric)."
+}

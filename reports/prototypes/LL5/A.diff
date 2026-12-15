@@ -1,0 +1,34 @@
+diff --git a/nanodisco/meta_train.py b/nanodisco/meta_train.py
+index ebdc193..9873b5e 100644
+--- a/nanodisco/meta_train.py
++++ b/nanodisco/meta_train.py
+@@ -9,6 +9,7 @@ memory, or invent different prediction semantics.
+ 
+ from __future__ import annotations
+ 
++import os
+ import jax
+ import jax.numpy as jnp
+ 
+@@ -39,6 +40,12 @@ def _use_fast_path(rule_impl, inner_backprop):
+   return (not inner_backprop) and not hasattr(rule_impl, "memory_policy_bias")
+ 
+ 
++# Unroll of the per-timestep rollout scan in the launch-minimal fast path.  Bitwise
++# identical results; removes per-iteration carry copies / loop bookkeeping between
++# unrolled steps (T4-proxy kernels/step: gate discrete 1057 -> 877).
++_ROLLOUT_UNROLL = int(os.environ.get("ND_ROLLOUT_UNROLL", "4"))
++
++
+ def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+                        num_actions, rule_impl, pi_cost, y_cost, z_cost):
+   """Exact restructuring of value_and_grad(loss_fn) for inner_backprop=False.
+@@ -67,7 +74,7 @@ def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h,
+     return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
+ 
+   (new_env_state, final_obs, final_h), traj = jax.lax.scan(
+-      rollout_step, (env_state, obs, h), (step_rngs, gumbels))
++      rollout_step, (env_state, obs, h), (step_rngs, gumbels), unroll=_ROLLOUT_UNROLL)
+   observations, hs, actions, rewards, terminal = traj
+ 
+   # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get
