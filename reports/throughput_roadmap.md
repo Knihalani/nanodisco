@@ -412,6 +412,9 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - 548b795: discovery wiring, plus the `ce_alpha` train key.
 - See §20, §24 and §25.
 - The deployment-benchmark A/B (R31) is running.
+- **Next after step 10 (M1) lands:** an opt-in non-compensatory group aggregator in M1's `norm_combine` (R29: soft-min `−τ·logsumexp(−z_g/τ)` or worst-group over per-group population z-scores). Defaults stay exact.
+  - Note: the existing `adversarial=True` weights are *centre*-level and capped at 2/n_terms. They are still a per-candidate weighted mean, so they do not stop a candidate from trading hidim for the other groups.
+  - Test design: the R29 harness at σ.15 with uniform vs adversarial vs soft-min, scored on hidim Δ and a held-out shape.
 ---
 
 ## 6. T4 confirmation checklist
