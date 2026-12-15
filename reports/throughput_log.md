@@ -904,3 +904,39 @@ quality=ok at every batch. Step wall time was 523 s.
 - Discrete gains on the T4 (2.2–2.7x) are about twice the CPU gate's figure (1.23x). That is the launch-bound effect the kernel-count reductions (§3–§12) predicted.
 - The baseline saturates at about 375k tps from B512 up. The current code is still climbing at B2048 (982k), so on the GPU the old per-step program was bound by kernel launches, not by FLOPs.
 - Continuous gains are smaller (1.4–1.7x). Brax-side physics dominates there and was out of scope.
+
+## 45. T4 results for the deploy and eval tooling (§39–§40), plus free width at the discovery shape
+These were run by Devin on the same Tesla T4. Job 1 used head 04a2d03 and job 2 used a head at b584da6 or later. Every run used `XLA_PYTHON_CLIENT_MEM_FRACTION=0.6`, and every process started cold.
+
+| what | before | after | speedup | bitwise |
+|---|---|---|---|---|
+| Protocol A, v10, K400, Asterix+Catch+DeepSea × 4 seeds (`--engine legacy` vs `suite`) | 197 s | 48 s | **4.10x** | all 12 finals/peaks identical |
+| final_validation v10 (`ND_FVAL_FUSE` 0 → 1 → 2) | 49 s | 28 s → **18 s** | **2.72x** | all lines identical |
+| final_validation level 3 (9-wide vmap, opt-in, not bitwise) | — | 18 s | no gain over level 2 | k300 det 1.94 → 1.90 |
+
+Per-seed Asterix fell from 25–31 s (legacy) to 10 s (suite). On the T4 the CPU-measured ratios hold or improve (CPU: 3.26x without envs in flight, 2.1x for fval). Level 2 stays the default; level 3 buys nothing on the T4.
+
+**Suite exact vs fast** (`suite_ab.py`, Breakout+Asterix+Catch+CartPole, 8 seeds, K400, 2 rounds):
+- Warm wall: exact **47.7 s** vs fast **17.4 s** = **2.74x**.
+- Warm Asterix exec: 25.6 s vs 7.6 s = 3.4x.
+- Cold: 104.2 s vs 72.4 s.
+- max|final exact − fast| = 0.053; curve hashes are stable within each mode across rounds.
+
+The `lax.map`-over-seeds exact mode is the deploy suite's biggest remaining GPU cost. Switching the default to fast changes eval bits, so it stays an owner decision (`ND_SUITE_FAST=1`).
+
+**Free width at the discovery shape** (`gpu_width.py`: scen 6, batch 24, K150, 1024 slots, 3 groups + Catch):
+
+| pop | lanes/term | s/gen | cost ratio | pop ratio |
+|---|---|---|---|---|
+| 8 | 1152 | 19.98 | 1.00 | 1 |
+| 24 | 3456 | 51.24 | 2.57 | 3 |
+| 64 | 9216 | OOM: one 11.05 GiB allocation in `jit_popfitness` at a 0.6 cap | — | — |
+
+Command buffers (CUDA graphs, `--xla_gpu_enable_command_buffer=+FUSION,+CUBLAS,+CUSTOM_CALL,+WHILE,+CONDITIONAL`) at pop 8 gave 20.65 s/gen, no gain.
+
+**What this means.**
+- At production discovery shape the T4 is **not** launch-bound. Cost per candidate falls only 14% from pop 8 to pop 24, so the device is already nearly saturated at pop 8–24. Larger populations are not free.
+- CUDA graphs do not help, because launch overhead is not the limiter here.
+- Further discovery gains must cut per-candidate work: FLOPs and bytes in the inner loop, mainly 1024-slot retrieval × B24 × scen 6.
+- Memory is the cap on width: about 1.2 MB per lane in a single buffer.
+- The `gpu_profile` kernel breakdown (pop 8/64) is queued to say which kernels dominate.
