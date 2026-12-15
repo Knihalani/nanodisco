@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import jax
 import jax.numpy as jnp
 
@@ -202,6 +204,12 @@ def freeze_key_grads(grads):
 # Same chain rule as autodiff; only the summation order of dWh/dbh changes.
 # ---------------------------------------------------------------------------
 
+# Unroll factor of the reverse GRU recurrence in the custom VJP.  Bitwise-identical; T4 proxy
+# -85 kernels/step discrete and -169 continuous at 4, but ~5-10% slower on CPU (continuous),
+# so off by default: enable for a GPU A/B with ND_GRU_BWD_UNROLL=4.
+GRU_BWD_UNROLL = int(os.environ.get("ND_GRU_BWD_UNROLL", "1"))
+
+
 def _h_in(h0, H, rmask):
   prev = jnp.where(rmask[:-1, :, None] > 0, jnp.zeros_like(H[:-1]), H[:-1])
   return jnp.concatenate([h0[None], prev], axis=0)
@@ -243,7 +251,8 @@ def _gru_scan_bwd_core(wh, bh, xp, h0, rmask, H, gH):
     return a * u_t + jnp.einsum("bo,io->bi", dhp, wh), a
 
   D3 = D.reshape(D.shape[:-1] + (3, D.shape[-1] // 3))
-  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D3, U, rmask), reverse=True)
+  dh0, A = jax.lax.scan(body, jnp.zeros_like(h0), (gH, D3, U, rmask), reverse=True,
+                        unroll=GRU_BWD_UNROLL)
   # [A,A,A] * C / D as broadcast multiplies over (T,B,3,H) views (no (T,B,3H) concat buffer)
   A4 = A[..., None, :]
   dXP = (A4 * C.reshape(D3.shape)).reshape(C.shape)

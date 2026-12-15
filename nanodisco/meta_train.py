@@ -9,12 +9,19 @@ memory, or invent different prediction semantics.
 
 from __future__ import annotations
 
+import os
+
 import jax
 import jax.numpy as jnp
 
 from . import agent as compact_agent
 from . import rule as nano_rule
 from .core import Adam
+
+# Unroll factor of the discrete fast-path rollout scan.  Bitwise-identical results; on the
+# T4 proxy unroll=4 removes ~17% of kernels/step (loop-carry copies, counter/condition
+# ops and per-iteration while-loop syncs), CPU-neutral within noise.  1 restores the rolled loop.
+ROLLOUT_UNROLL = int(os.environ.get("ND_ROLLOUT_UNROLL", "4"))
 
 FROZEN_DISCRETE = ("key_obs", "key_action", "time_code", "key_version", "key_gate", "key_src", "key_center")
 
@@ -74,7 +81,7 @@ def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h,
     return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
 
   (new_env_state, final_obs, final_h), traj = jax.lax.scan(
-      rollout_step, (env_state, obs, h), (env_in, gumbels))
+      rollout_step, (env_state, obs, h), (env_in, gumbels), unroll=ROLLOUT_UNROLL)
   observations, hs, actions, rewards, terminal = traj
 
   # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get
