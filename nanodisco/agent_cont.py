@@ -67,7 +67,9 @@ def initial_state(batch_size: int, hidden: int = 96):
 def encode_action(params, a):
   """Continuous action vector(s) -> unit key direction.  a: (..., act_dim)."""
   k = jnp.einsum("...i,io->...o", a, params["act_enc"]["w"]) + params["act_enc"]["b"]
-  return k / (jnp.linalg.norm(k, axis=-1, keepdims=True) + 1e-3)
+  # act_key_scale: meta-learned weight of the action half of memory keys relative
+  # to the state half -- the state-vs-action selectivity balance of retrieval.
+  return params.get("act_key_scale", 1.0) * k / (jnp.linalg.norm(k, axis=-1, keepdims=True) + 1e-3)
 
 
 def _clip_obs(obs):

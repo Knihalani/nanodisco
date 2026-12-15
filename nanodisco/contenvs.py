@@ -13,12 +13,14 @@ import jax
 import jax.numpy as jnp
 
 
-def make_env(name: str, batch: int, horizon: int = 20, backend: str = "generalized",
+def make_env(name: str, batch: int, horizon: int = 20, backend: str = None,
              linesearch: str | None = None):
   """backend: Brax physics backend ('generalized' default = previous behaviour;
   'spring' / 'positional' / 'mjx' selectable).  linesearch: generalized-backend
   constraint solver loop strategy, see nanodisco.brax_fast (None -> env var
   NANODISCO_BRAX_LS, default 'original' = unpatched jaxopt)."""
+  if backend is None:
+    backend = os.environ.get("BRAX_BACKEND", "generalized")
   from brax import envs as brax_envs
   if backend == "generalized" and (linesearch is not None or "NANODISCO_BRAX_LS" in os.environ):
     from . import brax_fast

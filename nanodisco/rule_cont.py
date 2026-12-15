@@ -389,7 +389,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   _td = _td - jnp.mean(_td, axis=1, keepdims=True)
   _mc = _ret - jnp.mean(_ret, axis=1, keepdims=True)
   import os as _os
-  _tdw = float(_os.environ.get("TD_WEIGHT", "0.0"))
+  _tdw = params.get("td_weight", float(_os.environ.get("TD_WEIGHT", "0.0"))) if isinstance(params, dict) else 0.0
+  _tdw = jnp.clip(jnp.asarray(_tdw, dtype=jnp.float32), 0.0, 1.0)
   _adv = (1.0 - _tdw) * _mc + _tdw * _td
   out = {"pi": pi, "y": y, "z": z, "readout": r, "features": features,
          "adv_taken": _adv,
