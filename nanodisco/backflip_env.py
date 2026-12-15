@@ -19,6 +19,25 @@ from brax.envs.base import State
 import os as _os
 
 
+_script_cache = {}
+
+def _load_script():
+  """Load scripted launch torque profile (T,17) once per process."""
+  import os as _os2
+  key = _os2.environ.get("LAUNCH_SCRIPT_PATH", "")
+  if not key:
+    return None
+  if key not in _script_cache:
+    import numpy as _np
+    if _os2.path.exists(key):
+      _script_cache[key] = _np.asarray(_np.load(key), dtype=_np.float32)
+    else:
+      _script_cache[key] = None
+  cached = _script_cache[key]
+  # cache holds numpy; convert per-call so no tracer escapes across jit scopes
+  return None if cached is None else jp.asarray(cached)
+
+
 def torso_up_angle(pipeline_state):
   """Pitch angle of the torso in the sagittal plane from its up vector.
 
@@ -107,6 +126,7 @@ class Backflip(Humanoid):
     info["cum_air_rotation"] = jp.zeros_like(ang)
     info["flip_done"] = jp.zeros_like(ang)
     info["was_airborne"] = jp.zeros_like(ang)
+    info["script_t"] = jp.zeros_like(ang)
     zero = jp.zeros_like(ang)
     metrics = dict(state.metrics)
     metrics.update(reward_rot=zero, reward_complete=zero, reward_land=zero, cum_rotation=zero)
@@ -129,6 +149,21 @@ class Backflip(Humanoid):
         a = a.at[..., i].set(m)
         a = a.at[..., j].set(m)
       action = a
+    # scripted launch curriculum: blend a CEM-optimized reference torque
+    # profile into the first steps of each episode, faded by LAUNCH_FADE.
+    # The agent experiences real takeoff/rotation from the start (scaffold for
+    # aerial and landing control) and must reproduce the launch itself as the
+    # fade decays across curriculum stages.  Env design, algorithm-agnostic.
+    fade = float(_os.environ.get("LAUNCH_FADE", "0"))
+    if fade > 0.0:
+      _sc = _load_script()
+      if _sc is not None:
+        _t = state.info.get("script_t", jp.zeros_like(action[..., 0]))
+        _idx = jp.clip(_t.astype(jp.int32), 0, _sc.shape[0] - 1)
+        _sa = _sc[_idx]
+        _inwin = (_t < _sc.shape[0]).astype(jp.float32)[..., None]
+        _w = fade * _inwin
+        action = (1.0 - _w) * action + _w * _sa
     pipeline_state = self.pipeline_step(pipeline_state0, action)
 
     ang, ux, uz = torso_up_angle(pipeline_state)
@@ -205,6 +240,7 @@ class Backflip(Humanoid):
     new_info["cum_air_rotation"] = air_rot + delta * airborne
     new_info["flip_done"] = flip_done
     new_info["was_airborne"] = (airborne > 0.5).astype(jp.float32)
+    new_info["script_t"] = state.info.get("script_t", jp.zeros_like(ang)) + 1.0
     return state.replace(pipeline_state=pipeline_state, obs=obs, reward=reward, done=done, info=new_info)
 
 
