@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from . import agent_cont
-from .core import Adam
+from .core import Adam, dense
 
 
 FROZEN = ("key_obs", "act_enc", "time_code", "probe_delta", "base_probes", "probe_scale")
@@ -48,11 +48,33 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     act_rngs, env_rngs = jnp.moveaxis(jax.vmap(jax.random.split)(step_rngs), 1, 0)
     eps_all = jax.vmap(lambda k: jax.random.normal(k, (obs.shape[0], act_dim), dtype=jnp.float32))(act_rngs)
 
+    fuse_x = "heads_x" in p
+    if fuse_x:
+      # Per rollout step x feeds two GEMMs (gru_x, and heads_x of which sampling
+      # needs only the mu/log_std columns): one (B,F)x(F,3H+2A) GEMM, weights
+      # concatenated once outside the scan; head columns sliced to what is used.
+      a2 = 2 * act_dim
+      wx_cat = jnp.concatenate([p["gru_x"]["w"], p["heads_x"]["w"][:, :a2]], axis=1)
+      bx_cat = jnp.concatenate([p["gru_x"]["b"], p["heads_x"]["b"][:a2]])
+      nxp = p["gru_x"]["w"].shape[1]
+      wh_pol = {"w": p["heads"]["w"][:, :a2], "b": p["heads"]["b"][:a2]}
+
+    def rollout_policy(h_t, obs_t):
+      if not fuse_x:
+        x_t, new_h = agent_cont.cell(p, h_t, obs_t)
+        return new_h, agent_cont.policy(p, x_t, new_h, act_dim)
+      x_t = agent_cont.apply_mlp(obs_t, p["torso"])
+      xcat = jnp.einsum("...i,io->...o", x_t, wx_cat) + bx_cat
+      new_h = agent_cont._dagent.gru_from_pre(xcat[..., :nxp], dense(h_t, p["gru_h"]), h_t)
+      head = dense(new_h, wh_pol) + xcat[..., nxp:]
+      mu = jnp.tanh(head[..., :act_dim])
+      log_std = jnp.clip(head[..., act_dim:a2] + p["log_std_init"], -4.0, 1.0)
+      return new_h, {"mu": mu, "log_std": log_std}
+
     def rollout_step(scan_carry, inp):
       env_rng, eps = inp
       env_state_t, obs_t, h_t = scan_carry
-      x_t, new_h = agent_cont.cell(p, h_t, obs_t)
-      pol_t = agent_cont.policy(p, x_t, new_h, act_dim)
+      new_h, pol_t = rollout_policy(h_t, obs_t)
       action = jnp.clip(pol_t["mu"] + jnp.exp(pol_t["log_std"]) * eps, -1.0, 1.0)  # == sample_action
       new_env_state, next_obs, reward, terminal = env_step_impl(env_rng, env_state_t, action)
       h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
