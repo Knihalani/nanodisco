@@ -307,3 +307,19 @@ The box was shared with a concurrent fingerprint run, so treat absolute times as
 **Verification.** A 5-generation groups CMA run with `rotate_every=2`, which crosses two rotation boundaries (adversarial, catch on, 2 groups, pop 6, K10, seed 3, cache off). Pre- vs post-change, hist and best agree as float hex, and the final rule/best_rule sha is identical (48fdee57…).
 
 **Effect.** It saves (rotate_every−1)/rotate_every of the env builds. At production shape (7 groups, scen 6, B24) one rotation's build is ≈0.68 s of host time (§14). With the default `rotate_every=3` that is ≈0.45 s per generation. This figure is derived, not timed end to end; LL3 measured ≈0.16 s/gen at its config. The saving is small next to a T4 generation, but it is on the critical path between generations.
+
+## 16. Wave adoption gate tooling (P1c): `bench/wave_gate.py`, `bench/validation_server.py`, `bench/gate_adopt.sh`
+**What it adds.** A fail-closed adoption gate: a wave's best rule is adopted only if it beats its incumbent on fresh, CRN-paired held-out cells. The design is 5 groups × 6 families, K150, B24, with O'Brien-Fleming looks, futility stops and an optional catch veto. It is tooling only: library code is untouched.
+- The production launcher edit from the prototype (`round11_launcher.sh` routing the round-11 seed through `gate_adopt.sh`) is **not** applied. Changing wave orchestration is the owner's call. The roadmap's two-stage gate (§3.6: R27's cheap K50 all-group rule, then this K150 gate) is the recommended usage.
+
+**Verification.**
+- `perf_gate`/fingerprints are unaffected, because no library file changed.
+- Smoke run on this (INT) tree:
+
+  ```
+  wave_gate.py checkpoints/round11_wave.pkl --contrast-dir 1 --groups base16,fewact --K 20 --looks 1 --reps-per-look 1 --catch 0
+  ```
+
+  Result: 12 paired units, delta −0.031 [−0.110, +0.037], REJECT, 28 s on CPU. This agrees with P1c's full-scale round-11 REJECT. Full-scale ACCEPT/REJECT reproduction (keyema / round11) is on the T4 checklist.
+
+**Throughput relevance.** None directly. The gate stops compute from being spent chaining on non-improvements: R3b found ≈12% of wave-hours gave a real gain.
