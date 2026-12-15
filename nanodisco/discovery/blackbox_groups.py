@@ -27,6 +27,21 @@ from nanodisco.discovery import lineage
 from nanodisco.discovery import objective
 
 
+_TERM_POOL = []
+
+
+def _term_pool():
+  """Shared thread pool for concurrent fitness-term dispatch, or None when disabled."""
+  import os
+  tt = os.environ.get("ND_TERM_THREADS", "auto")
+  if not (tt == "1" or (tt == "auto" and jax.default_backend() == "cpu")):
+    return None
+  if not _TERM_POOL:
+    from concurrent.futures import ThreadPoolExecutor
+    _TERM_POOL.append(ThreadPoolExecutor(max_workers=8, thread_name_prefix="nd_term"))
+  return _TERM_POOL[0]
+
+
 def cma_refine_groups(rule_impl, base_rule, memconfig,
                       batch=24, scen_per_group=6, pop=24, iters=80,
                       groups=GROUP_CONFIGS, inner_steps=50, hidden=64, obs_dim=16,
@@ -424,6 +439,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   group_rep_fns = {}
   group_fns = {g["name"]: make_group_fitness(g) for g in groups}
+  # Concurrent term dispatch (see _eval_terms).  ND_TERM_THREADS: "auto" (default) = on
+  # for the CPU backend only (GPU programs share one stream and the serial order bounds
+  # peak memory), "1" = on, "0" = off.  Bitwise identical either way.
+  term_pool = _term_pool()
 
   # ---- resumable segment path (only used when fidelity options are on) ----
   def curve_fitness(vals):
@@ -734,15 +753,23 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     # rep (diag only, which=0): group terms return (fits, (pop, scen, K) curves).
     sync = (lambda a: a) if exact_engine else jax.device_get
     gw = which if gwhich is None else gwhich
-    out = []
+    calls = []
     for g in groups:
       fn = group_rep_fns[g["name"]] if rep else group_fns[g["name"]][which if gwhich is None else gwhich]
-      out.append(sync(fn(headv, consts, agents[g["name"]], *envs[g["name"]])))
+      calls.append(functools.partial(fn, headv, consts, agents[g["name"]], *envs[g["name"]]))
     if include_catch and catch_inputs is not None:
-      out.append(sync(catch_fns[which](headv, consts, catch_agent, *catch_inputs)))
+      calls.append(functools.partial(catch_fns[which], headv, consts, catch_agent, *catch_inputs))
     if pixel_envs and pixel_inputs is not None:
       for pname in pixel_envs:
-        out.append(sync(pixel_fns[pname][which](headv, consts, pixel_agents[pname], *pixel_inputs[pname])))
+        calls.append(functools.partial(pixel_fns[pname][which], headv, consts, pixel_agents[pname], *pixel_inputs[pname]))
+    if term_pool is not None and exact_engine and len(calls) > 1:
+      # CPU: back-to-back dispatches execute one program at a time; dispatching each
+      # term from its own thread runs the independent term programs concurrently (and
+      # compiles them concurrently on first use).  Same executables, same inputs:
+      # results are bitwise identical to the serial path.
+      out = list(term_pool.map(lambda c: jax.block_until_ready(c()), calls))
+    else:
+      out = [sync(c()) for c in calls]
     return jax.device_get(out)
 
   last_rel = [None]  # per-term reliability of the most recent generation (logging)

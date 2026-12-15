@@ -816,3 +816,19 @@ Goal: CE planning (`ND_CE_PLAN=1`, §32–33) at the same speed as CE off. Commi
 Off hists are bitwise identical between the two off runs.
 
 **Recommendation (owner decision).** For CE *during discovery* (R33 FIX3/R34 style), `ND_CE_WARM=1 ND_CE_SWEEPS=2` removes ≈75% of the per-generation CE cost (+24% → +6%); its quality effect on discovered rules is untested (semantic). For deployment keep the default (20 sweeps, no warm): the speed gain there is ≤3 points and the quality trend is slightly negative. `ND_CE_FAST` is not a CPU speedup.
+
+## 36. Concurrent fitness-term dispatch in groups CMA (`ND_TERM_THREADS`, default on for CPU); bitwise
+Finding: on the CPU backend, programs dispatched back to back from one Python thread execute **one at a time** (toy: 4 independent scans 0.126 s serial = 0.126 s async-dispatched, 0.042 s from 4 threads). A warm discovery generation kept only ≈2.9 of 4 cores busy.
+- `_eval_terms` now builds one call per term (each MDP group, catch, pixel terms) and, when a pool is active, runs each from its own thread (`blackbox_groups._term_pool`, shared 8-worker pool). Same executables and inputs, gathered in the original order: results are bitwise identical. First use also compiles the term programs concurrently.
+- `ND_TERM_THREADS`: `auto` (default) = on for the CPU backend only (on GPU the programs share one stream and the serial order bounds peak memory), `1` = on, `0` = off. Listed in `lineage.NON_SEMANTIC_ENV`.
+
+**Verification.** `check_cma_bitwise`: sha **f7e45a77**, hist −1.0617 / −1.0527 / −1.0268 (unchanged). Opt-in paths (term_reliability, term_norm z, late_mode softmin, per_scenario init, batch_val_evals, group_agg softmin, diag): identical hist and sha (d85b2064) with threads 0 vs 1. Wave hists identical in every run below.
+
+**Timing** (`e2e/wave.py`: 3 groups + catch, pop 8, K50; s/gen = (6-gen − 2-gen)/4; interleaved, warm compile cache):
+
+| ND_TERM_THREADS | run 1 s/gen | run 2 s/gen | cold 2-gen process wall (no cache) |
+|---|---|---|---|
+| 0 (serial) | 10.2 | 11.8 | 83.5 s |
+| 1 (concurrent) | 6.0 | 7.2 | 72.7 s |
+
+≈**1.65x per generation** (11.0 → 6.6 s), on top of §34's 1.78x: discovery is now ≈3x the original 20.2 s/gen at this config. The single-member center/elite evals are not yet concurrent with each other (next).
