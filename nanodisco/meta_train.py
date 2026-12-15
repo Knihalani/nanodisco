@@ -16,7 +16,7 @@ import jax.numpy as jnp
 
 from . import agent as compact_agent
 from . import rule as nano_rule
-from .core import Adam
+from .core import Adam, dense
 
 # Unroll factor of the discrete fast-path rollout scan.  Bitwise-identical results; on the
 # T4 proxy unroll=4 removes ~17% of kernels/step (loop-carry copies, counter/condition
@@ -96,6 +96,12 @@ def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h,
 
   outs, vjp_fn, aux = jax.vjp(phi, p, has_aux=True)
   outs_for_rule = jax.lax.stop_gradient(dict(outs) | aux)
+  if getattr(rule_impl, "CE_PLAN", False) and getattr(rule_impl, "CE_NEED_OBS", False) and "key_obs" in p:
+    # R35 CE descriptor (flag-gated, ND_CE_DESC=exact|oracle / ND_CE_DIAG): raw observations and
+    # the agent's frozen key pre-activation key_obs(obs) with the phase clock zeroed (no gradient).
+    ob = jax.lax.stop_gradient(observations)
+    base = dense(ob.at[..., -1].set(0.0), jax.lax.stop_gradient(p["key_obs"]))
+    outs_for_rule = dict(outs_for_rule) | {"ce_obs": ob, "ce_base": base}
   meta_out, new_memory = rule_impl.apply_rule(
       rule_params, memory, outs_for_rule, actions, rewards, terminal)
   pruned = {k: outs_for_rule[k] for k in prune}

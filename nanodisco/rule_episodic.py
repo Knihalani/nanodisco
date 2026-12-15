@@ -128,6 +128,7 @@ ITER_READS = 1
 # (see write path).  Compile-time constant.
 KEY_EMA = False
 import os as _os
+import numpy as _np
 CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
 
 _ARCH_RESTORE = None  # (CONTRAST_DIR, CE constants, env snapshot) to restore before the next apply_artifact_arch
@@ -156,6 +157,21 @@ CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has 
 #    max_a r_hat, so CE_SWEEPS can be small (stationary mode only).  Semantic change.
 CE_FAST = _os.environ.get("ND_CE_FAST", "0") == "1"
 CE_WARM = _os.environ.get("ND_CE_WARM", "0") == "1"
+# R35 (opt-in; the default "key" path is unchanged and bitwise): state descriptor.
+#   ND_CE_DESC=key (default, R30) | exact: exact-match (distance) leader assignment on the agent's
+#     own frozen key pre-activation key_obs(obs) with the wrapper's phase clock zeroed -- injective
+#     for distinct observations, so distinct states are never merged until the lane is full (then
+#     nearest centroid), no EMA centring, 32-d descriptor | oracle: same assignment on a fixed
+#     Gaussian projection of the raw env observation (prototype upper bound, uses env obs).
+#   Needs a key_src="obs" agent (key_obs takes raw observations), as v2/v11exp in suite/final_bench.
+#   R35: at 64 slots exact is +0.03 z vs key (n.s.) at x1.085 compute; Oracle-256 +0.29 (capacity).
+#   ND_CE_DIAG=1: host callback (slot ids, obs hash, blocked opens, used) into CE_DIAG_SINK.
+CE_DESC = _os.environ.get("ND_CE_DESC", "key")
+if CE_DESC not in ("key", "exact", "oracle"):
+  raise ValueError(f"ND_CE_DESC must be key|exact|oracle, got {CE_DESC!r}")
+CE_DIAG = _os.environ.get("ND_CE_DIAG", "0") == "1"
+CE_NEED_OBS = CE_DESC in ("exact", "oracle") or CE_DIAG  # read by meta_train._rollout_then_grad
+CE_DIAG_SINK = []
 _CE_CONSTS = {"CE_PLAN": bool, "CE_SLOTS": int, "CE_THETA": float, "CE_H": int, "CE_SWEEPS": int,
               "CE_ALPHA": float, "CE_FAST": bool, "CE_WARM": bool}  # snapshotted/restored by apply_artifact_arch around CE artifacts
 # static rule entries recording the CE configuration of a discovery run -> module constant
@@ -191,6 +207,10 @@ def ce_extend_memory(mem, batch_size, agent_params, num_actions):
 
 def _ce_initial_memory(batch_size, num_actions, desc_dim):
   c = CE_SLOTS
+  if CE_DESC == "oracle":
+    desc_dim = 64
+  elif CE_DESC == "exact":
+    desc_dim = desc_dim // num_actions
   return {"ce_cent": jnp.zeros((batch_size, c, desc_dim), jnp.float32),
           "ce_used": jnp.zeros((batch_size,), jnp.int32),
           "ce_kmean": jnp.zeros((batch_size, desc_dim), jnp.float32),
@@ -201,20 +221,61 @@ def _ce_initial_memory(batch_size, num_actions, desc_dim):
               {"ce_v": jnp.zeros((batch_size, c), jnp.float32)} if CE_WARM and CE_H == 0 else {})
 
 
+def _ce_obs_proj(obs, dim=64, seed=12345):
+  """Fixed Gaussian projection of the env observation without the wrapper's phase clock."""
+  o = obs[..., :-1].astype(jnp.float32)
+  return o @ jax.random.normal(jax.random.PRNGKey(seed), (o.shape[-1], dim), jnp.float32)
+
+
+def _ce_assign_exact(memory, desc, terminal):
+  """Exact-match leader assignment: a step reuses a slot only if its descriptor equals the slot's
+  (squared distance below a relative 1e-4 tolerance); otherwise it opens a slot, or, when the lane
+  is full, joins the nearest centroid.  Returns (cent, used, t_end, cids, tclk, blocked)."""
+  cent0 = memory["ce_cent"]
+  batch, c = cent0.shape[0], cent0.shape[1]
+  slot_ids, bix = jnp.arange(c), jnp.arange(batch)
+
+  def lead(carry, x_term):
+    cent, cn, used, t = carry
+    x, term = x_term
+    d2 = cn - 2.0 * jnp.einsum("bf,bcf->bc", x, cent)  # ||c||^2 - 2 x.c
+    sim = jnp.where(slot_ids[None] < used[:, None], -d2, -jnp.inf)
+    best, bs = jnp.argmax(sim, -1), jnp.max(sim, -1)
+    xx = jnp.sum(x * x, -1)
+    miss = (xx - bs) > 1e-4 * (1.0 + xx)  # min ||x - c||^2 above tolerance: unseen observation
+    new = miss & (used < c)
+    cid = jnp.where(new, used, best).astype(jnp.int32)
+    wslot = jnp.where(new, used, c)  # out of range -> dropped
+    cent = cent.at[bix, wslot].set(x, mode="drop")
+    cn = cn.at[bix, wslot].set(xx, mode="drop")
+    used = used + new.astype(jnp.int32)
+    t_next = jnp.where(term, 0, t + 1)
+    return (cent, cn, used, t_next), (cid, t, miss & ~new)
+  (cent, _, used, t_end), (cids, tclk, blocked) = jax.lax.scan(
+      lead, (cent0, jnp.sum(cent0 * cent0, -1), memory["ce_used"], memory["ce_t"]), (desc, terminal))
+  return cent, used, t_end, cids, tclk, blocked
+
+
 def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
   key = agent_out["key"]  # (T,B,A,Kk); key_gate mode: [exact(time-coded) | smooth(time-free)]
   ks = agent_out["state_key"].shape[-1]
   sk = key[..., ks:] if key.shape[-1] == 2 * ks else key
   steps, batch, n_act = sk.shape[0], sk.shape[1], sk.shape[2]
-  desc = sk.reshape(steps, batch, -1).astype(jnp.float32)
-  desc = desc / (jnp.linalg.norm(desc, axis=-1, keepdims=True) + 1e-3)
-  dc = desc - memory["ce_kmean"][None]
-  dc = dc / (jnp.linalg.norm(dc, axis=-1, keepdims=True) + 1e-3)
   c = memory["ce_cent"].shape[1]
   slot_ids = jnp.arange(c)
   theta = params.get("ce_theta", CE_THETA) if isinstance(params, dict) else CE_THETA
+  blocked = None
+  if CE_DESC in ("exact", "oracle"):
+    desc = (agent_out["ce_base"] if CE_DESC == "exact" else _ce_obs_proj(agent_out["ce_obs"])).astype(jnp.float32)
+  else:
+    desc = sk.reshape(steps, batch, -1).astype(jnp.float32)
+    desc = desc / (jnp.linalg.norm(desc, axis=-1, keepdims=True) + 1e-3)
+    dc = desc - memory["ce_kmean"][None]
+    dc = dc / (jnp.linalg.norm(dc, axis=-1, keepdims=True) + 1e-3)
 
-  if CE_FAST and _os.environ.get("ND_CE_FAST_LEAD", "1") == "1":
+  if CE_DESC in ("exact", "oracle"):
+    cent, used, t_end, cids, tclk, blocked = _ce_assign_exact(memory, desc, terminal)
+  elif CE_FAST and _os.environ.get("ND_CE_FAST_LEAD", "1") == "1":
     cent, used, t_end, cids, tclk = _ce_lead_fast(dc, terminal, memory, theta)
   else:
     def lead(carry, inp):
@@ -230,6 +291,11 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
       return (cent, used, t_next), (cid, t)
     (cent, used, t_end), (cids, tclk) = jax.lax.scan(
         lead, (memory["ce_cent"], memory["ce_used"], memory["ce_t"]), (dc, terminal))
+  if CE_DIAG:
+    oh = _ce_obs_proj(agent_out["ce_obs"], 2, 777)
+    blk = jnp.zeros(cids.shape, bool) if blocked is None else blocked
+    jax.debug.callback(lambda *a: CE_DIAG_SINK.append(tuple(_np.asarray(x) for x in a)),
+                       cids, oh, blk, used, ordered=True)
   bidx = jnp.broadcast_to(jnp.arange(batch)[None], cids.shape)
   live = (1.0 - terminal.astype(jnp.float32))[:-1]
   n = memory["ce_n"].at[bidx[:-1], cids[:-1], actions[:-1], cids[1:]].add(live)
@@ -270,7 +336,8 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
       extra = {"ce_v": v_end}
   qt = (qt - qt.mean(-1, keepdims=True)) / (qt.std(-1, keepdims=True) + 1e-3)
   ce_mem = {"ce_cent": cent, "ce_used": used, "ce_n": n, "ce_rs": rs, "ce_nr": nr, "ce_t": t_end,
-            "ce_kmean": 0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0)} | extra
+            "ce_kmean": (memory["ce_kmean"] if CE_DESC in ("exact", "oracle") else
+                         0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0))} | extra
   return qt, ce_mem
 
 

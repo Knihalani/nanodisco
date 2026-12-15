@@ -66,7 +66,7 @@ def _arch_flags():
   # CE constants are read at trace time and change no argument shapes, and
   # apply_artifact_arch may switch them per artifact (R33): they must key the cache.
   return (re.TOPK, re.ACCUM_WRITE, re.ITER_READS, re.KEY_EMA, re.CONTRAST_DIR,
-          os.environ.get("ND_DIRSCALE", "1.0"),
+          os.environ.get("ND_DIRSCALE", "1.0"), (getattr(re, "CE_DESC", "key"), getattr(re, "CE_DIAG", False)),
           tuple(getattr(re, k, None) for k in ("CE_PLAN", "CE_SLOTS", "CE_THETA", "CE_H", "CE_SWEEPS", "CE_ALPHA", "CE_FAST", "CE_WARM")))
 
 
