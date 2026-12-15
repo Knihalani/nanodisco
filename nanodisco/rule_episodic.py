@@ -214,7 +214,7 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
   slot_ids = jnp.arange(c)
   theta = params.get("ce_theta", CE_THETA) if isinstance(params, dict) else CE_THETA
 
-  if CE_FAST:
+  if CE_FAST and _os.environ.get("ND_CE_FAST_LEAD", "1") == "1":
     cent, used, t_end, cids, tclk = _ce_lead_fast(dc, terminal, memory, theta)
   else:
     def lead(carry, inp):
@@ -237,7 +237,7 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
   nr = memory["ce_nr"].at[bidx, cids, actions].add(1.0)
   tot = n.sum(-1, keepdims=True)
   rh = jnp.where(nr > 0, rs / jnp.maximum(nr, 1e-9), 0.0)
-  if CE_FAST:
+  if CE_FAST and _os.environ.get("ND_CE_FAST_VI", "1") == "1":
     # (n @ v) / tot instead of (n / tot) @ v: no normalised copy of the (B,C,A,C) table
     inv = jnp.where(tot[..., 0] > 0, 1.0 / jnp.maximum(tot[..., 0], 1e-9), 0.0)
     unif = (tot[..., 0] <= 0).astype(jnp.float32)
