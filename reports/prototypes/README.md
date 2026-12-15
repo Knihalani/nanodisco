@@ -35,8 +35,9 @@ Unless noted otherwise, every patch keeps legacy defaults: new behaviour is behi
 | B1 | Benchmark protocol A (opt-in: live envs, Neyman seeds, fresh CRN seed block per round, per-seed eval key, paired bootstrap table) + fixes: loud ERROR rows for unavailable envs, `run_bench` timer sync, `apply_artifact_arch` flag reset | default path exact | applied on ad7fa4c; legacy final_bench JSON byte-identical (agent); gen_final_table byte-identical on all 8 tags and CONTRAST_DIR-leak fix **coordinator-verified** (seq==fresh) | ×2.0 equal-power per R23; old timer inflated throughput ~2.8×. |
 
 | LL7 | Continuous retrieval: C1 shared QK + written-row sim scatter + conf=1/Z (`ND_CONT_SHARED_QK`), C4 Z as ones-column of AV GEMM (`ND_CONT_ZCOL`) | rounding | applied on 9d056a9 in order; perf_gate continuous quality PASS with flags on and off (coordinator); agent: apply_rule VJP rel ≤6.8e-6 vs noise floor 6.0e-6 | −7.4% FLOPs, −8.4% (≈−12% corrected) bytes, −3 kernels per transition (T4 proxy); CPU neutral. Conflicts textually with LL4-V; rebase onto it. |
+| M1 | Merged P1b objective fixes + P2 fidelity allocation (one `family_rotation`, shared `norm_combine`, `objective.py`, SH/segment path) | defaults exact; flags semantic | sha d2ad2012 MATCH after repairing one relay-flipped context line; applies on HEAD; **coordinator-verified bitwise with defaults** (tiny adversarial CMA sha f7e45a77); agent: every flag combo bitwise == the single patch | Supersedes applying P1b and P2 separately. Retest results pending in M1 final report. |
 
-Still pending: an integrated exact-stack series, and a merged P1b+P2 patch (M1). They will be added when they are verified.
+Still pending: an integrated exact-stack series. They will be added when they are verified.
 
 ## Suggested application order (exact first)
 P1a → LL2 P1–P6 → LL1 1–4 → LL4 1–7 → P6 → P5 (`while` mode) → T4P → P1c → objective/allocation flags (P1b + P2, merged as M1) → S2-C / S4-0 / S3-2 (each applies alone on base+P1a; they conflict at the `cma_refine_groups` signature, so merge by hand) → LL6.
