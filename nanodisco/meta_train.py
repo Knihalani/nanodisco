@@ -327,8 +327,13 @@ def scan_online_inner_updates_adam_curve_vec(agent_params, opt_state, rule_param
                                          validation_fn, val_dim: int,
                                          pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
                                          inner_backprop: bool = True, rule_impl=None,
-                                         validation_stride: int = 1):
-  """Same as scan_online_inner_updates_adam_curve, but validation_fn returns a fixed-size vector."""
+                                         validation_stride: int = 1, extra_validation=()):
+  """Same as scan_online_inner_updates_adam_curve, but validation_fn returns a fixed-size vector.
+
+  extra_validation: additional static update indices to validate at (besides the
+  stride and the last step).  Training never depends on the scan length and the
+  rng split is prefix-stable, so validating a K-step run at index k-1 gives the
+  final score of the k-step run: one K300 scan can report K150 too."""
   rule_impl = rule_impl or nano_rule
   init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory)
 
@@ -370,6 +375,8 @@ def scan_online_inner_updates_adam_curve_vec(agent_params, opt_state, rule_param
     grads = compact_agent.freeze_key_grads(grads)
     p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr, frozen=FROZEN_DISCRETE)
     do_validate = ((step_index % validation_stride) == 0) | (step_index == (rngs.shape[0] - 1))
+    for extra in extra_validation:
+      do_validate = do_validate | (step_index == int(extra))
     val = jax.lax.cond(do_validate, validation_fn, lambda x: jnp.full((val_dim,), jnp.nan), p)
     return (p, opt_state, new_env_state, new_obs, new_h, new_memory), val
 

@@ -850,3 +850,21 @@ Also fixed a pre-existing crash: `validation_server.seeds_needed` raised `ValueE
 **Verification (CPU).** v10 artifact, K40, seeds 3000/3001 on Catch and Breakout-MinAtar: per-seed greedy curves identical to `run_bench` for fresh and legacy eval keys (8/8), and `bench_rule` final/peak identical between engines (4/4). K400 timing run below: all 12 finals identical.
 
 **Timing** (v10, K400, 4 seeds each on Asterix-MinAtar, Catch-bsuite, DeepSea-bsuite, cold processes): legacy **312.7 s** → suite **95.8 s** = **3.26x**. On the T4 the legacy path also paid one serial in-loop greedy-eval `lax.cond` per validation (host sync), which the snapshot path removes, so the GPU ratio should be at least this (queued for the Devin T4).
+
+## 40. final_validation: K150 read off the K300 run, kinds in one program, jitted Catch (`ND_FVAL_FUSE`, default 2); bitwise
+`bench/final_validation.py` ran 6 inner-training programs (K150 and K300 × det/stoch/noisy, 3 seeds vmapped each) plus 2 eager Catch runs.
+- **K150 from K300.** `scan_online_inner_updates_adam_curve_vec(extra_validation=(149,))` also validates at update 149. Training never depends on the scan length and `jax.random.split(key, (K, H))` is prefix-stable (threefry partitionable, checked), so that row *is* the K150 run's final score. `eval_discovered_many` / `_eval_discovered_program` pass the new static `extra_validation` through (default `()`: programs unchanged).
+- **Kinds in one program.** `evaluate.eval_discovered_grouped`: groups of runs in one jitted program, groups one after another (`lax.map`), each group's runs vmapped exactly as `eval_discovered_many` does; `reward_noise` becomes per-run data (det/stoch add `0.0 * noise`, exactly zero). One program instead of three.
+- **Catch.** `catch_nano_eval.run_catch_many`: both seeds as one jitted program (`lax.map` over seeds, rule and agent as arguments; cache keyed on the rule-module flags) instead of two eager scans.
+- `ND_FVAL_FUSE`: 0 = legacy (6 programs + eager Catch); 1 = K-fusion + jitted Catch (3 programs); **2 = default**, 1 + kinds grouped (1 program); 3 = all 9 runs in one 9-wide vmap (fastest, but float rounding differs from the 3-wide programs and the inner RL amplifies it: k300_det 1.887 → 1.847; **not bitwise**, opt-in only).
+
+**Verification (CPU, v10 artifact, cold processes, no compile cache).** Levels 1 and 2: every k150/k300 mean (full precision) and per-seed value, and both Catch rows, identical to level 0. Direct check at K30/K60: all common validation rows of the short run equal the long run's, and the extra index leaves the long run's final unchanged (3/3 kinds). Jitted Catch at K300: curves identical to `run_catch` (2/2 seeds).
+
+| ND_FVAL_FUSE | programs | wall (s) | vs legacy | bitwise |
+|---|---|---|---|---|
+| 0 (legacy) | 6 + 2 eager | 76 | 1.00x | — |
+| 1 | 3 + 1 | 41 / 48 | 1.6–1.85x | yes |
+| 2 (default) | 1 + 1 | 39–44 | 1.7–1.95x | yes |
+| 3 | 1 + 1 | 34 | 2.2x | no |
+
+(The 48 s level-1 and 39 s level-2 runs predate the jitted Catch: 9.0 s vs 11.7 s for the 2 Catch seeds.) On the T4, where each program costs a few seconds of compile and every step is launch-bound, going from 8 programs to 2 should be worth more than on CPU (queued for the Devin T4).

@@ -70,10 +70,10 @@ def _join_static(traced, static):
 
 
 @functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
-                                             "y_cost", "z_cost", "validation_stride"))
+                                             "y_cost", "z_cost", "validation_stride", "extra_validation"))
 def _eval_discovered_program(rule_params, rule_memory, agent_params, env_arrays, qtab, vtab, inner_lr, seed,
                              *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
-                             validation_stride):
+                             validation_stride, extra_validation=()):
   rule_params = _join_static(rule_params, rule_static)
   env = _join_static(env_arrays, env_static)
   num_actions = env["num_actions"]
@@ -88,7 +88,7 @@ def _eval_discovered_program(rule_params, rule_memory, agent_params, env_arrays,
       agent_params, Adam.init(agent_params), rule_params, rule_memory, env_step, es, obs, h,
       rngs, num_actions, hidden, inner_lr, valvec_fn(env, qtab, vtab, num_actions, hidden),
       val_dim=3, y_cost=y_cost, z_cost=z_cost, inner_backprop=False, rule_impl=rule_impl,
-      validation_stride=validation_stride)
+      validation_stride=validation_stride, extra_validation=extra_validation)
 
 
 def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
@@ -110,26 +110,29 @@ def eval_discovered(rule_params, rule_memory, agent_params, env, qtab, vtab,
 
 
 @functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
-                                             "y_cost", "z_cost", "validation_stride"))
+                                             "y_cost", "z_cost", "validation_stride", "extra_validation"))
 def _eval_discovered_many_program(rule_params, rule_memories, agent_params, env_arrays, qtabs, vtabs, inner_lr,
                                   seeds, *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
-                                  validation_stride):
+                                  validation_stride, extra_validation=()):
   def one(mem, env_a, q, v, seed):
     return _eval_discovered_program.__wrapped__(
         rule_params, mem, agent_params, env_a, q, v, inner_lr, seed, rule_static=rule_static,
         env_static=env_static, rule_impl=rule_impl, inner_steps=inner_steps, y_cost=y_cost,
-        z_cost=z_cost, validation_stride=validation_stride)
+        z_cost=z_cost, validation_stride=validation_stride, extra_validation=extra_validation)
   return jax.vmap(one)(rule_memories, env_arrays, qtabs, vtabs, seeds)
 
 
 def eval_discovered_many(rule_params, rule_memories, agent_params, envs, qtabs, vtabs, rule_impl,
-                         inner_steps=150, inner_lr=1e-2, seeds=(0,), y_cost=0.0, z_cost=0.0):
+                         inner_steps=150, inner_lr=1e-2, seeds=(0,), y_cost=0.0, z_cost=0.0,
+                         extra_validation=()):
   """eval_discovered for several independent runs at once (one vmapped program).
 
   envs/qtabs/vtabs/rule_memories/seeds are per-run lists; all envs must share structure and
   static fields (same kind, batch, horizon).  Each run is the same computation as a separate
   eval_discovered call (independent agents, memories and RNG); batching only changes float
   summation order.  Many short B32 runs become one wide launch, which is what a GPU needs.
+  extra_validation: extra static update indices to score (e.g. (149,) in a K300
+  run gives the K150 final score; see scan_online_inner_updates_adam_curve_vec).
   Returns (vals[n_runs, inner_steps, 3], finals with a leading run axis)."""
   split = [_split_static(e) for e in envs]
   env_static = split[0][1]
@@ -142,8 +145,51 @@ def eval_discovered_many(rule_params, rule_memories, agent_params, envs, qtabs, 
       jnp.stack([jnp.asarray(q) for q in qtabs]), jnp.stack([jnp.asarray(v) for v in vtabs]),
       jnp.float32(inner_lr), jnp.asarray(seeds, dtype=jnp.int32), rule_static=rule_static,
       env_static=env_static, rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost,
-      z_cost=z_cost, validation_stride=10)
+      z_cost=z_cost, validation_stride=10, extra_validation=tuple(int(i) for i in extra_validation))
   return np.array(vals), finals
+
+
+@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
+                                             "y_cost", "z_cost", "validation_stride", "extra_validation"))
+def _eval_discovered_grouped_program(rule_params, rule_memories, agent_params, env_arrays, qtabs, vtabs, inner_lr,
+                                     seeds, *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
+                                     validation_stride, extra_validation=()):
+  def group(xs):
+    return _eval_discovered_many_program.__wrapped__(
+        rule_params, *xs[:3], xs[3], xs[4], inner_lr, xs[5], rule_static=rule_static, env_static=env_static,
+        rule_impl=rule_impl, inner_steps=inner_steps, y_cost=y_cost, z_cost=z_cost,
+        validation_stride=validation_stride, extra_validation=extra_validation)
+  return jax.lax.map(group, (rule_memories, agent_params, env_arrays, qtabs, vtabs, seeds))
+
+
+def eval_discovered_grouped(rule_params, rule_memories, agent_params, groups_of_envs, qtabs, vtabs, rule_impl,
+                            inner_steps=150, inner_lr=1e-2, seeds=(0,), y_cost=0.0, z_cost=0.0,
+                            extra_validation=()):
+  """Several eval_discovered_many groups (equal size) in ONE program: groups run one after
+  another (lax.map), runs within a group vmapped exactly as eval_discovered_many does, so each
+  group's numbers equal its own eval_discovered_many call while compiling once.  Static env
+  fields may differ between groups only in reward_noise, which becomes per-run data (a
+  0.0 * noise draw adds exactly zero).  rule_memories / qtabs / vtabs / seeds are nested
+  [group][run] lists.  Returns vals[n_groups, n_runs, inner_steps, 3]."""
+  envs = [dict(e, reward_noise=jnp.float32(e.get("reward_noise", 0.0))) for g in groups_of_envs for e in g]
+  split = [_split_static(e) for e in envs]
+  env_static = split[0][1]
+  if any(st != env_static for _, st in split):
+    raise ValueError("eval_discovered_grouped: envs differ in static fields beyond reward_noise")
+  G, R = len(groups_of_envs), len(groups_of_envs[0])
+  if any(len(g) != R for g in groups_of_envs):
+    raise ValueError("eval_discovered_grouped: groups must have equal size")
+  stack = lambda xs: jax.tree.map(lambda *a: jnp.stack([jnp.asarray(x) for x in a]), *xs)
+  stack2 = lambda nested: stack([stack(g) for g in nested])
+  envs_n = [[a for a, _ in split[g * R:(g + 1) * R]] for g in range(G)]
+  rp, rule_static = _split_static(rule_params)
+  agents = jax.tree.map(lambda a: jnp.broadcast_to(a, (G,) + a.shape), agent_params)
+  _, vals = _eval_discovered_grouped_program(
+      rp, stack2(rule_memories), agents, stack2(envs_n), stack2(qtabs), stack2(vtabs),
+      jnp.float32(inner_lr), jnp.asarray(seeds, dtype=jnp.int32), rule_static=rule_static,
+      env_static=env_static, rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost,
+      z_cost=z_cost, validation_stride=10, extra_validation=tuple(int(i) for i in extra_validation))
+  return np.array(vals)
 
 
 @functools.partial(jax.jit, static_argnames=("env_static", "inner_steps"))

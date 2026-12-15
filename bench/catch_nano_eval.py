@@ -70,6 +70,48 @@ def run_catch(rp, agent, memconfig, seed=0, inner_steps=300, batch=64):
   return vals, interactions
 
 
+_CATCH_PROGS = {}
+
+
+def run_catch_many(rp, agent, memconfig, seeds=(0, 1), inner_steps=300, batch=64):
+  """run_catch for several seeds as ONE jitted program (seeds via lax.map, rule and
+  agent as arguments): one compile instead of one eager scan compile per seed, and
+  one dispatch.  Same per-seed computation as run_catch.  Returns [(vals, interactions)]."""
+  from nanodisco.discovery.evaluate import _split_static, _join_static
+  HID = int(agent["gru_h"]["w"].shape[0])
+  rdyn, rst = _split_static(rp)
+  from nanodisco.suite import _arch_flags  # module flags read at trace time must key the cache
+  key = (rst, HID, int(inner_steps), int(batch), memconfig.get("value_dim", 64), memconfig.get("slots", 512),
+         _arch_flags())
+  prog = _CATCH_PROGS.get(key)
+  if prog is None:
+    env = catch.init(batch, ROWS, COLS)
+    vf = greedy_validation({"rows": ROWS, "cols": COLS, "batch_size": batch, "num_actions": A}, hidden=HID)
+
+    def env_step(rng, state, action):
+      return catch.step(rng, state, action, env)
+
+    def one(rdyn, agent, seed):
+      rp_ = _join_static(rdyn, rst)
+      es, obs, _, _ = catch.reset(jax.random.PRNGKey(51000 + seed), env)
+      h = compact_agent.initial_state(batch, HID)
+      mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
+                                         value_dim=memconfig.get("value_dim", 64),
+                                         slots=memconfig.get("slots", 512))
+      rngs = jax.random.split(jax.random.PRNGKey(52000 + seed), (inner_steps, ROWS))
+      _, vals = meta_train.scan_online_inner_updates_adam_curve_vec(
+          agent, Adam.init(agent), rp_, mem, env_step, es, obs, h,
+          rngs, A, HID, 1e-2, vf, val_dim=1, y_cost=0.0, z_cost=0.0,
+          inner_backprop=False, rule_impl=rule_episodic, validation_stride=15)
+      return vals[:, 0]
+
+    prog = jax.jit(lambda rdyn, agent, seeds: jax.lax.map(lambda s: one(rdyn, agent, s), seeds))
+    _CATCH_PROGS[key] = prog
+  vals = np.array(prog(rdyn, agent, jnp.asarray(seeds, jnp.int32)))
+  interactions = (np.arange(vals.shape[1]) + 1) * ROWS * batch
+  return [(v, interactions) for v in vals]
+
+
 if __name__ == "__main__":
   art = sys.argv[1] if len(sys.argv) > 1 else "artifacts/nanodisco_rule_v1.pkl"
   seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
