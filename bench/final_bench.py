@@ -14,6 +14,12 @@ ENVS = ["Breakout-MinAtar", "Asterix-MinAtar", "Freeway-MinAtar", "Seaquest-MinA
         "MNISTBandit-bsuite", "SimpleBandit-bsuite", "CartPole-v1", "Acrobot-v1", "MountainCar-v0",
         "FourRooms-misc", "FrozenLake-misc"]
 
+if "--protocol" in sys.argv:
+    # Opt-in protocol A (live envs, Neyman seed counts, fresh CRN seed block per
+    # round, fresh eval key per seed).  The legacy path below is untouched.
+    import protocol_a
+    sys.exit(protocol_a.final_bench_cli(sys.argv[1:]))
+
 art = sys.argv[1]
 tag = sys.argv[2]
 nseeds = int(sys.argv[3]) if len(sys.argv) > 3 else 3
@@ -33,4 +39,8 @@ for env in ENVS:
             print(f"FAIL {env} s{seed}: {type(ex).__name__} {str(ex)[:100]}", flush=True)
             out[key] = {"error": str(ex)[:100]}
         json.dump(out, open(f"bench/finalbench_{tag}.json", "w"))
+n_err = sum(1 for v in out.values() if "error" in v)
+if n_err:
+    print(f"WARNING: {n_err} run(s) FAILED: {sorted({k.rsplit('|', 1)[0] for k, v in out.items() if 'error' in v})}",
+          file=sys.stderr, flush=True)
 print("FINAL BENCH DONE", flush=True)

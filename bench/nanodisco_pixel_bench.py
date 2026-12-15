@@ -13,7 +13,10 @@ from nanodisco.core import Adam
 
 
 def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=400,
-              batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs", key_center=False):
+              batch=32, horizon=20, seed=0, eval_stride=25, key_src="obs", key_center=False,
+              eval_seed=None):
+  """eval_seed=None keeps the legacy fixed eval key (PRNGKey(999) for every seed);
+  an int gives that eval stream instead (protocol A passes a fresh per-seed key)."""
   art = pickle.load(open(artifact, "rb"))
   rule_episodic.apply_artifact_arch(art)
   rp = art["rule"]; memconfig = art["memconfig"]
@@ -25,8 +28,9 @@ def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=
                                      value_dim=memconfig["value_dim"], slots=memconfig["slots"])
 
   eval_env = pixelenvs.make_env(env_name, 32, horizon)
-  greedy_fn = pixelenvs.make_greedy_eval(eval_env, hidden, A)
-  stoch_fn = pixelenvs.make_probe_eval(eval_env, hidden, A, greedy=False)
+  ev = 999 if eval_seed is None else int(eval_seed)
+  greedy_fn = pixelenvs.make_greedy_eval(eval_env, hidden, A, eval_seed=ev)
+  stoch_fn = pixelenvs.make_probe_eval(eval_env, hidden, A, greedy=False, eval_seed=ev)
 
   # validation: greedy reward-rate primary; stochastic probe available post-hoc
   def validation_fn(p):
@@ -42,6 +46,9 @@ def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=
       agent, Adam.init(agent), rp, mem, env_step, carry, obs, h, rngs, A, hidden, 1e-2,
       validation_fn, y_cost=0.0, z_cost=0.0, inner_backprop=False, rule_impl=rule_episodic,
       validation_stride=eval_stride)
+  # dispatch is async: block before stopping the clock (wall/throughput were
+  # previously measured on the enqueue only)
+  finals, vals = jax.block_until_ready((finals, vals))
   total_time = time.time() - t0
 
   total_interactions = inner_steps * horizon * batch

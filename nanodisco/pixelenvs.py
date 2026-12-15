@@ -15,7 +15,12 @@ import gymnax
 
 
 def make_env(name: str, batch: int, horizon: int = 20):
-  env, params = gymnax.make(name)
+  try:
+    env, params = gymnax.make(name)
+  except Exception as ex:
+    # Loud, attributable failure (e.g. Seaquest-MinAtar / FrozenLake-misc are not
+    # registered in gymnax 0.0.9): callers must record an error row, not drop the env.
+    raise ValueError(f"env {name!r} unavailable in installed gymnax ({type(ex).__name__}: {ex})") from ex
   obs0, state0 = env.reset(jax.random.PRNGKey(0), params)
   flat_dim = int(obs0.size)
   num_actions = int(env.num_actions)
@@ -55,12 +60,16 @@ def make_env(name: str, batch: int, horizon: int = 20):
   }
 
 
-def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True):
-  """Returns validation_fn(p) -> mean episode return over chunk, episodes counted on completion."""
+def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True, eval_seed=999):
+  """Returns validation_fn(p) -> mean episode return over chunk, episodes counted on completion.
+
+  eval_seed: PRNG seed of the evaluation stream (reset key = eval_seed, step keys
+  from eval_seed + 1).  Default 999 is the legacy fixed key, identical for every
+  training seed; pass a per-seed value for fresh eval keys (opt-in)."""
   from nanodisco import agent as compact_agent
   B = env["batch_size"]
 
-  def eval_fn(agent_params, seed=999):
+  def eval_fn(agent_params, seed=eval_seed):
     carry, obs = env["reset"](jax.random.PRNGKey(seed))
     h = compact_agent.initial_state(B, hidden)
 
@@ -91,5 +100,5 @@ def make_probe_eval(env, hidden, num_actions, chunk_steps=400, greedy=True):
   return jax.jit(eval_fn)
 
 
-def make_greedy_eval(env, hidden, num_actions, chunk_steps=400):
-  return make_probe_eval(env, hidden, num_actions, chunk_steps, greedy=True)
+def make_greedy_eval(env, hidden, num_actions, chunk_steps=400, eval_seed=999):
+  return make_probe_eval(env, hidden, num_actions, chunk_steps, greedy=True, eval_seed=eval_seed)

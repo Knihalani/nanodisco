@@ -128,6 +128,8 @@ KEY_EMA = False
 import os as _os
 CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
 
+_ARCH_RESTORE = None  # (CONTRAST_DIR, env snapshot) to restore before the next apply_artifact_arch
+
 def apply_artifact_arch(art):
   """Apply architecture flags stored in an artifact's meta/rule to module state.
   Required because the contrast-direction scale lives in the traced computation:
@@ -137,7 +139,21 @@ def apply_artifact_arch(art):
   rule = art.get("rule", {}) if isinstance(art, dict) else {}
   cd = meta.get("contrast_dir", rule.get("_contrast_dir") if isinstance(rule, dict) else None)
   ds = meta.get("dirscale", rule.get("_dirscale") if isinstance(rule, dict) else None)
-  global CONTRAST_DIR
+  global CONTRAST_DIR, _ARCH_RESTORE
+  # Undo whatever the PREVIOUS apply_artifact_arch call set, so flags from one
+  # artifact cannot leak into the next artifact benched in the same process
+  # (previously CONTRAST_DIR / ND_DIRSCALE were only ever set, never reset).
+  # Values set by the caller before any apply call are preserved.
+  if _ARCH_RESTORE is not None:
+    CONTRAST_DIR, prev_env = _ARCH_RESTORE
+    for k, v in prev_env.items():
+      if v is None:
+        os.environ.pop(k, None)
+      else:
+        os.environ[k] = v
+    _ARCH_RESTORE = None
+  if cd or ds:
+    _ARCH_RESTORE = (CONTRAST_DIR, {k: os.environ.get(k) for k in ("ND_CONTRAST_DIR", "ND_DIRSCALE")})
   if cd:
     CONTRAST_DIR = True
     os.environ["ND_CONTRAST_DIR"] = "1"

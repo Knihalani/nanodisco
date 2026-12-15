@@ -323,3 +323,24 @@ The box was shared with a concurrent fingerprint run, so treat absolute times as
   Result: 12 paired units, delta −0.031 [−0.110, +0.037], REJECT, 28 s on CPU. This agrees with P1c's full-scale round-11 REJECT. Full-scale ACCEPT/REJECT reproduction (keyema / round11) is on the T4 checklist.
 
 **Throughput relevance.** None directly. The gate stops compute from being spent chaining on non-improvements: R3b found ≈12% of wave-hours gave a real gain.
+
+## 17. Benchmark: protocol A (opt-in) + measurement bug fixes (B1)
+**Changes.**
+- `bench/protocol_a.py` and `bench/protocol_a_run.py` add protocol A, which is opt-in. It covers live envs, Neyman seed allocation, paired fresh seeds per round (CRN) and fresh eval keys.
+- `final_bench` / `gen_final_table` / `nanodisco_pixel_bench` fixes:
+  - **Bug 5 (synced timer):** `run_bench` now blocks on results before stopping the timer. The old timer measured roughly dispatch only and **inflated `tput` about 2.8x** at bench size. Historical `tput` fields are affected; `wall` is not.
+  - **Bug 6 (arch-flag leak):** `rule_episodic.apply_artifact_arch` restores the previous artifact's `CONTRAST_DIR` / `ND_DIRSCALE` before applying the next. Flags from one artifact can no longer leak into the next one benched in the same process. A single-artifact process is unchanged.
+  - `pixelenvs.make_env` raises a loud, attributable error for envs that gymnax lacks, instead of dropping them.
+  - `make_probe_eval(eval_seed=999)` default is the legacy key.
+
+**Verification (on this INT tree, pre vs post).**
+- Default `final_bench` subset (Catch + DeepSea, v10, 1 seed, K400, wall/tput stripped): canonical JSON sha 7555b46e… on both. This is the default-path byte identity.
+- `gen_final_table` stdout is byte-identical for all 8 tags (onfinal, t5full, v11exp, v7base, v7f, v8r, v8s5, v9).
+- Bug-6 check (Catch, 60 steps, after a CONTRAST_DIR artifact):
+
+  | | sequenced run | fresh run |
+  |---|---|---|
+  | pre | ≠ fresh; flag leaked True | False |
+  | post | == fresh == pre-fresh (byte-identical) | flag False |
+
+**Throughput relevance.** These are measurement fixes. Pre-fix suite `tput` figures should not be compared with post-fix ones. Under R23's analysis, protocol A buys ≈2.0x equal-power bench GPU time (modelled from CPU variance; to be confirmed on the T4, roadmap §6).
