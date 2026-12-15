@@ -19,6 +19,8 @@ Discrete FLOPs/transition -16% (1.419M -> 1.191M).
 `python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` to get real numbers, and
 `bench/perf_profile.py` to see where the remaining time goes.
 
+**End-to-end wall time, every workload (§34):** inner loop 1.5–1.66x, discovery 1.78x per generation (5.5x lower fixed cost on warm reruns), deploy benchmark 2.2x, final_validation 1.77x; physics-bound cont_evaluate and cont_bptt ≈1.0x.
+
 Measured on CPU (4 vCPU shared cloud container, jax 0.12.1) with `bench/perf_gate.py`.
 No T4 numbers here. Timing noise between identical runs is about ±30% (see `machine_drift`
 and `ref_probe` in the gate output), so only speedups well above 1.5x are meaningful.
@@ -708,3 +710,42 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 | `check_ce_auto` v11exp contrast check was vacuous | Fixed. The script now covers 22 cases: record writing, packaging, cache key, idempotence, caller A/B preservation |
 
 **Known limitation (not fixed).** The ad-hoc probes `bench/fval_chain.py`, `fval_v4.py`, `fingerprint.py` (`_disc_prod`) and `initfactor_probe.py` build memory with plain `initial_memory` and never call `ce_memconfig`. A CE-trained rule run through them is evaluated **without** CE even when the flag is on. The production paths (`deploy.make_inner_trainer`, `suite`, `nanodisco_pixel_bench`, `cma_refine_groups`) do build CE memory.
+
+## 34. End-to-end wall time: original 1d73ad4 vs HEAD, every workload (CPU)
+**Method.**
+- Two `git archive` trees: `1d73ad4` and HEAD at measurement start, 1f0e876. The CE-record commits after it do not touch the CE-off compute.
+- One process at a time on the shared 4-vCPU box. orig/head interleaved, JAX 0.12.1 CPU, `XLA_PYTHON_CLIENT_MEM_FRACTION=0.1`.
+- Every run uses a **fresh HOME**, so the compile cache starts empty ("cold"), unless marked warm.
+- Inner-loop tps uses the pre-INT `perf_gate` harness (`git show 8ef2c68:bench/perf_gate.py`) in both trees, because HEAD's gate needs `mdps.Stepper`, which the original lacks.
+- Scripts are in the session scratchpad (`e2e/{run_all,run_stage2,run_stage3}.sh`, `wave.py`, `bench.py`).
+
+| Workload | Original | HEAD | Speedup | Notes |
+|---|---|---|---|---|
+| Inner loop, discrete B64 (median of 3, tps) | 51.3k | 85.1k | **1.66x** | per round 53.9/51.1/51.3k vs 85.1/89.4/78.7k |
+| Inner loop, discrete B256 | 50.3k | 83.5k | **1.66x** | |
+| Inner loop, continuous B32 | 23.8k | 35.6k | **1.50x** | |
+| Inner loop, continuous B128 | 24.6k | 39.8k | **1.62x** | |
+| Discovery, steady state (s/gen; = (12-gen − 4-gen) / 8, same HOME) | 20.2 | 11.4 | **1.78x** | groups CMA: B8, 2 scen, pop 8, K50, base16/fewact/hidim + catch, adversarial |
+| Discovery, fixed cost per process (compile + setup) | 67 s (cache gives nothing) | 72 s cold / **12 s warm** | 0.93x cold / **5.5x warm** | warm = rerun / resume / sweep with the same shapes on the same machine |
+| Discovery, 4-gen run (2 rounds) | cold 129/136 s, warm 139/133 s | cold 99/94 s, warm 48/46 s | **1.37x cold / 2.9x warm** | short runs are dominated by fixed cost |
+| → projected 100-gen run | ≈2090 s | ≈1210 s cold / ≈1150 s warm | **≈1.73x / 1.82x** | derived from the two rows above |
+| Deploy benchmark (`final_bench`, 6 envs × 2 seeds, K400, artifact v2, cold) | 148.7 s | 67.5 s | **2.20x** | B1 timers + P6 compile-once suite. 12/12 rows, 0 fails |
+| ↳ with `ND_CE_PLAN=1` (α 3) | – | 68.5 s | CE costs +1.5% here | CE is active: MemoryChain finals 0.047/0.165 vs 0.007/−0.007 |
+| `final_validation.py` v2 (2 rounds, cold) | 132 / 137 s | 73 / 79 s | **1.77x** | deterministic within each tree (r1 == r2) |
+| `cont_bptt.py 16 32 8` (2 rounds, cold) | 61 / 60 s | 60 / 61 s | **1.0x** | compile-bound: iter 0 is 37 s in both; meta-gradient path untouched. Results equal to ≈1e-8 |
+| `cont_evaluate.py` halfcheetah 60 upd × B256 (2 rounds, cold) | 518 / 552 s | 516 / 501 s | **1.05x** (noise) | physics-bound (Brax/MJX CPU ≈1.3k tps); the rule-side work does not touch it. P5 `chunked` (rounding, not default) was 3.2–3.45x here |
+
+**Quality, the same workloads.** Bit-level differences are expected wherever the work is rounding-class: stochastic inner training amplifies them. Nothing degrades:
+- **Discovery hist** tracks to ≤3e-3 over 12 gens (e.g. gen 12: −0.7934 vs −0.7994).
+- **`final_validation`** (higher is better):
+  - original: k150 det / stoch / noisy 2.73 / 1.27 / 1.42; k300 2.86 / 1.03 / 1.20; Catch max 0.875 / 0.875.
+  - HEAD: k150 2.91 / 1.22 / 1.46; k300 2.81 / 1.09 / 1.23; Catch max 1.0 / 1.0.
+- **Deploy benchmark** sum of 12 finals: 0.410 vs 0.398; peaks are equal on 10 of 12.
+- **cont_evaluate** max reward/step: 0.207 vs 0.211.
+
+**Reading.**
+- **Steady state.** The program is ≈1.6–1.8x faster on CPU everywhere the rule/agent inner loop dominates: inner loop, discovery per generation, final_validation. The deploy benchmark reaches 2.2x through compile-once.
+- **Fixed cost.** Compile time per process is unchanged cold (≈70 s). The persistent cache cuts it to ≈12 s for reruns, resumes and same-shape sweeps. It does not help a fresh container, nor any shape change.
+- **No gain.** Physics-bound continuous evaluation (halfcheetah) and the BPTT meta-gradient script: neither was in the optimisation scope. The opt-in P5 `chunked` solver is the measured lever for physics.
+- **GPU unmeasured.** These are CPU numbers. On the T4 the launch-bound regime favours the kernel-count reductions (2.5–3.5x fewer kernels/step); still unmeasured (§6 checklist).
+- **Hygiene.** The real `artifacts/contbptt_final.pkl` is unchanged (md5 00758637…); `cont_bptt` wrote to scratch copies.
