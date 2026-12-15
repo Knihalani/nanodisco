@@ -22,6 +22,7 @@ from nanodisco.core import Adam
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
 from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
 from nanodisco.discovery.blackbox_cma import HEAD_KEYS
+from nanodisco.discovery import lineage
 
 
 def cma_refine_groups(rule_impl, base_rule, memconfig,
@@ -33,7 +34,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
                       families=None, train_keys=None, core_keys_subset=None, trace=None,
-                      exact_engine=True, batch_val_evals=False):
+                      exact_engine=True, batch_val_evals=False, snapshot_meta=None, parent_info=None):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -66,6 +67,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   #    host sync per evaluation instead of one per group.
   # batch_val_evals (rounding-level change, default off): evaluate center and
   # elite on the validation set as one 2-member population call per group.
+  # snapshot_meta (provenance, S3-2; default None -> env ND_SNAPSHOT_META, off):
+  # add a "meta" dict to every snapshot (module flags, ND_* env, kwargs, seed,
+  # git commit, versions, parent {path, sha256, gate_verdict} from parent_info,
+  # timestamps, hist).  Host-side only; the CMA trajectory is unchanged.
+  _call_args = dict(locals())  # before any local binding: call arguments only
   from nanodisco import compilecache as _cc
   _cc.enable_if_unset()  # waves recompile ~16 large programs per phase/restart
   B = batch
@@ -73,6 +79,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   K = inner_steps
 
   keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
+  _meta0 = None
+  if lineage.snapshot_meta_enabled(snapshot_meta):
+    _meta0 = lineage.start_meta("blackbox_groups.cma_refine_groups", _call_args, rule_impl=rule_impl,
+                                head_keys=HEAD_KEYS, parent_info=parent_info, base_rule=base_rule)
+    _meta0["keys_to_train"] = sorted(keys_to_train)
   # scalar trainables that may be absent from the base artifact: zero-init means
   # z=0 reproduces the base rule exactly, so adding them to a phase is risk-free.
   SCALAR_DEFAULTS = {"nov_gain": 0.0}
@@ -529,11 +540,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     if adversarial:
       adv_ema = init_fg.copy(); adv_initialized = True
 
-  def snapshot():
-    return {"rule": jax.device_get(with_head(head_in(mean), consts)), "best_rule": jax.device_get(with_head(head_in(bestmean), consts)),
+  def snapshot(final=False):
+    snap = {"rule": jax.device_get(with_head(head_in(mean), consts)), "best_rule": jax.device_get(with_head(head_in(bestmean), consts)),
             "initial_rule": jax.device_get(base_rule), "agents": jax.device_get(agents),
             "config": dict(B=B, K=K, HID=HID, groups=[g["name"] for g in groups]),
             "memconfig": dict(memconfig)}
+    if _meta0 is not None:
+      snap["meta"] = lineage.snapshot_meta(_meta0, len(hist), hist, best, snap["rule"], time.time() - t0, final)
+    return snap
 
   for gen in range(iters):
     C = (C + C.T) / 2.0
@@ -587,5 +601,5 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     if time_limit and time.time() - t0 > time_limit:
       break
   if out_path:
-    pickle.dump(snapshot(), open(out_path, "wb"))
-  return snapshot(), {"hist": hist, "best": best, "seconds": time.time() - t0}
+    pickle.dump(snapshot(final=True), open(out_path, "wb"))
+  return snapshot(final=True), {"hist": hist, "best": best, "seconds": time.time() - t0}

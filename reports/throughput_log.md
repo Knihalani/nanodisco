@@ -437,3 +437,20 @@ This is the numerics precondition for a T4 fp16 tensor-core retrieval kernel.
 **Quality evidence.** From the N1 agent: all modes pass TOST at ±25% seed SD (20 cells × 12 seeds).
 
 **Speed.** 1.0x on CPU, which is expected: these flags emulate numerics only. The speedup requires the hand-written CUDA kernel (roadmap §6).
+
+## 22. S3-2: lineage provenance (`ND_SNAPSHOT_META`, `load_parent`), applied; default path exact
+**What it is.** A rebase onto INT (`reports/prototypes/S3-2/S3-2_on_INT.diff`, 3-way merge by a subagent).
+- With `ND_SNAPSHOT_META=1`, snapshots record the flags, kwargs and git state that produced them.
+- `nanodisco.lineage.load_parent` refuses parents that are ungated, REJECTed, NULL, or legacy-without-flags. That is the "chain only on ACCEPT" half of roadmap D2.
+- Rebase addition: `ND_COMPILE_CACHE*` and `ND_PREWARM_THREADS` are classed as non-semantic env, so loading a parent neither clears nor overrides cache settings.
+
+**Checks.**
+- Coordinator: `check_cma_bitwise` sha f7e45a77 with flag off and with `ND_SNAPSHOT_META=1`; `perf_gate --quality-only` PASS; `roundtrip_test.py` unit part all 19 PASS.
+- Subagent:
+  - groups and `cma_refine` snapshots are file-byte identical to HEAD with the flag off;
+  - with the flag on, the only change is the added `meta`;
+  - replay from meta is byte-identical to HEAD;
+  - the `apply=False` negative control differs, as expected.
+- `harness.py` and `compare.py` are now archived alongside the patch.
+
+**Speed.** 1.0x: safety and provenance tooling.

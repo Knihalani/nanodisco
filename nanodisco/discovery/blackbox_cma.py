@@ -20,6 +20,7 @@ from nanodisco import mdps, agent as compact_agent, meta_train
 from nanodisco.core import Adam
 
 from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
+from nanodisco.discovery import lineage
 
 HEAD_KEYS = ("pi_out", "pi_gain", "lr_scale", "pi_mem", "assoc_temp", "assoc_decay", "write_gate")
 
@@ -76,14 +77,23 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
                hidden=64, inner_steps=50, scen=8, pop=32, iters=160,
                mixed=False, pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                y_cost=0.0, z_cost=0.0, strict=True,
-               time_limit=None, out_path=None, log=True, exact_engine=True):
+               time_limit=None, out_path=None, log=True, exact_engine=True,
+               snapshot_meta=None, parent_info=None):
   """CMA-ES refinement of the rule head.  Returns (result_dict, history).
 
   exact_engine=True passes the base rule/agent/memory as jit arguments
   (cache-stable programs); values the original programs saw as compile-time
   constants are then not constant-folded, a rounding-level change in general.
   exact_engine=False closes over them as before and is bitwise to the
-  pre-engine code."""
+  pre-engine code.
+
+  snapshot_meta (S3-2, default None -> env ND_SNAPSHOT_META, off): add a provenance
+  "meta" dict to every snapshot; host-side only, trajectory unchanged."""
+  _call_args = dict(locals())
+  _meta0 = None
+  if lineage.snapshot_meta_enabled(snapshot_meta):
+    _meta0 = lineage.start_meta("blackbox_cma.cma_refine", _call_args, rule_impl=rule_impl,
+                                head_keys=HEAD_KEYS, parent_info=parent_info, base_rule=base_rule)
   B, T, S, A, H, HID, K = batch, horizon, num_states, num_actions, horizon, hidden, inner_steps
   rm = rule_impl.initial_memory(12, B, **memconfig)
 
@@ -197,10 +207,13 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
     print("compile cma dim", D, "pop", pop, "scen", scen, "mixed", mixed,
           "initial", float(fitness(jnp.array(mean, dtype=jnp.float32), envc, qc, vc, esobs, rngs0)), flush=True)
 
-  def snapshot():
-    return {"rule": jax.device_get(with_head(mean)), "best_rule": jax.device_get(with_head(bestmean)),
+  def snapshot(final=False):
+    snap = {"rule": jax.device_get(with_head(mean)), "best_rule": jax.device_get(with_head(bestmean)),
             "initial_rule": jax.device_get(base_rule), "agent": jax.device_get(agent_params),
             "config": dict(B=B, T=T, A=A, HID=HID), "memconfig": dict(memconfig)}
+    if _meta0 is not None:
+      snap["meta"] = lineage.snapshot_meta(_meta0, len(hist), hist, best, snap["rule"], time.time() - t0, final)
+    return snap
 
   for gen in range(iters):
     C = (C + C.T) / 2.0
@@ -238,5 +251,5 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
     if time_limit and time.time() - t0 > time_limit:
       break
   if out_path:
-    pickle.dump(snapshot(), open(out_path, "wb"))
-  return snapshot(), {"hist": hist, "best": best, "seconds": time.time() - t0}
+    pickle.dump(snapshot(final=True), open(out_path, "wb"))
+  return snapshot(final=True), {"hist": hist, "best": best, "seconds": time.time() - t0}
