@@ -1,138 +1,423 @@
-# NanoDisco throughput roadmap: every lever, ranked, to be executed
+# NanoDisco throughput roadmap v2
 
-**Status: DRAFT v1.** Built from round-1 measurements and verifier verdicts (this session), the repo's own
-T4 reports, and first-principles arithmetic. The round-2 deep investigation (6 lenses + adversarial verifiers,
-workflow `wf_c7cfbee3-87b`) is still running. When it lands, each row gets its measured/verified range and a
-verdict, and this note changes to v2.
+**Date:** 2026-12-15
+**Status:** v2. It incorporates the finals M1, N1, R26, R27 and E2E-4 (ledger 00:37–00:53, summaries/*) and R28 (see §3.5). R29 (integrated search recipe × σ, hidim in fitness) is running; its result is due ≈03:30 UTC and goes to the throughput log.
+**Supersedes:** reports/throughput_roadmap.md (v1). The running log stays in reports/throughput_log.md.
 
-How to read the rows:
-- **Multiplier** applies to the stated metric only, never to the whole program unless said.
-  Ranges marked *est.* are arithmetic or reasoning, not measurements.
-- **Exactness**: `exact` (same values), `rounding` (float reassociation only), `statistical` (training-time
-  randomness changes; needs a multi-seed curve-equivalence check), `semantic` (changes what is computed or
-  optimized; needs a quality validation).
-- **Effort**: S < 1 day, M a few days, L ~1-2 weeks, XL multi-week or custom kernels.
-- **Status**: `DONE` (on this branch, measured on CPU), `VERIFIED` (prototype checked by an adversarial verifier,
-  not merged), `PROPOSED` (reasoned, not yet prototyped).
+**Platform tags.** Every number carries one of these tags.
+- **CPU**: measured on a 4-vCPU box with jax 0.12.1. Only quiet rounds are clean.
+- **T4-proxy**: static HLO counts from `bench/perf_counts` (CPU fusion decisions). Not timed.
+- **T4-model**: arithmetic or roofline estimate.
+- **est.**: an estimate.
+- **Nothing in this document was measured on a T4.** The only T4 data are historical logs of the original code (plateau ≈454k tps) [v1 §0].
 
-## 0. The binding constraint
+Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in s/gen; at fixed work per generation, −15% s/gen = 1.17x tps. "Evals per T4-hour" appears only as a derived planning metric.
 
-Inner-loop transitions/s is a proxy. The research program is limited by **discovery fitness evaluations per
-GPU-hour at long inner horizons**:
-- The reports say pixel-era discovery is blocked because fitness needs 64k+ interactions per evaluation.
-- Instability (inversion) appears at 32-96k interactions, beyond the current fitness window.
+**Source key.**
+- [INT/BUILD], [INT/PERF]: reports/prototypes/INT.
+- [Rn], [LLn], [Pn], [E2E-n], [S*], [B1], [C1cont], [T4P], [M1]: summaries/.
+- [README]: the prototypes index.
+- [ledger HH:MM]: the coordinator's session ledger.
+- [L3]–[L6], [M:Gn], [B:..], [D:..], [critics]: the results/ digests.
+- [v1]: the v1 roadmap.
+- [chk]: `git apply --check` runs on a scratch INT clone (b2a6199) made by the section writers and the critic.
 
-Cost per CMA generation ~ pop x scen x B x K x horizon x (rollout + rule + replay/backward + validation).
-
-On a T4, the original code reached ~454k transitions/s at the plateau. That is about 7% of fp32 peak and
-about 15% of HBM bandwidth. Most of the hardware is idle, because the loops are sequential (rollout and GRU
-backward) and fragmented into thousands of tiny kernels.
-
-Secondary metrics:
-- Benchmark-suite wall time: 17 envs x 3 seeds, serial, compile- and validation-heavy.
-- Continuous end-to-end throughput: Brax physics-bound, ~12k tps vs 95k physics-only.
+## Contents
+1. Executive summary
+2. Throughput: the exact/rounding stack and low-level work
+3. Discovery efficiency: selection, objective, coverage, gates
+4. Deploy benchmark and the continuous system
+5. Implementation plan after 02:00 UTC
+6. T4 confirmation checklist
+7. Appendix: source conflicts and placeholders
 
 ---
 
-## A. Discovery loop: exact or rounding levers on evaluations per GPU-hour
+## 1. Executive summary
 
-| ID | Lever | Multiplier (metric) | Exactness | Effort | Status / evidence |
+### 1.1 Bottom line
+- **The 10–100x is not in transitions/s.**
+  - The integrated exact/rounding stack (INT, 19 commits) is built, gated and reviewed. On CPU it measures **perf_gate tps +8.3% (1.08x)** and **−15% s/gen** at a tiny config [INT/PERF].
+  - On a T4 the path-X ceiling is **est. 1.25–1.5x** (hard ceiling ≈1.8x) [critics]. That is an estimate, not a measurement.
+  - v1's "3–8x for the exact stack" has no measured support. Its largest item, the persistent megakernel, was never built [v1, L4].
+- **The outer loop is net-negative on held-out data today.**
+  - Across 32 audited waves, 3 were real: 12% of wave-hours. The median fresh-seed Δ is −5.3%, and 31 of 32 logs claimed a gain [R3b].
+  - No reduced-scale end-to-end test has produced a pooled held-out K150 gain with CI > 0 [E2E-1, E2E-2, E2E-3, R24].
+- **The large measured multiplier is in selection, at proxy scale.**
+  - The P1b objective fix takes selection validity from ≈0 to **0.34 [.17, .46]** against a held-out reference, and retest from ≈0 to **0.22 [.08, .33]** (K61/B12) [M1].
+  - Dropping catch from the ranking is ≥ keeping it [M1].
+  - Converting this into held-out deployment gains is **not shown**.
+- **The dominant transfer failure is coverage, not horizon.**
+  - The hidim regression (−9 to −15%) is already visible at K50 [R27].
+  - Larger σ buys trained-group gains, but they are cancelled on hidim [R26].
+- **Gating is a safety device, not a quality lever.** Gated short waves vs one long wave: 1.07x (CI ≈0.7–1.35x). The 12.5% gate cost was not recovered at reduced scale [E2E-4].
+
+### 1.2 What the throughput work bought (measured)
+
+| Item | Result | Platform | Source |
+|---|---|---|---|
+| INT perf_gate tps | discrete **+8.3%** (paired 1.064–1.086); continuous **+8.3%** (1.018–1.130); quiet rounds | CPU | [INT/PERF] |
+| INT kernels/step | discrete −24.6% (gate) / −25.6% (prod v10 B24); continuous bytes/transition −19%, FLOPs −6.8% | T4-proxy | [INT/PERF] |
+| INT groups CMA | s/gen 0.48→0.41 (−15%) at pop 4/scen 1/K10/B8, untested at production shape; phase-2 compile −70% (21.3→6.3 s); cold compile +9% | CPU | [INT/PERF] |
+| Outer loop per generation | INT already gives ≈54.6k→≈31k kernels/gen (−43%, derived). With `batch_val_evals` on (in INT, off, rounding): ≈22.4k (−59%). Outside INT: LL3 C6 cache (restart 158→47 s at the LL3 config), C2, C9, C10/C11 | T4-proxy (derived) / CPU | [LL5, P1a, LL3] |
+| Deploy/env paths | suite compile-once 1.53–1.67x, 2.45x with 3 workers, 42/42 bitwise [P6]; MinAtar Freeway 1.69x CPU / 5.3x T4-model, bitwise vs gymnax 0.0.9 only [P7]; Brax `while` exact 1.29x physics (hopper ≈1.1x), `chunked` (rounding) E2E halfcheetah B512 3.20–3.45x, hopper 1.0–1.26x [P5] | CPU / T4-model | [P6, P7, P5] |
+| fp16/bf16 | Storage is quality-neutral (ρ_sig 0.84) but 1.7x slower on CPU [R9]. N1 final (CPU emulation, 20 cells × 12 seeds, K150): every mode passes TOST at ±25% seed SD on final, curve and late regret. The modes are bf16/fp16 inputs with fp32 accumulation, fp16 accumulation, and fp16/bf16 slot storage. Paired divergence equals the 1e-4 rule-head chaos reference (RMS ratio 0.86–1.17, all CIs contain 1). Values fit fp16 with >300x headroom. **Recommended tier: fp16 inputs + fp32 accumulation (+ fp16 slot storage).** fp16 accumulation overshoots reads by 0.85%; bf16 has the weakest ranking agreement (ρ 0.37). Speed not measured. The patch is flag-gated: defaults bitwise (coordinator CMA sha f7e45a77), and it is hand-merged onto INT [N1] | CPU | [R9, ledger 23:47] |
+| Timer correction | The old `run_bench` tput was inflated ≈2.8x at the measured size (v10, Catch, 64k). It can be ≈10x on short runs. All historical `tput` fields are unreliable; `wall` is OK | CPU | [B1, R23] |
+
+### 1.3 Central finding: what limits discovery (details in §3)
+- **Legacy selection is noise.** Test-retest 0.04 [R1], −0.013 [P1b], −0.001 [M1]. Catch carries 94–100% of ranking variance [R1, R10, P1b]; the late-min term is a constant (3 confirmations) [R10, R18, P1b].
+- **Winner's curse.** Logged vs fresh-seed Δ ρ −0.35 (n=32) [R3b]. Every 30–36-gen wave except polish (flat, n.s.) degraded [R11]. Fitness gains do not predict catch (ρ −0.70, n ≤ 7) [R11].
+- **Proxy gains do not transfer.** +12–28% at K50 becomes −7 to −11% at held-out K150, like matched-norm random moves [E2E-1, E2E-2]. K150 training avoids that loss (b−a +11.0% [2.1, 22.6]) but no arm has a pooled held-out gain with CI > 0 [R24]. hidim regresses in every arm [E2E-1..3, R24, R26, R27].
+- **Redesigned ES alone does not help:** B−A +0.5% [−2.1, 3.3] [E2E-2], −0.029 [−0.062, −0.002] [E2E-3]; more robust at 3x compute (+13.2% [+4.2, +25.1]) but still regressing [E2E-2].
+- **Speed is worth ≈1.0–1.05x on the shipped outcome** (≈2–3% of the shipped-rule-vs-ceiling gap) [R19]. Neither head nor core raises held-out target correctness (0.625→0.64 [R22]; ≤0.677 [R25]). ⟨R28 pending⟩
+
+**Consequence.** Spend throughput on valid evaluation (fresh seeds, all groups, paired CRN) before more generations.
+
+### 1.4 Ranked levers
+
+| # | Lever | Expected multiplier (metric) | Confidence | Evidence |
+|---|---|---|---|---|
+| 1 | **Objective repair** (M1 combo + `include_catch=False`; catch on a ≥15-seed probe) — D1 | validity ≈0 → 0.34; b−a +0.27 [+0.11, +0.43]; gain ratio unbounded over ≈0 legacy | High on proxy; transfer not measured | [M1, P1b, R10, R17] |
+| 2 | **Coverage in search and gate** (all groups incl. hidim; per-group paired CRN) — D2/D4 | avoids −9 to −15% hidim regression visible at K50 [R27]; coverage *training* alone did not fix hidim [R24] | Medium | [R27, R24, R26, E2E-3] |
+| 3 | **Fail-closed gate + lineage refusal** (P1c + S3-2) — D2 | ≈1.0–1.07x where long waves don't regress [E2E-4]; inferred ≈1.1–2x on audited waves [R3b, L digest] | Medium; R24 gate accuracy 0.80 vs reject-all 0.86 | [P1c, S3-2, R3b, R24, R27, E2E-4] |
+| 4 | **Keep K150 training; no K50 proxy on trained groups only** — D3 | avoids −11% (b−a); cost 0 | Medium-high | [R24, E2E-1, E2E-2] |
+| 5 | **Bench protocol A** (live envs, Neyman seeds, paired fresh seeds) | ×2.0 equal-power GPU time (model + CPU variance) | Medium-high | [R23, B1] |
+| 6 | **INT stack + LL3 outer loop + compile cache everywhere** | 1.08x tps, −15% s/gen (CPU); est. 1.25–1.5x on T4 | High on correctness (exact/rounding gates); low on T4 size | [INT/PERF, INT/BUILD, LL3, LL5] |
+| 7 | **Exact deploy/env paths** (P6, P5 `while`, P7) | suite 1.53–2.45x (CPU); Freeway 5.3x (T4-model) | High for P6/P5. P7 is bitwise vs gymnax 0.0.9 only; equivalence to production gymnax 1.x is not shown | [P6, P5, P7] |
+| 8 | **Deploy-time best-of-N** (N full runs, pick by training reward) | P(success) MemoryChain ×1.9–2.0; SpaceInvaders ×1.65–2.2; UmbrellaChain ×1.7; Breakout mean ×2.3. Never worse than 1 run on 13 datasets with parallel compute; N lanes vmap ≈free on T4 | Medium (CPU); a deploy lever, not a discovery lever | [R7, R19] |
+| 9 | **`core_subspace_dim=0`** for discovery | core-subspace waves −17 to −19% [R3b] (confounded with wave length); core_z hurts DAgger +0.132 [+0.017, +0.275]; CMA +0.05 n.s. [R25] | Medium-low | [R3b, R25] |
+| 10 | **fp16 tensor-core retrieval** | per generation est. 1.14–1.29 [L4]; old-code T4 +7% [v1 B3] | Low until N1 final + T4. Statistical class | [L4, R9, N1-interim, T4P] |
+
+**Conditional (T4 A/B only):** `exact_auc` (17x vs soft-regret truth [R10], but validity vs modal held-out 0.41 vs production 0.74 [R21]; −15.2% CPU cost [LL6]; score on modal K150 regret); σ 0.15 (1-seed lead, −3.0% all-group) [R26]; M1 e' (no catch + R1) 1.24x [0.65, 2.68] n.s. [M1]; Ridge-TR only if full-scale noise/signal ≤3x [P3, R4].
+
+**Hold.** Continuous-system throughput (LL4, LL7, P5 `chunked`) until the mechanism produces net-improving rules [R20, C1cont] (§4b).
+
+**Refuted; do not fund:** K50 screens/SH rungs on trained groups [R24, R27]; successive halving (R1 Q² 8–18x vs flat 39x [R1]; 0.90x [M1]); P2 allocation on the fixed objective (1.02x) and catch averaging (0.85x) [M1]; probes, control variates, dir_cos [R14, R15, R18, R21]; gradient-subspace optimizers, SNES/sepCMA [R4, R8, P3]; core fidelity [R25]; gated short waves as a *quality* lever [E2E-4]; spring backend (semantic) [R5]; megakernel/flash claims above ≈1.4x as facts [L4, L5].
+
+**Composition (honest).** Measured: proxy selection validity 0 → 0.34 [M1]; tps 1.08x CPU [INT/PERF]. Not measured: anything on a T4. Not shown: conversion into held-out deployment gains (0 in E2E-1..4 and R24). Levers 1–4 overlap rather than multiply, and a gain ratio over a ≈0 baseline is not a multiplier on rankings per hour. No 10–100x claim is supported today.
+
+---
+
+## 2. Throughput: the exact/rounding stack and low-level work
+
+**Ceiling.**
+- Pure throughput levers are Amdahl-capped at ≈4x research cycles/week (3.2–5.4). Kernel levers in the 3–8x class translate into ≈2–2.9x [L3].
+- CPU measurements under load cannot resolve changes below ≈1.3x [LL5].
+
+### 2.1 INT: 19 commits, built, gated, reviewed, not yet on the branch
+- The series is `reports/prototypes/INT/series/0001..0019`. It applies with `git am` on current HEAD; the code equals 9d056a9, because later commits touch only docs [ledger 00:09, chk].
+- Expected subtrees after `git am`: `HEAD:nanodisco = 8b0f7a5b…`, `HEAD:bench = e275179e…`. Base: 9c0137a5… / f450c4cd… [chk].
+
+| # | Layer | Content | Class | Fingerprint vs previous [INT/BUILD] |
+|---|---|---|---|---|
+| 1 | L1 P1a | engine: E1 center-fitness reuse, E2 consts as jit args, E2b superset head, one host sync; E3 `batch_val_evals` off | **rounding** (review fix A); `exact_engine=False` is a true legacy path | bitwise with train_keys=None; train_keys subsets: popfit ≤6.4e-5 |
+| 2–7 | L2 LL2 | env-RNG hoist, validation hoist (NaN-faithful after fix B), GRU-bwd broadcast, `ND_ROLLOUT_UNROLL=4`, eval_pg, drivers | exact | bitwise per part |
+| 8–11 | L3 LL1 | WKQ (exact); COLSCATTER (rounding); NOV (rounding, v9 only); PROJ (opt-in, inert in production) | mixed | curves ≤3e-7, params ≤5.2e-5 |
+| 12–18 | L4 LL4 | continuous dataflow: A/F/V exact; BC/D/H/I rounding | mixed | cont vals ≤1.2e-7; meta-grad rel 1e-7, cos 1.0 |
+| 19 | L5 P5 | `NANODISCO_BRAX_LS` (`while` exact, `chunked` rounding), `NANODISCO_WIDE`, compile-once cont_evaluate | opt-in | defaults bitwise |
+
+- **INT is a mixed exact/rounding stack.** The rounding gate is perf_gate tolerance (rel 5e-3 / abs 1e-3) plus `check_cma_bitwise` hist Δ ≤ 1e-7.
+- **Bitwise reproduction of old runs** needs `exact_engine=False ND_SIM_COLSCATTER=0 ND_NOV_FROM_SIM=0`, and gives up the −15% s/gen and the −70% phase-2 compile [INT/BUILD fix A, INT/PERF].
+- **Catch term** (previously unfingerprinted): adversarial CMA with base16+fewact+catch.
+  - With the two flags at 0: bitwise to base (sha f7e45a77).
+  - With defaults: hist[0] Δ2.0e-8 and the same final rule [chk].
+
+### 2.2 Verified patches not yet integrated
+"On INT" is the result of `git apply --check` on the INT clone [chk]. LL5 A/B/C1/C3/D and LL3 C1/C3 are already in INT or subsumed by C6: drop them. LL3 PATCH5 = LL5 C2 = P1a E3 `batch_val_evals` (in INT, off; decide on the T4). LL7, LL6 A and C1cont: §4b and §1.4.
+
+| ID | Content | Class | Gain | On INT | Action |
 |---|---|---|---|---|---|
-| A1 | Launch-minimal agent replay (rollout computes only sampling ops; custom GRU VJP; batched heads/keys/weight-grads) applied to every discovery fitness program | T4 kernels/step 2.5x fewer (discrete); est. 1.3-2x at small per-member batch, 1.0-1.2x at full discovery width | rounding | done | DONE (`meta_train._rollout_then_grad`). `blackbox_cma` calls `scan_online_inner_updates_adam_curve`, which already takes the fast path. |
-| A2 | Shared-QK dual read, conf=1/Z, block pi_in | -19% FLOPs/transition discrete; est. 1.1-1.2x at plateau | rounding | done | DONE |
-| A3 | Cheaper fitness validation: `modal_returns` is a Python-unrolled 20-step greedy rollout over B*S=512 rows (16x the rollout's rows) every 5 inner steps; `zero_hidden_regret` runs a full agent forward over 2560 rows. Share the t=0 rows between them, scan instead of unroll, compute only the logits path (no keys/heads), and hoist `log(transition_probs)` out of the loop | Validation est. ~20-25% of discovery FLOPs -> est. 1.1-1.3x on generations/hour | exact/rounding | S | PROPOSED (arithmetic: one validation ~ one inner step of retrieval FLOPs) |
-| A4 | Raise validation stride in fitness (5 -> 10) for the early part of the curve; keep stride 5 only in the late window that the strict fitness weights most | est. 1.05-1.15x | semantic (fitness definition) | S | PROPOSED |
-| A5 | Fuse validation with the next inner step's rollout (same params, one loop) | 1.1-1.2x at stride 1; negative at stride >= 8 | rounding | M | VERIFIED-plausible (round 1); only worth it at small strides |
-| A6 | One program for all shape groups (pad groups to common shapes, or run groups concurrently as separate streams) instead of sequential per-group jit calls with host sync in between | est. 1.1-1.5x when per-group work is below the GPU plateau | exact | M | PROPOSED |
-| A7 | Overlap host work with device: build next generation's env batch (`make_envbatch` Python one-hot triple loop; `q_tables` computed twice per env), CMA eigh/update and logging while the device runs | est. 1.05-1.3x (host share unmeasured) | exact | S | PROPOSED |
-| A8 | Compile once per discovery wave: persistent compile cache / AOT for popfitness programs (per group x per pixel env) | saves minutes per wave; matters for short waves | exact | S | PROPOSED (compilecache exists, not used everywhere) |
-| A9 | Fresh-memory slot windows: while memory fills, run retrieval over the filled window only; closed-form for the empty tail | 1.5x at K=4, ~1.1x at K=30, ~1.04x at K=150; ~5x longer compile | rounding | M | VERIFIED (round 1), not merged |
-| A10 | Population-level common random numbers: step-0 rollout and env reset are identical across pop members (same agent init, env, RNG); compute once and broadcast | est. 1/K saving: 1.02x at K=50 | exact | S | PROPOSED, low value |
-| A11 | More lanes per GPU: fp16 slot storage (validated quality-neutral) halves memory state, so 2x pop x scen fits in 16 GB; run 2 CMA restarts/waves concurrently on one T4 when one run is below the plateau | est. 1.2-2x GPU utilization if not at plateau | exact (storage validated) | S | PROPOSED; check per-wave lane counts vs plateau |
+| **LL3 PATCH2 (C6)** | compile cache default-on (`ND_COMPILE_CACHE=0` opt-out) + latch reset | exact (coordinator-verified [ledger 22:50]) | restart 158→47 s (CPU, LL3 config); makes P1a's −70% automatic | clean | commit; hand-port the one `enable_if_unset()` line from PATCH1 |
+| LL3 PATCH1 | C1/C3 (already in INT as P1a), C2 env cache per rotation | exact | ≈−0.16 s/gen at production shape | conflicts | re-port C2 only |
+| LL3 PATCH3 | `q_tables` once, vectorised one-hot | exact | env build 1.37→1.25 s | clean | commit |
+| LL3 PATCH4 | parallel AOT prewarm (`ND_PREWARM_THREADS`) | exact | cold start 132→114–118 s; offsets INT's +9% | needs C2 | re-port after C2 |
+| **P1c** | `wave_gate.py`, `validation_server.py`, `gate_adopt.sh` (mode 755), round11 launcher edit | tooling | — | clean | commit (§3.6) |
+| **S3-2** | snapshot meta + `load_parent` refusal | exact flag-off | — | **fails** (blackbox_groups) | rebase |
+| **S4-0** | CMA resume + per-gen `diag` | exact flag-off, host-only | — | **fails** | rebase |
+| **M1** | P1b + P2 merged objective/allocation | defaults exact; flags semantic | §3.3 | **fails** (blackbox_cma/groups; built before fix A and LL2 C12) | rebase |
+| S2-C | catch seed replicates | exact flag-off | — | clean | defer: moot if catch leaves the ranking [M1] |
+| P3 | RidgeTR/SNES/antithetic/EvalDB | semantic opt-in (only EvalDB/`db_path` is host-only logging) | ≈1.0x | **fails** | rebase only the EvalDB part |
+| **B1** | protocol A (opt-in) + bug fixes + synced timer | default exact (sha 052c387c) | measurement fix | clean | commit before P6 |
+| **P6** | compile-once suite | exact default; `ND_SUITE_FAST` not exact | 1.53–2.45x | clean alone; **conflicts with B1 in `pixelenvs.py`** | merge by hand after B1 |
+| **T4P** | `bench/t4_confirm.py` (17 checks, ≈89 T4-min) | tooling | — | clean | commit |
+| P4 | single shared read SR1 | rounding | HLO −16% FLOPs; CPU 1.05–1.15x | conflicts (LL1) | pick vs COLSCATTER on T4 |
+| **N1** | reduced-precision retrieval emulation (`ND_RETR_DTYPE`, `ND_RETR_ACC`, `ND_SLOT_DTYPE`) | defaults exact; flags statistical | quality precondition only (no speed) | conflicts (COLSCATTER); **coordinator hand-merge `N1/N1_on_INT.diff` verified** (defaults bitwise vs INT, fp16 active on INT path) | commit after INT as an opt-in flag; T4 kernel later |
+| P7 | native MinAtar | exact vs gymnax 0.0.9 | §1.2 | files apply | do **not** apply the gymnax==0.0.9 pin; pixel waves only |
 
-## B. Inner loop on the T4: kernels and precision
+### 2.3 Dedupe and the jit-args conflict
+- Found three times each: adv-weights reuse (P1a E1 = LL3 C1 = LL5 C1); consts as jit args (P1a E2 = LL3 C7 = LL5 C3); center+elite pop-2 (P1a E3 = LL3 C4 = LL5 C2); compile cache (LL3 C6 = LL5 D).
+- LL3 "C7 no-op" vs LL5 "20.8→7.8 s": JAX lifts large closed-over arrays to arguments but bakes small leaves (scalars, the train_keys head vector) into HLO. INT/PERF confirms: phase 2 21.3→6.3 s with 161 cache hits [P1a, INT/PERF]. Keep P1a E2.
 
-| ID | Lever | Multiplier (metric) | Exactness | Effort | Status / evidence |
-|---|---|---|---|---|---|
-| B1 | **Persistent rollout megakernel** (Pallas/Triton): GRU cell + policy logits + gumbel-argmax + procedural MDP env step for all 20 timesteps in one kernel, per-lane state in SRAM/registers. Same for the GRU backward scan (1 fusion + 1 GEMM per step today). | est. 3-8x on the sequential-loop share; est. 2-4x inner-loop tps at B32-B64 (launch-bound regime), 1.2-2x at discovery width | rounding | XL | PROPOSED (round-2 gpu-roofline lens is quantifying) |
-| B2 | **Fused flash dual-read retrieval kernel**: QK, softmax, AV for both reads plus the written-row patch, without materializing (B,Q,M) in HBM | 1.1-1.3x at M512, 1.3-1.7x at M2048 (T4, unmeasured) | rounding | L | VERIFIED-plausible (round 1 Pallas prototype passed equivalence in interpret mode) |
-| B3 | fp16 tensor-core GEMMs (fp32 accumulate) for retrieval and agent GEMMs | fp16 retrieval was quality-neutral but only 7% on the old code (sequential loops dominated). After B1 removes that bottleneck, est. 1.3-2x at plateau | statistical (validated neutral for retrieval) | M | PROPOSED; re-validate quality with 4+ seeds |
-| B4 | XLA GPU command buffers / CUDA graphs over while/conditional bodies (`--xla_gpu_enable_command_buffer=+WHILE,+CONDITIONAL`) | 1.0-1.5x at B32-B64; ~1.0 at B512+ | exact | S | VERIFIED-plausible; test now with `bench/perf_ab.py --xla-flags` |
-| B5 | Batch geometry: never run a single B32 program on the GPU. Vmap seeds/envs/pop so every launch has >= 512 lanes. | Original T4 curve: B64 240k -> B512 436k = 1.8x per lane-second | statistical (batching changes summation order only) | S-M | Partially DONE (`eval_discovered_many`) |
-| B6 | fp16 slot storage by default (quality-neutral per reports): halves bytes for the slot tables | est. 1.05-1.15x at plateau plus 2x capacity | statistical (validated) | S | PROPOSED |
+### 2.4 Unbuilt kernel levers: claimed vs audited
+- XLA refuses Triton/Pallas on sm_75. A fused kernel on the T4 means hand-written CUDA FFI (XL) [M:G, D:D2]. v1's "Pallas prototype passed" was interpret-mode only [v1 B2].
 
-## C. Inner loop: exact algebra and dataflow
+| Lever | Claimed | Best audited | Gate before building |
+|---|---|---|---|
+| Fused flash dual-read retrieval | v1 1.1–1.7x → round 2: 12–30x retrieval / 3–8x program | ≤1.4x per inner step; retrieval ≈32–52% of step time [L5]; per generation 1.09–1.25 [L4] | T4 retrieval share ≥40% [critics] |
+| fp16 TC GEMMs | 1.5–2.5x | per generation 1.14–1.29 with TC, ≈1.03 without [L4]; old-code T4 +7% [v1 B3] | N1 final + K150 validation curves; statistical class |
+| Persistent megakernel | 2–10x | path K 2.6–4.8x fp32 *only* with center/elite folded in [critics]; "not measured facts" [L4] | T4 profile; XL |
+| XLA GPU flags | 1.0–1.5x | ≈1.0 at discovery, 1–1.1x at deploy batch [L4, M:G8] | run inside T4P |
 
-| ID | Lever | Multiplier (metric) | Exactness | Effort | Status / evidence |
-|---|---|---|---|---|---|
-| C1 | Hoist rule-parameter-only work out of the K-step scan (weight x scale products, block-weight assembly, padding); rule params are constant for the whole inner run. Check in the HLO whether XLA already hoists them. | est. 1.02-1.1x | exact | S | PROPOSED (round-2 rule-algebra lens checking the HLO) |
-| C2 | Cache per-slot projections at write time (slot values through linear consumers): only `retrieved_new` qualifies, because `retrieved_old` feeds a max over actions | ~0 (projecting V costs about what it saves when M >> Q) | rounding | M | DEAD END (measured arithmetic this session) |
-| C3 | Static zero-cost heads cut from backward (discrete + continuous) | 1-3% | exact | done | DONE |
-| C4 | Sort-free top-2, write-key gather, temp folded into query | ~1-4% | rounding | done | DONE |
-| C5 | CPU-only: (B,Q,M) layout for contiguous softmax reductions | 0-20% CPU only, neutral on GPU | rounding | S | A/B inconclusive in noise |
+Pure-JAX merged single-AV read (P4 family): rounding class, T4-model 1.05–1.07x [L5].
 
-## D. Evaluation and benchmark suites (wall time)
+### 2.5 Caveats
+- **COLSCATTER can flip a greedy argmax.** disc_v1 modal regret Δ3.7e-3 [INT/BUILD item 2]; groups hist Δ5–7e-5 [INT/PERF]. Both are inside perf_gate tolerance. Expect more flips on long evaluations.
+- **PROJ_READ footgun.** A wrong `proj_dim` is silently ignored, and no production caller passes it. LL1's +4% does not apply to production. T4P's default `T4C_PROJ_DIM=16` would time a no-op; use 34 [INT/BUILD item 3].
+- **The proxy is not the T4.** perf_counts uses CPU fusion: it hides COLSCATTER's gain and understates LL7 C1. The fit5 model is biased +31–33% [L4].
+- **CPU exactness is not GPU exactness.** GPU dot algorithms vary with batch. T4 run-to-run determinism is assumed, not shown [LL5, L6].
+- **Unfingerprinted paths** [INT/BUILD item 6]: pixel term, `batch_val_evals=True`, `eval_discovered_many`, WIDE/COMPILE_ONCE. PERF timings predate fix B (one (H,3H) op, not re-timed).
+- **Lost harnesses:** the LL7 VJP test and the LL3 harness. Re-create them before landing.
 
-| ID | Lever | Multiplier (metric) | Exactness | Effort | Status / evidence |
-|---|---|---|---|---|---|
-| D1 | Module-level jitted `eval_discovered`/`eval_pg` (compile once per shape) | **13-16x per repeat call** (CPU, measured) | rounding | done | DONE |
-| D2 | Vmapped multi-seed eval (`eval_discovered_many`) | 1.15x CPU; est. 1.5-3x T4 at B32 | statistical (summation order) | done | DONE (final_validation uses it) |
-| D3 | Same treatment for the pixel/gymnax benchmark (`run_bench`, `final_bench`): it uses eager `lax.scan` with closures, so it re-traces per run. Make it a module-level jit; vmap the 3 seeds; compile once per env | est. 3-10x on suite wall time (compile is a large share of 4-26 s runs) | rounding/statistical | S-M | PROPOSED (round-2 pixel lens measuring) |
-| D4 | Cheaper greedy validation in the pixel bench: a 400-step sequential chunk every 25 inner steps is a large share of sequential depth. Vmap over chunks or env copies, shorten chunks with equal statistics, or evaluate saved checkpoints in one batched pass after training | est. 1.3-2x on pixel run wall time | exact if batched over the same checkpoints | M | PROPOSED |
-| D5 | Exact sparse input path: MinAtar observations are binary 10x10xC (400-1000 dims). The first torso/key dense layer as a gather-sum over active cells instead of a dense GEMM | est. 1.1-1.5x pixel tps (if the torso is significant) | rounding | M | PROPOSED |
-| D6 | Batch the 17-env suite by obs/action shape group into vmapped programs | est. 2-5x suite wall | statistical | M | PROPOSED |
-| D7 | Persistent compile cache everywhere (`compilecache.enable()` default in drivers) | ~4-6 s saved per (shape, process) | exact | S | PROPOSED (36/68 drivers lack it) |
+---
 
-## E. Continuous system (Brax)
+## 3. Discovery efficiency: selection, objective, coverage, gates
 
-| ID | Lever | Multiplier (metric) | Exactness | Effort | Status / evidence |
-|---|---|---|---|---|---|
-| E1 | Launch-minimal continuous replay + hoisting + epoch-0 hint | T4 kernels 3.1-3.5x fewer; CPU 1.2-1.6x | rounding | done | DONE |
-| E2 | Overlap physics and learner: double-buffer two env batches so Brax steps batch k+1 while the learner updates on batch k | est. up to 1.5-1.9x end to end when physics and learner costs are comparable | statistical (one-rollout-stale policy) or exact (if split into independent halves) | M | PROPOSED |
-| E3 | Brax backend choice (generalized -> positional/spring, or MJX) and physics substeps | est. 2-5x physics | **semantic** (env dynamics change) | S to try | PROPOSED (round-2 continuous lens measuring) |
-| E4 | Larger env batch for Brax (physics scales well to B512+) with vmapped learner populations | est. 1.5-3x per GPU | statistical | S | PROPOSED |
-| E5 | Port shared-QK to `rule_cont` (same pre/post-write read pair) | ~0-5% (round 1: fewer FLOPs, more bytes) | rounding | S | VERIFIED-plausible, low priority |
+- **Metric:** fresh-seed, CRN-paired held-out gain over the wave's start rule at the deployment recipe (K150, B24, all groups incl. hidim/fewact), per T4-hour.
+- All numbers are CPU at reduced scale unless marked [prod-logs].
 
-## F. Outer search: statistical and semantic levers (largest multipliers, need quality validation)
+### 3.1 Noise: why estimates ranged from "1.1x" to "random"
+Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 
-| ID | Lever | Multiplier (metric) | Exactness | Effort | Status / evidence |
-|---|---|---|---|---|---|
-| F1 | **Multi-fidelity / successive halving**: score the whole population at short K, few scen; promote the top half to longer K / more scen | est. 2-4x discovery GPU-hours at equal selection | statistical | M | PROPOSED (round-2 outer-search lens measuring rank correlation) |
-| F2 | **Staged horizons for the long-horizon problem**: screen at K=50, then evaluate only elites at K=150-400 (the regime where inversion and pixel learning show) | est. 3-10x vs evaluating everyone at long K, which is the requirement the reports identify | statistical | M | PROPOSED |
-| F3 | Mirrored (antithetic) sampling + common random numbers across members | est. 1.3-2x fewer generations for equal ranking noise | statistical | S | PROPOSED |
-| F4 | Right-size scen x B per member from a measured noise decomposition | est. 1.5-3x if the current config over-samples | statistical | S | PROPOSED |
-| F5 | Early-curve fitness prediction (late fitness predicted from the first part of the curve; truncate hopeless members) | est. 1.5-3x | statistical | M | PROPOSED |
-| F6 | Gradient-guided search: truncated meta-gradients (`make_meta_step`, `inner_backprop`) as a CMA mean-shift prior or guided-ES subspace, instead of pure black box in D~hundreds of dims | est. 3-10x fewer evaluations (speculative; the oracle-bootstrap stage already shows gradients work for short horizons) | semantic | L | PROPOSED |
-| F7 | Reuse evaluations across the 3-4 generations sharing a rotation window (importance mixing / sample reuse) | est. 1.2-1.5x | statistical | M | PROPOSED |
+| Source | Config | Catch ranked? | Retest ρ | Noise/signal |
+|---|---|---|---|---|
+| R1 | round11 centre, production replica | yes | 0.04 [−0.10, 0.20] | 14x |
+| P1b / M1 a | B12, 4 groups + catch, legacy | yes | −0.013 / −0.001 | ≫10x |
+| R10 | round11 centre, MDP component only | no | −0.11 | no signal |
+| R18 | v11exp, B8 scen6, 2 groups | no | 0.22 (σ .075); 0.69 (σ .25) | 3.5x / 0.45x |
+| P2 | K61 analog | no | split-half 0.11–0.12 | 9–25 per scenario |
+| P3 | B8 scen2 K40, 3 groups | no | – | 1.1–1.8x (upper bound) |
+| R21 | B16 K100, σ .08 | no | 0.68 [0.45, 0.83] | 0.5x |
+| M1 b | P1b combo, 4 groups + catch | yes (z-normed) | 0.22 [.08, .33] | ≈3.5x |
 
-## G. Measurement and tooling (prerequisites)
+- **Raw catch makes the ranking random** [R1, P1b, R17].
+- MDP-only configurations range from −0.11 near a local optimum [R10] to 0.2–0.7 elsewhere [R18, R9, R21]. P3's 1.1–1.8x is an MDP-only number.
+- **σ and centre matter.** R26 reports that the centres random-walk in every arm (step cosines ≈0) and CSA barely moves σ.
+- Production noise at full scale has never been measured. The instrumentation is S4-0 `diag` + P3 EvalDB (§3.8 D6).
 
-| ID | Item | Status |
+### 3.2 Catch
+- Catch carries 97% of between-candidate variance [R1] and 99.5–99.8% of the ranking [P1b]; fresh-seed catch Δ is null in 31/32 waves [R3b]; catch-targeted waves regressed native catch (−0.13, −0.09) [R17].
+- **M1 final:** dropping catch (arm e) is ≥ b on every MDP metric (n.s.); averaging catch over 4 inputs lowers MDP validity (f−e −0.051) and selection gain (0.85x [0.34, 1.33]); the catch reference has no reliability (split-half −0.30 / +0.13) [M1]. R1's ×6.8 for 16 seeds is the reliability of the catch term itself, not MDP-selection validity [R1].
+- **Fix, in order:** (1) `include_catch=False` in the ranking (round11_wave.py hard-codes True; passing it in `NANODISCO_FIDELITY` raises a duplicate-kwarg TypeError) [M1]; (2) track catch on a separate ≥15-seed probe or gate [R17, M1]; (3) catch replicates (S2-C) only if catch must stay ranked.
+
+### 3.3 Objective bugs and M1
+
+| Bug | Effect | Sources | Fix (flag-gated, defaults bitwise) |
+|---|---|---|---|
+| Dead late-min (`vals[-8:]` at stride 5 has 2 finite points; NaN fill −1) | 0.40 weight is a constant | P1b, R10, R18, E2E-2/3 | `late_mode="min"` |
+| Family cycling `families[i % len]` | chain/chain_hard never sampled at scen 6; only det/stoch at scen 2 | R1, P1b, E2E-1..3, R24 | `family_rotation` |
+| Single-seed catch validation (seed 7777) | best-tracking on noise | R1, S2-C | moot with catch out of the ranking |
+| `zero_hidden_regret_soft_hard(stride=4)` | evaluates only s ≡ 0 mod 4 | R10 | not patched |
+
+**M1 final** (6 replicates, held-out reference, K61/B12, 4 MDP groups + catch; reference caps validity at ≈0.76) [M1]:
+- b (P1b combo) − a (legacy): retest +0.219 [+0.074, +0.336]; validity +0.273 [+0.113, +0.429]; production-like selection gain ≈5x (README ≈10x), unbounded because legacy ≈0.
+- Most of the effect is z-norm plus not letting raw catch dominate: legacy-late+z alone reaches validity 0.33 (P1b's cross-config −0.15 → +0.55 is likewise z-norm alone) [M1, P1b].
+- P2 allocation adds nothing on top: R1 1.02x [0.36, 1.68]; SH 0.90x [0.31, 1.44] and ≈17.6 GB host RAM.
+- **Recommended:** `NANODISCO_FIDELITY='{"late_mode":"min","term_norm":"z","family_rotation":true,"agent_init":"per_scenario","adv_scale_invariant":true}'` + `include_catch=False`. Library defaults stay legacy; enabling in production launchers is a semantic change and an owner decision. Proxy→deployment agreement was **not** measured [M1].
+- **Hazard:** M1's round11_wave.py comment shows an `sh_schedule` example with a K50 first rung; remove it when rebasing.
+
+### 3.4 Winner's curse and the wave audit
+- Logged vs fresh-seed Δ: ρ −0.14 (n=7) [R11], −0.35 (n=32) [R3b]; "claim > null95" has precision 0.12 [R3b]. Regressions accrue within waves (round9 −11% → −17%, coresub −11% → −19%) and were chained (round10 on round9) [R3b, R3].
+- The objective is valid on fresh CRN seeds (ρ 0.9/1.0 vs fval regret), weak on hidim (0.6), blind to chain/catch [R11]. Audit magnitudes differ (round10 +13.1% [R11] vs +3.1% n.s. [R3b]); signs mostly agree.
+
+### 3.5 Transfer: coverage first, horizon second
+
+| Test | Proxy result | Deployment result |
 |---|---|---|
-| G1 | `bench/perf_ab.py --platform cuda --batches 64,512,2048`: original vs branch on the T4 | DONE, run it first |
-| G2 | `bench/perf_profile.py` on the T4 at discovery shapes, to find where real GPU time goes | DONE, run it |
-| G3 | A discovery-throughput benchmark: time one CMA generation at production config (pop x scen x B x K) with a per-phase breakdown | PROPOSED (S); this is the metric everything above should be judged by |
-| G4 | 4-seed curve-equivalence harness for statistical levers (B3, B5, D2, D6, E2, F*) | PROPOSED (S-M) |
+| E2E-1 (K50/B8, 3 groups) | A +27.8%, B +11.9% [7.5, 16.1] | A −11.1% [−21.2, −3.0], B −7.4%; random moves −9.8 / −5.1% |
+| E2E-2 | A +19.0%, B +19.9% | A −10.0%, B −9.5%; B−A +0.5% [−2.1, 3.3] |
+| E2E-3 | in-distribution +4–5% | OOD −12 to −20%, hidim-driven; B−A −0.029 [−0.062, −0.002] |
+| R24 (K-schedule arms) | a: K50 +17 to +30% | b−null_b +9.1% [4.3, 13.8]; c +5.7% [1.5, 10.4]; d +7.1% [1.6, 12.2]; a +3.3% [−2.3, 8.4] (trained groups). Pooled: a −16.3%, b −5.3%; b−a +11.0% [2.1, 22.6] (winsorized +7.2% [2.4, 12.3]). No pooled CI > 0 |
+| R27 (8-gen drifts, B24) | late G3: K50 +8.2% → K150 +3.0% | late G5 K150 −0.8% [−4.8, 2.7]; hidim −15.3% [−25.5, −6.9] at K50 |
+| R26 (σ sweep, 4 gens) | σ.25 ≈3.5x proxy gain vs σ.075 | trained-group deploy ≈4x; hidim +9% regret; all 5 groups ≈1x. σ.15 (1 seed): −3.0% [−.0174, −.0007] all-group |
+| E2E-4 | all arms improve at K50 (phase 1) | no arm's K50 gain transfers to K100 |
+
+**Findings.**
+1. **Coverage is the dominant failure.** The hidim regression (−9 to −15%) is visible at K50 with CI excluding 0. Horizon only erodes the *late-aggregate* trained-group gain (+8% → +3%); the whole-curve-mean gain is flat in K (+4.7 → +5.0) [R27]. Not every untrained group suffers: fewact improves under R27 drift (+4 to +8%) and in E2E-3 arm A, but regresses in R24 (−26 to −75%) and E2E-1/2; never-trained act6h25 gains +10.1 to +12.5% (a and d CIs include 0) [R24].
+2. **Coverage training is not sufficient:** R24 arm d trained on hidim and still lost 20% there. R26 left hidim out of training, so its hidim drift may partly be that omission [R24, R26].
+3. **Screens.** K50 on trained groups (G3) vs held-out K150: ρ −0.01 [−0.30, +0.28] [R24]. **B8 K50 on all 5 groups (whole-curve mean)** is the cheapest measured valid proxy: ρ 0.79 [0.62, 0.89] vs a truth ceiling of 0.60, at 0.336 M transitions per candidate per seed set; retrospective, narrow population, needs a prospective test. Never use a 3-group mean at any K [R27].
+4. **Truth is noisy:** whole-curve-mean split-half 0.60, late-25 window 0.19 [R27]. Avoid late-only fitness and late-window truth (R26 used it). The composite with `late_mode="min"` is fine (ρ 0.80) [R27].
+5. **σ** raises trained-group but not all-group deployment gain; production σ 0.075 gives ≈0 real gain in 4 gens [R26].
+
+### 3.6 Gates
+
+| Gate | Result | Source |
+|---|---|---|
+| P1c `wave_gate.py` (K150, 5 groups × 6 families, fail-closed, OBF/strat/SPRT) | reproduces round11 REJECT, keyema ACCEPT, coresub REJECT at look ≤2 (134–227 s CPU); `cells` mode detects ≥10%; `strat` detects 5% with ≈160 units; T4 est. ≈1–2 min per gate with `--chunk 48` | [P1c] |
+| R3b fresh-seed CRN on 56 cells × 1 rep | ≈1–2 T4-min per wave (est.), CI ±6–8% | [R3b] |
+| Deployment gate incl. hidim, B12 × 6 cells | accuracy 0.80 vs reject-all 0.86; hidim component ρ −0.24 | [R24] |
+| R27 gate: paired CRN, B24 K50, 16 scen/group, all groups; reject if **any** group's UB < 0 | would have rejected every late drift (hidim UB −2.6 to −6.9%); ≈4 M transitions per decision (K150: ≈12 M) | [R27] |
+| E2E-4 gate (K50, train groups) | phase 1: 10/11 accepts real, 0 significant regressions; plateau: 1/12 accepts. Missed one 2×K regression. Gated vs long ≈1.07x (≈0.7–1.35x); restarts alone ≈0 | [E2E-4] |
+| Proxy-recipe gates | accepted every time while K150 regressed | [E2E-1..3] |
+| S3-2 `load_parent` | refuses ungated/REJECT parents; exact flag-off | [S3-2] |
+
+**Reading.**
+- The base rate of real improvement is 12–14% [R3b, R24]. A gate's job is to **stop regressions from propagating**, not to find gains [E2E-4].
+- It must test **per-group paired deltas over all groups, including hidim**. The R24 hidim component failed at B12 × 6, but R27 resolved hidim at B24 × 16 scenarios.
+- E2E-4 adds a 2×K cell to catch horizon regressions.
+- CRN pairing is worth ≈2.8x raw variance reduction, but only ≈1.3x over today's env-shared fval practice [R3].
+- **How the gates fit together (provisional; neither is prospectively validated).** The cheap R27 rule and the P1c K150 gate catch different failures, so run them as two stages:
+  - **Stage 1, cheap:** the R27 rule. Paired CRN on fresh seeds, B24 K50, 16 scen/group, **all** groups; reject if any group's delta has CI upper bound <0. Cost ≈4 M transitions. It catches coverage regressions: the hidim −9…−15% is visible at K50 [R27, R26].
+  - **Stage 2, confirm, only on stage-1 accepts:** the P1c K150 gate. It catches horizon regressions that a K50 gate misses (E2E-4 rep1 wave 2: K50 accepted, but K100 regret rose +0.027 [+0.016, +0.039]) [P1c, E2E-4].
+  - **Caveat on short waves:** E2E-4 shows that gating short waves buys ≈1.0x quality at equal compute. Use the gate as a safety check on adoption, not as a quality lever.
+
+### 3.7 Refuted or ≈1.0x
+- **Probes and cheap statistics:** dir_cos ρ 0.15, control-variate gain 1.00–1.02x [R18], Goodharted as an objective [R14]; echo E 1.11x [1.00, 3.39] [R21]; probe top-5 = random-5 [R15]; branch-and-tail [R2]. Log E/ag_regret as diagnostics only (<0.1% FLOPs) [R21].
+- **Optimizers:** Ridge-TR +0.0020 ± 0.0011 (2 seeds, inconclusive) [P3], 1.02x [R4]; SNES/sepCMA worse [P3]; gsub 3.2x at K50, degrades at K150 [R4, R8]. Antithetic (+0.0002 ± 0.0015) is a search change, not instrumentation [P3].
+- **Dense fidelity:** head DAgger K300 −10.9% [−0.252, −0.020], det-only; vs equal-compute CMA −0.067 [−0.167, +0.011] n.s.; do not quote 16x [R22]. Core refuted (held-out acc* ≤0.677 vs head 0.693; 0.49x rate); CMA harm on z1024 n.s. [R25]. The ceiling is the information available to a one-step rule [R25]. ⟨R28 pending⟩
+- **Allocation:** pop↑/scen↓ 0.76–0.86x [P2]; S12/λ12 0.47x [R1]. Keep 6 scen × pop 24.
+
+### 3.8 Recommendations
+
+**Baseline:** ≈12.6 wave-h per real improvement; mean Δ per wave −5% [R3b, prod-logs].
+
+| # | Action | Expected effect | Confidence | Cost | Confirm on T4 |
+|---|---|---|---|---|---|
+| D1 | **Objective:** M1 combo + `include_catch=False`; catch on a ≥15-seed probe | proxy validity 0 → 0.34 [M1]; held-out unknown | high (proxy), low (held-out) | ≈0 | M1 T4 plan (§6) |
+| D2 | **Coverage gate + lineage refusal** at mid-wave and wave end: per-group paired CRN over all groups incl. hidim, plus a 2×K cell; chain only on ACCEPT | safety. ≈1.0–1.07x at reduced scale [E2E-4]; inferred ≈1.1–2x on production waves [R3b, L digest] | medium | R27 rule ≈4 M trans; 7 groups × 8 families × ≥4 reps: ≈6–7 T4-min per gate (derived from R3b scaling; config uncalibrated, P1c calibrated 5 × 6) | timing; calibration on keyema and a near-null pair; prospective trial from a known-regressing start |
+| D3 | **Keep K150 training; no K50 on G3.** Revert v1 F1/F2 and R1/R2's K50 allocations | avoids −11% [R24] | medium-high | 0 | R24 arm b at production shape |
+| D4 | **All-group search fitness** (whole-curve mean or fixed prod; never late-only) | needed to see hidim [R27] | medium | +50% vs G3 at K50 [R27] | prospective R27 test |
+| D5 | `core_subspace_dim=0` | avoids the worst audited waves [R3b, R25] | medium-low | 0 | in the D2 trial |
+| D6 | **Instrument:** S4-0 `diag` + `save_cma_state`; EvalDB `db_path`; E/ag_regret logs | 1x; gives full-scale noise and σ-vs-null | high | host-only | GPU bitwise of diag mode |
+| D7 | σ: test 0.15 and decay 0.25→0.075 with hidim trained, ≥3 seeds, ≥20 gens | unknown; 0.15 is a 1-seed lead [R26] | low | — | §6 |
+| D8 | Wave length: no change as a lever | gated short ≈ long [E2E-4]; R11's short-wave advantage is observational (n=7, confounded) | — | — | E2E-4 production confirmation |
+| D9 | Run production waves on the faster stack (§2) **only after** D1–D2 are active | throughput multiplies wave-hours; before D2 it multiplies artefacts [R3b, R11] | high | §2 | §6 |
+
+**Open question that sets the ceiling.** Can any objective see hidim/fewact transfer? ⟨R28 pending⟩
 
 ---
 
-## Composition (draft, est.)
+## 4. Deploy benchmark and the continuous system
 
-Multipliers on independent phases multiply only where each is the bottleneck. Amdahl applies.
-- **Exact/rounding-only stack on discovery evaluations per GPU-hour**, all estimates: A1+A2 (~1.3x),
-  then A3+A6+A7 (~1.3-1.6x), then B1+B2+B4 (~2-4x at discovery width, more at small batch), then B3
-  (~1.3x). That gives roughly **3-8x**, with B1 (megakernel) the single largest and riskiest item.
-- **Plus statistical outer-search levers** F1+F2+F3+F4 (~4-15x fewer evaluations at long horizons).
-  Composed: roughly **10-100x on discovery GPU-hours at the long horizons the program needs**. Most of the
-  upper range comes from F2 (staged horizons) and F1 (multi-fidelity), and both need validation that the
-  selected rules are no worse.
-- **Benchmark suites**: D1+D3+D6+D4 give roughly **10-30x on suite wall time**, mostly exact, and are the
-  cheapest wins to execute.
+### 4a. Benchmark redesign (`final_bench` / `run_bench`)
+**Bottom line.** The 17-env × 2-fixed-seed suite cannot rank the current rule pool. Protocol A gives ×2.0 equal-power T4 time, modelled from CPU variance plus logged T4 walls; it was not re-measured at full scale [R23]. Compile-once stacks on top [P6]. 64k truncation is not validated [R23].
 
-## Execution order (draft)
+| Finding | Number | Source |
+|---|---|---|
+| Protocol A (drop dead envs + Neyman seeds + paired fresh seeds) | model ×2.04 [1.95, 2.11]; empirical ×1.97; conservative ×1.65 | [R23] |
+| Envs with detectable rule signal | 1 of 10 live (MNISTBandit R(2) 0.96); others ≤0.19 | [R23] |
+| Current ranking quality | Kendall τ 0.201; P(top-1) 0.14 vs chance 0.125 | [R23] |
+| 2-fixed-seed winner's curse | in-sample 3.95 → held-out 0.67 (83% shrinkage) | [R23] |
+| Deploy best-of-N (N full runs, pick by training reward) | ×1.65–2.3 on bimodal envs; harmful at a fixed budget on stoch MDPs | [R7] |
 
-1. **Measure first** (G1, G2, G3 on the T4). Everything below is unmeasured on a GPU.
-2. Cheap exact wins: D3, D7, A3, A7, A8, B4 flag test, B5/B6.
-3. Statistical harness G4, then F3, F4, F1, F2 (largest multipliers).
-4. Kernel program: B2, then B1, then B3, judged by G3 at discovery shapes.
-5. Continuous: E4, E2, then E3 only if changed env dynamics are acceptable.
+**B1 patch** (sha a672ff23): opt-in protocol A (`final_bench.py --protocol A --round R`, CRN seed block `1000*round+k`); fixes: loud ERROR rows for Seaquest/FrozenLake, `eval_seed` replaces `PRNGKey(999)`, synced timer, `CONTRAST_DIR` leak (seq==fresh, coordinator-verified). Default path byte-identical (sha 052c387c); gen_final_table identical on 8 tags [B1, ledger 23:19]. Not fixed: bugs 2, 4, 7 and the hardcoded `sys.path`. `ND_SUITE_FAST` is **not exact** (MemoryChain, Breakout diverge); use only with a distributional check, which P6 did not run [P6].
+
+**Next steps.** B-1: T4 confirmation of R23, 8 rules × 12 envs × fresh seeds 100–109 (≈960 runs, ≈25 min with P6); pass if model multiplier ≥1.8 and protocol-A τ ≥ current n=4 τ [R23]. B-2: B1+P6 bitwise on T4. B-3: add 2–3 deliberately different rules and re-derive Neyman shares [R23]. B-4: sign-flip permutation test instead of small-n bootstrap; round ledger [B1, R23]. B-5: validate shipped artifacts at ≥16–64 fresh seeds per arm (63/arm at p=0.5) [R19]. B-6: best-of-N lane cost on T4 at N=2–4 [R7].
+
+### 4b. Continuous system (`rule_cont.py` / `cont_train.py` / `contenvs.py`)
+**Bottom line.** Continuous throughput work is on hold until the mechanism produces net-improving rules.
+- For all 14 saved rules, late regret > after-1-update regret, and none beats the LR×0.05 control [R20].
+- `cont_bptt` meta-grad is exactly 0 on 44/45 leaves [R20].
+- C1cont fixes the meta-gradient, but it needs **both** `target_grad` and `exact_adam` (AD vs FD ≤1%).
+  - Cost: 2.2–2.4x time and 6.3x activation memory.
+  - Its fixed-path run is net-improving vs no-update only on cbanditd: −0.0527 [−0.0563, −0.0492] [C1cont].
+  - Against pre-training regret, the LR×0.05 controls are net-improving on all 3 tasks (−0.032 / −0.0036 / −0.0022) [C1cont addendum].
+- `rel` fitness tracks Δ with |ρ| ≥0.94. Legacy fitness flips sign at the high-LR centre [C1cont].
+
+**Carried patches** (verified, not prioritised):
+
+| ID | Class | Measured | Status |
+|---|---|---|---|
+| LL4 (A..V) | A/F/V exact; rest rounding | CPU B32 +8%, B128 +14%; on C1's path XLA temp −14% | in INT |
+| LL7 C1+C4 | rounding | proxy FLOPs −7.4%, bytes −8.4%; CPU neutral | needs rebase onto LL4-V and a new VJP test |
+| P5 `while` / `chunked:16` | exact / rounding | §1.2; compile 91.9→38.7 s | in INT, opt-in; not reverse-differentiable. Pins: jax 0.12.1, brax 0.14.2, mujoco 3.3.7 |
+| Spring backend | semantic | dynamics decorrelate in 10 steps | rejected [R5] |
+
+`contenvs.py` changes are limited to `backend=`/`linesearch=`. The default path is bitwise, and the backflip reward logic is untouched [INT/BUILD, P5].
+
+**Gate for resuming continuous throughput work:** a rule with Δ vs no-update CI excluding 0 on ≥2 of 3 tasks that also beats the LR×0.05 control on fresh CRN seeds.
+
+**Experiments, in order** [C1cont, R20]: C-1 ≥2000-iteration fixed-path BPTT, lr_scale ∈ {−3, −2, −1}; C-2 `rel`-fitness CMA (`NANODISCO_CONT_FITNESS=rel`, `NANODISCO_CONT_FIXED_LR_SCALE=-2`) vs legacy; C-3 T4 FD re-check (§6); C-4 no-update control in every fitness, full-curve AUC, per-leaf grad-norm assert; C-5 Brax only after C-1/C-2, ≥5 seeds, PPO reference (`bench/ppo_clean.py` read-only); C-6 T4 tps of LL7/P5.
+
+---
+
+## 5. Implementation plan after 02:00 UTC
+
+**Rules for every step.**
+- Make one verified commit per step, on a branch from HEAD (code = 9d056a9). Stop at the first failure.
+- Use plain `git apply` / `git am`. `--recount` breaks the LL2 diffs [ledger 22:12]. Run a hunk-count check after any relay transcription [ledger 22:35].
+- No step touches `bench/ppo_clean.py` or the backflip reward logic.
+- Library defaults stay bitwise or rounding-gated. Semantic flags (M1 objective, `include_catch=False`, `core_subspace_dim=0`) are opt-in. Turning them on in production launchers is an owner decision.
+- **Commit order ≠ run order.** INT goes first because the discovery patches must be rebased onto it anyway. Production waves do not run on the faster stack until steps 7–11 are active (D9).
+
+**Shorthand used in the verification column:**
+- **CB** = `python bench/check_cma_bitwise.py`.
+- **FP** = `python bench/fingerprint.py` (after step 2).
+- **PG** = `python bench/perf_gate.py --quality-only`.
+
+| Step | Commit | Class | Verification (all must pass) |
+|---|---|---|---|
+| 1 | `git am reports/prototypes/INT/series/*.patch` (19 commits) | per title | (a) `git rev-parse HEAD:nanodisco` = 8b0f7a5b…, `HEAD:bench` = e275179e… [chk]. (b) PG after 0007, 0011, 0019; `PG --only continuous` after 0018, 0019 [INT/BUILD]. (c) `ND_SIM_COLSCATTER=0 ND_NOV_FROM_SIM=0` CB: sha f7e45a77, hist bitwise to base; defaults: same sha, hist Δ ≤1e-7 [chk]. (d) FP vs base reproduces the INT/BUILD list: pg/cma/phys bitwise; disc_v1 ≤3.7e-3; disc_v10/v9 and groups ≤6e-8; cont params ≤1.1e-5 |
+| 2 | Tooling: `bench/fingerprint.py` (from `scratchpad/arch/forge/INT/`), `bench/check_cma_bitwise.py` (from `prototypes/LL5/`) | none | FP at HEAD twice, in separate processes: 8/8 parts bitwise |
+| 3 | LL3 PATCH2 + the one-line `_cc.enable_if_unset()` in `cma_refine_groups` | exact | CB cold (empty `ND_COMPILE_CACHE_DIR`) and warm, same as 1(c); `FP --parts groups,cma` bitwise; restart ≈47 s vs 158 s at the LL3 config; `ND_COMPILE_CACHE=0` disables the cache |
+| 4 | LL3 PATCH3 | exact | `FP --parts groups,cma` bitwise; CB unchanged |
+| 5 | LL3 C2 env cache per rotation (re-port onto P1a) | exact | ≥4-gen groups run crossing a rotation boundary: fits/hist/best/rule bitwise vs step 4 |
+| 6 | LL3 PATCH4 prewarm (re-port; `ND_PREWARM_THREADS=1` kill switch) | exact | bitwise as step 5; cold init+gen0 below step 5; record peak RSS |
+| 7 | P1c (`chmod 755 bench/gate_adopt.sh`) | tooling | applies clean [chk]; FP unchanged; `python bench/wave_gate.py` reproduces keyema ACCEPT and round11 REJECT at look ≤2 [P1c] |
+| 8 | S3-2 rebased onto INT | exact flag-off | CB unchanged with flags off; `ND_SNAPSHOT_META=1` changes only the file's 'meta'; `python reports/prototypes/S3-2/roundtrip_test.py TREE SNAP.pkl LEGACY.pkl WORKDIR` passes. (VERIFY.md's `harness.py`/`compare.py` are not archived; re-create or rely on CB) |
+| 9 | S4-0 rebased onto INT | exact flag-off, host-only | `reports/prototypes/S4-0/s4_0_run.py` + `s4_0_compare.py` per VERIFY.md: resume bitwise across processes; CB unchanged with diag off |
+| 10 | M1 rebased onto INT (P1a fix A + LL2 C12); remove the K50 `sh_schedule` example; make `include_catch` overridable outside the JSON (default True) | defaults exact; flags semantic | CB defaults sha f7e45a77 (INT defaults: hist Δ ≤1e-7). M1 `tiny_wave.py` (script text in summaries/M1_summary.md) with `exact_engine=False ND_SIM_COLSCATTER=0 ND_NOV_FROM_SIM=0`: defaults 55481a9b, combo 0b16d06b, combo no-catch a3f79fcd as on HEAD [M1]. If not bitwise, document it as rounding with hist Δ ≤1e-6. PG passes |
+| 11 | EvalDB `db_path` only (from P3, rebased) | host-only logging | CB bitwise with `db_path` set vs unset |
+| 12 | B1 | default exact | `final_bench` default subset JSON sha 052c387c (Catch, DeepSea, v10, nseeds 1); gen_final_table byte-identical on 8 tags; bug-6 seq==fresh [B1] |
+| 13 | P6 merged by hand with B1 (`pixelenvs.py`) | exact default | 42/42 (env, seed) curves bitwise vs `ND_LEGACY_BENCH=1` **on this tree**; 0/42 final/peak mismatches; do not compare against pre-B1 `tput` |
+| 14 | T4P | tooling | `--dry-run` lists 17 checks; `all --quick` on CPU FAIL=0. Config: `T4C_UNROLL_VALUES=1,4` (split into `ND_ROLLOUT_UNROLL`/`ND_GRU_BWD_UNROLL`), `T4C_DISCO_NEW_KW='{"exact_engine":true}'`, **`T4C_PROJ_DIM=34`** |
+| 14b | N1 via `reports/prototypes/N1/N1_on_INT.diff` | defaults exact; flags statistical | CB defaults sha f7e45a77 and hist == step 1; `ND_RETR_DTYPE=fp16 ND_SLOT_DTYPE=fp16` CB gives a finite, different sha (0f8edb18 on INT) |
+| 15 | Optional: PROJ_READ raises on a mismatched `proj_dim` | default path bitwise | FP bitwise; a unit call with proj_dim=16 raises |
+| T | **T4 session** (no commit): §6 | — | GPU vs GPU only; CPU shas are not the reference on GPU [LL5, L6] |
+| 16+ | Gated by T4: `batch_val_evals` default; P4 vs COLSCATTER/merged read; fp16 tier (after N1 final); P7 files (keep gymnax 1.x; no pin); LL6 A (rebase; A/B only); S2-C (only if catch stays ranked); LL7 (after the §4b gate) | rounding / statistical | rounding: PG + FP tolerance + CB hist Δ ≤1e-6. Statistical: N1 TOST + inner-learning validation curves not degraded on K150 deployment groups |
+
+---
+
+## 6. T4 confirmation checklist
+
+**Throughput (transitions/s)**
+- [ ] `perf_ab.py --platform cuda --base 9d056a9 --rounds 3 --batches 64,512,2048`: INT vs base tps. Expect 1.08–1.5x [INT/PERF, critics].
+- [ ] `t4_confirm.py all` (17 checks, ≈89 T4-min), configured as in step 14 [T4P].
+- [ ] `perf_profile.py` at discovery shape: retrieval share. If <40%, no fused kernel [critics].
+- [ ] Groups CMA s/gen at **production shape** (pop 24, scen 6, B24, K150), INT vs base. The −15% was measured only at the tiny config [INT/PERF].
+- [ ] `batch_val_evals=True`: hist Δ ≤1e-6 and s/gen (LL5 predicts −59% kernels/gen) [LL5].
+- [ ] GPU run-to-run determinism: FP twice on the T4 [L6].
+- [ ] Compile cache: `jax_explain_cache_misses=1`. Change one scalar leaf between phases: 0 misses with `exact_engine=True` [P1a].
+- [ ] XLA flags inside T4P [L4].
+- [ ] fp16 TC tier. Implement the real fused retrieval kernel: hand-written CUDA (Pallas/Triton are refused on sm_75), fp16 MMA, fp32 accumulation, fp32 softmax statistics, SIM_SCATTER/COLSCATTER semantics, behind `ND_RETR_DTYPE`. Unit-check it against the N1 emulation on recorded (q,K,V,mass): max read error ≲1e-3. Re-run `~/exp/N1/harness.py`-equivalent cells on the T4 vs GPU fp32 plus the head1e4 reference: TOST ±25% SD, add B24 and K400 cells. Rank test with ≥48 heads. Then retrieval-kernel time and tps at M=1024 [N1, L4].
+
+**Discovery quality**
+- [ ] One production wave with S4-0 `diag` + EvalDB: full-scale noise/signal and σ-vs-null [S4-0, P3].
+- [ ] M1 T4 retest: `collect.py` B24 K151, all 7 groups, 32-input catch reference, ≈3 GPU-h. Accept if b−a' validity > 0.15. **Report proxy-vs-deployment rank agreement** [M1].
+- [ ] Gate timing (`--chunk 48`) and calibration (`--no-stop` on keyema and a near-null pair). Compare the R27 any-group-UB<0 K50 rule with P1c K150 on the same pairs [P1c, R27].
+- [ ] Prospective R27 test: B8 K50 G5 vs K150 truth on a fresh population [R27].
+- [ ] E2E-4 at production scale from a **known-regressing start** (A long / B gated / C ungated, ≥3 seeds, ≈14 T4-h) [E2E-4].
+- [ ] A/B waves: legacy vs combo vs combo-no-catch, scored on the deployment recipe + a ≥15-seed catch probe [M1].
+- [ ] σ: 0.15 and decay 0.25→0.075 with hidim trained, ≥3 seeds, ≥20 gens [R26]. A CPU version (R29: 5-group z-normalised fitness, no catch, σ ∈ {0.075, 0.15, 0.25}, 3 seeds, held-out group) is running; use its result to choose the arms.
+- [ ] ⟨R28 pending⟩
+
+**Benchmark**
+- [ ] B-1 R23 confirmation (≈960 runs) [R23].
+- [ ] B1+P6 bitwise on T4; `ND_SUITE_FAST` distribution check [P6].
+- [ ] Best-of-N lane cost on T4 [R7].
+
+**Continuous (only after the §4b gate)**
+- [ ] C-3 FD re-check (fp32, matmul precision highest) and exact-path memory [C1cont].
+- [ ] C-6 LL7 flags 0/1 (check the 65-wide ZCOL tile; pad to 72) and `cont_physics_ab` at B512–8192 [LL7, P5].
+
+---
+
+## 7. Appendix: source conflicts and placeholders
+
+**Resolved conflicts** (the later or more direct evidence wins).
+1. **K50 validity.**
+   - R1/R2 measured agreement with K150 *fitness* at a fixed centre. R24 measured held-out *outcome after optimisation* on G3 (ρ −0.01). R27 finds K50 on G5 at the truth ceiling.
+   - Resolution: K50 on trained groups only is invalid [R24, R27]. K50 on all groups is the best measured cheap proxy, pending a prospective test [R27].
+2. **Catch.** v1 and R1 recommended replicates (reliability ×6.8). M1 shows averaging lowers MDP validity and dropping catch is ≥ keeping it. M1 wins for ranking.
+3. **P2's 1.25x** was measured with the legacy objective. On the fixed objective, allocation is 1.02x [M1].
+4. **Short waves.** R11 (observational, n=7) favoured short waves. E2E-4 (controlled, reduced scale): gated short ≈ long, restarts ≈0. Neither is at production scale.
+5. **Flash/megakernel.** Claims went from 3–10x down to audited ≤1.4x / "not measured facts" [L4, L5].
+6. **README application order** vs [chk]. M1, S3-2, S4-0, P3 and LL6 A do not apply on INT. B1 and P6 conflict in `pixelenvs.py`. §5 orders the rebases.
+7. **N1** is interim, partial and "PASS so far". A 1e-4 head-perturbation reference is being added [ledger 23:47].
+
+Also resolved in the body: LL3 C7 vs LL5 C3 (§2.3); P1a reclassified rounding (§2.1); R22's 16x (§3.7).
+
+**Placeholders still open.**
+- ⟨N1 final⟩: §1.2, §2.4, §6.
+- ⟨R28 information ceiling⟩: §1.3, §3.7, §3.8, §6.
+- ⟨Gate reconciliation P1c vs R27⟩: §3.6.
+- Coordinator to confirm the provisional use of the M1, R26, R27 and E2E-4 finals.
