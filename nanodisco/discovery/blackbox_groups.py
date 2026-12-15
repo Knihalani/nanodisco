@@ -93,6 +93,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   #    straight K_c run at width W.  None = one call per rung (fewer launches).
   #  guard_every: evaluate center/elite on the K=inner_steps val batch only
   #    every N generations (and on the last); best tracking happens then.
+  #    S4-0 exact resume with guard_every > 1 needs each segment's last gen
+  #    to be a scheduled guard ((iters-1) % guard_every == 0): the forced
+  #    last-gen guard otherwise adds a guard the straight run does not have.
+  #    diag is not trajectory-neutral under term_reliability (its group rows
+  #    and reliabilities come from the rep program: ~1-ulp drift).
   #  eval_hook: bench affordance -- if given, return eval_hook(api) right after
   #    setup instead of running CMA (api exposes the per-generation evaluator;
   #    its callables take D-dim CMA vectors, see the eval_hook block below).
@@ -162,6 +167,12 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   assert late_mode in objective.LATE_MODES, late_mode
   assert agent_init in ("fixed", "per_scenario"), agent_init
   assert group_agg in objective.GROUP_AGGS, group_agg
+  if term_norm == "none":
+    term_norm = None
+  assert term_norm in (None, "rank", "z"), term_norm
+  if guard_every > 1 and save_cma_state and (iters - 1) % guard_every != 0:
+    print(f"WARNING: guard_every={guard_every} with iters={iters}: the forced last-gen guard is not on the "
+          "guard schedule, so resuming from this checkpoint is not bitwise a straight run", flush=True)
   assert group_agg is None or term_norm, "group_agg needs term_norm (aggregates standardized terms)"
   per_scen_init = agent_init == "per_scenario"
   _flag_defaults = dict(late_mode="legacy", family_rotation=False, agent_init="fixed", term_norm=None,
@@ -729,8 +740,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   last_rel = [None]  # per-term reliability of the most recent generation (logging)
 
-  def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None):
-    if term_reliability:
+  def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None, rel=True):
+    if term_reliability and rel:
       outs = _eval_terms(0, headvs, envs, catch_inputs, pixel_inputs, gwhich=3)
       ng = len(groups)
       ps = [np.array(o) for o in outs[:ng]]  # (pop, scen) per group
@@ -854,8 +865,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   def val_pair_by_group(a, b):
     # center/elite validation evals as one 2-member population call per term.
+    # rel=False: a 2-member population has no reliability (NaN); keep the generation's.
     pg = popfitness_by_group(head_in(np.stack([a, b])), val_envs,
-                             catch_val_inputs if include_catch else None, pixel_val_inputs)
+                             catch_val_inputs if include_catch else None, pixel_val_inputs, rel=False)
     return np.array([float(v) for v in pg[:, 0]]), np.array([float(v) for v in pg[:, 1]])
 
   def full_fitness(headv, envs, catch_inputs=None, w=None, pixel_inputs=None):
@@ -959,7 +971,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
     def _api_group(name):
       return tuple(functools.partial(lambda f, h, *a: f(_hv(h), consts, agents[name], *a), f)
-                   for f in group_fns[name][:2]) + (group_fns[name][2],)
+                   for f in group_fns[name][:2]) + (group_fns[name][2],) + tuple(
+          functools.partial(lambda f, h, *a: f(_hv(h), consts, agents[name], *a), f) for f in group_fns[name][3:])
 
     def _api_catch():
       return tuple(functools.partial(lambda f, h, *a: f(_hv(h), consts, catch_agent, *a), f) for f in catch_fns)
@@ -1023,7 +1036,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       print("initial", initv, flush=True)
     if adversarial:
       adv_ema = init_fg.copy(); adv_initialized = True
-      adv_ref = init_fg.copy()
+      if adv_scale_invariant:
+        adv_ref = init_fg.copy()
 
   next_gen = gen0
   diag_tail = []  # diag: last 3 generations of (y, within-gen z-scored fits)

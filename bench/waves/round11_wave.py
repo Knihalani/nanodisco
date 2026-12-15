@@ -28,10 +28,9 @@ fid = json.loads(os.environ.get("NANODISCO_FIDELITY", "") or "{}")
 base_kw = dict(batch=24, scen_per_group=6, pop=24, iters=100, inner_steps=150)
 base_kw.update({k: fid.pop(k) for k in list(fid) if k in base_kw or k == "rotate_every"})
 include_catch = bool(fid.pop("include_catch", True))
-snap, info = cma_refine_groups(
-    rule_episodic, rule, {"value_dim": 64, "slots": 1024},
-    **base_kw, **fid,
-    pi_scale_pieces=pi_scale_pieces, adversarial=True, include_catch=include_catch, log=True, seed=1313,
-    groups=groups, core_subspace_dim=0, families=families,
-    out_path=os.environ.get("NANODISCO_OUT", "checkpoints/round11_wave.pkl"), time_limit=5400)
+kw = dict(base_kw, pi_scale_pieces=pi_scale_pieces, adversarial=True, include_catch=include_catch, log=True,
+          seed=1313, groups=groups, core_subspace_dim=0, families=families,
+          out_path=os.environ.get("NANODISCO_OUT", "checkpoints/round11_wave.pkl"), time_limit=5400)
+kw.update(fid)  # FIDELITY keys override the script's values (no duplicate-keyword TypeError)
+snap, info = cma_refine_groups(rule_episodic, rule, {"value_dim": 64, "slots": 1024}, **kw)
 print("ROUND11 WAVE DONE", info["best"], "seconds", info["seconds"], flush=True)

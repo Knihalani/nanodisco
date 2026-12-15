@@ -580,3 +580,23 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 **Not yet measured.** Whether it protects hidim and held-out transfer. The next experiment is the R29 harness at σ = 0.15 comparing uniform, adversarial, softmin (T ∈ {0.5, 1}) and min. Score it on the hidim Δ and the held-out s24a6 Δ.
 
 **Speed.** 1.0x; host-side numpy.
+
+## 29. M1 review fixes (independent 2-lens review of 4eab2dc)
+**Findings.** The review raised 1 major and 6 minor issues; the default path was confirmed exact. All are addressed; details are in `reports/prototypes/M1/REVIEW.md`. The fixes:
+- `guard_every` resume: documented, with a runtime warning.
+- The val pair no longer overwrites reliabilities.
+- `adv_ref` is only kept under `adv_scale_invariant`.
+- `term_norm` is validated, and `"none"` is now a no-op.
+- round11 applies FIDELITY keys as overrides.
+- eval_hook exposes the per-scenario program again.
+
+**Checks.**
+- Defaults:
+  - CMA sha f7e45a77;
+  - `tiny_wave` defaults d88a3b87 and combo dd39b24e, unchanged;
+  - `perf_gate --quality-only` PASS;
+  - the default `cma_state` no longer carries `adv_ref`.
+- `term_reliability` + `batch_val_evals`: the saved `last_rel` is finite for groups (NaN for catch, as designed).
+- `term_norm="none"`: hist identical to defaults. `term_norm="Z"`: AssertionError at start.
+- `guard_every=3, iters=3, save_cma_state`: the warning is printed.
+- round11 smoke with FIDELITY `seed`/`time_limit` overrides, tiny sizes, output to scratch: DONE, and the real checkpoint was not touched.
