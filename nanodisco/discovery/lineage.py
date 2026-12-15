@@ -36,7 +36,7 @@ SNAPSHOT_META_ENV = "ND_SNAPSHOT_META"
 # ND_* variables that do not change what a rule computes; recorded but never
 # applied/cleared by apply_flags (persistent compile cache switches included:
 # they change only whether programs are reloaded from disk, never their values).
-NON_SEMANTIC_ENV = frozenset({SNAPSHOT_META_ENV, "ND_COMPILE_CACHE", "ND_COMPILE_CACHE_DIR",
+NON_SEMANTIC_ENV = frozenset({SNAPSHOT_META_ENV, "ND_COMPILE_CACHE", "ND_INIT_JIT", "ND_COMPILE_CACHE_DIR",
                               "ND_PREWARM_THREADS", "ND_TERM_THREADS"})
 GATE_SUFFIX = ".gate.json"
 

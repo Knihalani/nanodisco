@@ -10,9 +10,49 @@ import jax.numpy as jnp
 from .core import init_dense, dense, apply_mlp, init_mlp
 
 
+_INIT_STATIC = ("obs_dim", "num_actions", "hidden", "latent", "rank", "torso", "key_dim", "key_mode",
+                "time_bins", "key_src", "key_center", "_raw")
+
+
 def init_params(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: int = 16,
                 rank: int = 8, torso=(128,), key_dim: int | None = None, key_mode: int = 1,
                 time_bins: int = 128, key_src: str = "obs", key_center: bool = False):
+  """Fresh agent parameters.
+
+  Called eagerly (concrete rng), the random draws run as ONE jitted program per
+  config instead of ~20 separately compiled eager ops (each jax.random.normal
+  shape is its own small compile, ~0.4 s, too short for the persistent compile
+  cache); only the key_action / time_code normalisations stay eager, because
+  XLA fuses those reductions differently inside a jit (1 ulp).  Bitwise
+  identical to the all-eager construction.  Under tracing (vmap/jit callers)
+  the original op-by-op construction is traced unchanged."""
+  kw = dict(obs_dim=obs_dim, num_actions=num_actions, hidden=hidden, latent=latent, rank=rank,
+            torso=tuple(torso), key_dim=key_dim, key_mode=key_mode, time_bins=time_bins, key_src=key_src,
+            key_center=key_center)
+  if isinstance(rng, jax.core.Tracer) or os.environ.get("ND_INIT_JIT", "1") == "0":
+    return _init_params_impl(rng, **kw)
+  try:
+    hash(tuple(kw.values()))
+  except TypeError:
+    return _init_params_impl(rng, **kw)
+  out = _init_params_jit(rng, **kw, _raw=True)
+  return _finish_keys(out, key_mode, num_actions)
+
+
+def _finish_keys(out, key_mode, num_actions):
+  out = dict(out)
+  if key_mode in (2, 3):
+    ka = out["key_action"]
+    out["key_action"] = ka / (jnp.linalg.norm(ka, axis=-1, keepdims=True) + 1e-6)
+    out["time_code"] = out["time_code"] / (jnp.linalg.norm(out["time_code"], axis=-1, keepdims=True) + 1e-6)
+  else:
+    out["key_action"] = jnp.linalg.qr(out["key_action"])[0][:num_actions, :] * jnp.sqrt(0.5)
+  return out
+
+
+def _init_params_impl(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: int = 16,
+                      rank: int = 8, torso=(128,), key_dim: int | None = None, key_mode: int = 1,
+                      time_bins: int = 128, key_src: str = "obs", key_center: bool = False, _raw: bool = False):
   keys = jax.random.split(rng, 10)
   if key_dim is None:
     key_dim = latent
@@ -29,10 +69,14 @@ def init_params(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: i
     # Bound keys: state identity and phase are multiplicative, so the phase
     # coordinate must not leak in additively through the state projection.
     key_obs = {"w": key_obs["w"].at[-1].set(0.0), "b": key_obs["b"]}
-  key_action = jnp.linalg.qr(jax.random.normal(keys[6], (key_dim, key_dim), dtype=jnp.float32))[0][:num_actions, :] * jnp.sqrt(0.5)
-  if key_mode in (2, 3):
-    key_action = jax.random.normal(keys[6], (num_actions, key_dim), dtype=jnp.float32)
-    key_action = key_action / (jnp.linalg.norm(key_action, axis=-1, keepdims=True) + 1e-6)
+  if _raw:  # draws only; init_params finishes the normalisations eagerly (_finish_keys)
+    key_action = (jax.random.normal(keys[6], (num_actions, key_dim), dtype=jnp.float32) if key_mode in (2, 3)
+                  else jax.random.normal(keys[6], (key_dim, key_dim), dtype=jnp.float32))
+  else:
+    key_action = jnp.linalg.qr(jax.random.normal(keys[6], (key_dim, key_dim), dtype=jnp.float32))[0][:num_actions, :] * jnp.sqrt(0.5)
+    if key_mode in (2, 3):
+      key_action = jax.random.normal(keys[6], (num_actions, key_dim), dtype=jnp.float32)
+      key_action = key_action / (jnp.linalg.norm(key_action, axis=-1, keepdims=True) + 1e-6)
   out = {
       "torso": init_mlp(keys[0], (obs_dim,) + tuple(torso)),
       # cuDNN-style fused GRU projections.  The recurrent candidate projection
@@ -56,9 +100,12 @@ def init_params(rng, obs_dim: int, num_actions: int, hidden: int = 96, latent: i
       "key_src": (jnp.ones((2,), dtype=jnp.float32) if key_src == "torso" else jnp.zeros((1,), dtype=jnp.float32)),
       "key_center": jnp.zeros((1 + (1 if key_center == 1 or key_center is True else 2 if key_center == 2 else 0),), dtype=jnp.float32),
   }
-  if key_mode in (2, 3):
+  if key_mode in (2, 3) and not _raw:
     out["time_code"] = out["time_code"] / (jnp.linalg.norm(out["time_code"], axis=-1, keepdims=True) + 1e-6)
   return out
+
+
+_init_params_jit = jax.jit(_init_params_impl, static_argnames=_INIT_STATIC)
 
 
 def initial_state(batch_size: int, hidden: int = 96):
