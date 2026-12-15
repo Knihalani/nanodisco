@@ -303,6 +303,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
      - Discovery with CE works; most of the gain is the planner itself.
      - Raw `ce_alpha` training is noise: fix α instead (ONfix arm, untested), possibly at R30's α=3, or train log α with its own step size.
      - CE does not fix the hidim regression (+13–19% vs the matched baseline).
+     - **Fixed-α follow-up done [R34]** (5 seeds × 30 gens, α fixed at 3, ce_alpha not trained): co-adaptation is real but small. FIX3 (searched with CE) − OFF+CE (CE bolted on) = −1.7 pp start-off regret all-7 whole-curve [−3.1, −0.3], late-25 −5.8 [−10.2, −2.4], every seed negative. Only FIX3 beats the undiscovered start+CE significantly on all-7 (−3.6% vs −1.5%); late in the curve OFF+CE is no better than start+CE (+5.6%). Cost ×1.365 s/gen (CPU). hidim/hidimlong still regress in both arms (FIX3 a little less). **Owner decision:** production discovery with `ND_CE_PLAN=1 ND_CE_ALPHA=3` (ce_alpha untrained), optionally `ND_CE_WARM=1 ND_CE_SWEEPS=2` to cut the per-gen cost (log §35; quality effect untested). Open: the equal-wall-time comparison (OFF run 1.37× the gens).
   2. Test pixel/catch/noisy observations, plus stochastic biglong at α=1.
   3. Measure T4 latency at B24–256.
   4. Score on the deployment recipe.
@@ -417,6 +418,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - See §20, §24 and §25.
 - R31 (deployment A/B, §32) is done: `ND_CE_ALPHA` defaults to 3.
 - R33 (discovery with CE, §33) is done. `apply_artifact_arch` now turns CE on for CE-trained artifacts; `ND_CE_AUTO=0` opts out.
+- R34 (fixed α3 CE during discovery vs CE bolted on afterwards) is done: −1.7 pp all-7 [−3.1, −0.3], ×1.365 s/gen; summary `reports/prototypes/summaries/R34_summary.md`, scripts `reports/prototypes/R34/`.
 - **Landed (§28):** an opt-in non-compensatory group aggregator in M1's `norm_combine` (R29: soft-min `−τ·logsumexp(−z_g/τ)` or worst-group over per-group population z-scores). Defaults stay exact.
   - **R32 result:** min and softmin τ0.5 are ≈ uniform; softmin τ1 gives half of A's effect. Keep `group_agg=None` with `adversarial=True`. The flag stays opt-in for the A+softmin τ1 test.
   - Note: the existing `adversarial=True` weights are *centre*-level and capped at 2/n_terms. They are still a per-candidate weighted mean, so they do not stop a candidate from trading hidim for the other groups.
