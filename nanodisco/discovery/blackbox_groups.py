@@ -751,8 +751,9 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     # given, overrides it for the MDP groups: 3 = per-scenario population).
     # With exact_engine all terms are dispatched before the single host fetch.
     # rep (diag only, which=0): group terms return (fits, (pop, scen, K) curves).
-    sync = (lambda a: a) if exact_engine else jax.device_get
-    gw = which if gwhich is None else gwhich
+    return _run_calls(_term_calls(which, headv, envs, catch_inputs, pixel_inputs, rep, gwhich))
+
+  def _term_calls(which, headv, envs, catch_inputs, pixel_inputs, rep=False, gwhich=None):
     calls = []
     for g in groups:
       fn = group_rep_fns[g["name"]] if rep else group_fns[g["name"]][which if gwhich is None else gwhich]
@@ -762,6 +763,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     if pixel_envs and pixel_inputs is not None:
       for pname in pixel_envs:
         calls.append(functools.partial(pixel_fns[pname][which], headv, consts, pixel_agents[pname], *pixel_inputs[pname]))
+    return calls
+
+  def _run_calls(calls):
+    sync = (lambda a: a) if exact_engine else jax.device_get
     if term_pool is not None and exact_engine and len(calls) > 1:
       # CPU: back-to-back dispatches execute one program at a time; dispatching each
       # term from its own thread runs the independent term programs concurrently (and
@@ -785,6 +790,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   def fitness_by_group(headv, envs, catch_inputs=None, pixel_inputs=None):
     return np.array([float(o) for o in _eval_terms(1, headv, envs, catch_inputs, pixel_inputs)])
+
+  def fitness_by_group_many(headvs, envs, catch_inputs=None, pixel_inputs=None):
+    # several single-member evals (e.g. center and elite) dispatched together: with the
+    # term pool every (member, term) program runs concurrently; values are bitwise those
+    # of separate fitness_by_group calls (same programs, same inputs).
+    calls = [_term_calls(1, h, envs, catch_inputs, pixel_inputs) for h in headvs]
+    outs = _run_calls([c for cs in calls for c in cs])
+    n = len(calls[0])
+    return [np.array([float(o) for o in outs[i * n:(i + 1) * n]]) for i in range(len(headvs))]
 
   adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
   adv_initialized = False
@@ -1217,6 +1231,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     if guard:
       if batch_val_evals:
         center_fg, elite_fg = val_pair_by_group(mean, x[order[0]])
+        wu = np.full(nterms, 1.0 / nterms)
+        center, elite = val_combine(center_fg, wu), val_combine(elite_fg, wu)
+      elif term_pool is not None and exact_engine:
+        center_fg, elite_fg = fitness_by_group_many([head_in(mean), head_in(x[order[0]])], val_envs,
+                                                    catch_val_inputs if include_catch else None, pixel_val_inputs)
         wu = np.full(nterms, 1.0 / nterms)
         center, elite = val_combine(center_fg, wu), val_combine(elite_fg, wu)
       else:
