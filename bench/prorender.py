@@ -16,8 +16,8 @@ def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowm
   q_qd_list: list of (q, qd) arrays.  Camera follows torso x/z smoothly.
   """
   import os as _os
-  pretty = "/home/ubuntu/repos/nanodisco/nanodisco/humanoid_render.xml"
-  if _os.path.exists(pretty):
+  pretty = _os.environ.get("PRETTY_XML", "")
+  if pretty and _os.path.exists(pretty):
     model = mujoco.MjModel.from_xml_path(pretty)
     print("using pretty render model")
   else:

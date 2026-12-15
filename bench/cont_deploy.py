@@ -106,8 +106,8 @@ def main():
       carry = tuple(co) if len(co) == 6 else tuple(co[0])
       try:
         import pickle as _pkl
-        _ck = dict(carry[0])
-        _pkl.dump({"agent": {k: __import__("numpy").asarray(v) for k, v in _ck.items()} if isinstance(_ck, dict) else _ck,
+        import numpy as _npx
+        _pkl.dump({"agent": jax.tree.map(lambda x: _npx.asarray(x), carry[0]),
                    "stage": st, "env": env_name}, open(out_path + f".stage{st}", "wb"))
         print(f"stage {st} checkpoint saved", flush=True)
       except Exception as _e:
