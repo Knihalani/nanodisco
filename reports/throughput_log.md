@@ -612,3 +612,17 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 - `sigma0=0.15` with `tiny_wave`: finite, sha 35572e00.
 
 **Speed.** 1.0x.
+
+## 31. R32 result: `group_agg` vs adversarial weighting (quality, not speed)
+**Setup.** Production `cma_refine_groups` at `sigma0=0.15`, M1 objective flags, no catch, 15 gens, 3 seeds. Truth: K150 / B24, 16 units per group.
+- **Adversarial (A) is best.**
+  - hidim: +5.5% vs uniform's +15.9%; A−U −10.4 pp [−17.7, −4.4].
+  - Held-out s24a6: −4.8%; A−U −4.1 pp [−8.3, −1.2].
+- **softmin τ1:** about half of A's effect.
+- **min and softmin τ0.5:** indistinguishable from uniform.
+
+**Mechanism.** It is proxy noise on hidim, not outvoting. Details are in `reports/prototypes/summaries/R32_summary.md`.
+
+**Consequence.**
+- `group_agg` (§28) stays opt-in and unused by default.
+- Recommended discovery setting: `sigma0=0.15`, `adversarial=True`, `group_agg=None`.
