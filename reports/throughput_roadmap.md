@@ -1,7 +1,7 @@
 # NanoDisco throughput roadmap v2
 
 **Date:** 2026-12-15
-**Status:** v2. It incorporates the finals M1, N1, R26, R27 and E2E-4 (ledger 00:37–00:53, summaries/*) and R28 (see §3.5). R29 (integrated search recipe × σ, hidim in fitness) is running; its result is due ≈03:30 UTC and goes to the throughput log.
+**Status:** v2. It incorporates the finals M1, N1, R26, R27 and E2E-4 (ledger 00:37–00:53, summaries/*) and R28 (§1.3, §3.7, §3.8). R29 (integrated search recipe × σ, hidim in fitness) is running; its result is due ≈03:30 UTC and goes to the throughput log.
 **Supersedes:** reports/throughput_roadmap.md (v1). The running log stays in reports/throughput_log.md.
 
 **Platform tags.** Every number carries one of these tags.
@@ -69,7 +69,7 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 - **Winner's curse.** Logged vs fresh-seed Δ ρ −0.35 (n=32) [R3b]. Every 30–36-gen wave except polish (flat, n.s.) degraded [R11]. Fitness gains do not predict catch (ρ −0.70, n ≤ 7) [R11].
 - **Proxy gains do not transfer.** +12–28% at K50 becomes −7 to −11% at held-out K150, like matched-norm random moves [E2E-1, E2E-2]. K150 training avoids that loss (b−a +11.0% [2.1, 22.6]) but no arm has a pooled held-out gain with CI > 0 [R24]. hidim regresses in every arm [E2E-1..3, R24, R26, R27].
 - **Redesigned ES alone does not help:** B−A +0.5% [−2.1, 3.3] [E2E-2], −0.029 [−0.062, −0.002] [E2E-3]; more robust at 3x compute (+13.2% [+4.2, +25.1]) but still regressing [E2E-2].
-- **Speed is worth ≈1.0–1.05x on the shipped outcome** (≈2–3% of the shipped-rule-vs-ceiling gap) [R19]. Neither head nor core raises held-out target correctness (0.625→0.64 [R22]; ≤0.677 [R25]). ⟨R28 pending⟩
+- **Speed is worth ≈1.0–1.05x on the shipped outcome** (≈2–3% of the shipped-rule-vs-ceiling gap) [R19]. Neither head nor core raises held-out target correctness (0.625→0.64 [R22]; ≤0.677 [R25]). **R28: the ceiling is information of a specific kind.** No learned map of the rule's inputs exceeds ≈0.70 held-out acc*. Cheap one-step/MC add-ons give +0.005 (return-to-go, visit counts, reward history, tabular MC). Model-based multi-step information gives a large lift: oracle Q^π +0.14; certainty-equivalent Q* planned on each lane's own experience 0.782 (det 0.977). The R22/R25 teacher caps acc* at ≈0.81 [R28].
 
 **Consequence.** Spend throughput on valid evaluation (fresh seeds, all groups, paired CRN) before more generations.
 
@@ -86,7 +86,8 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 | 7 | **Exact deploy/env paths** (P6, P5 `while`, P7) | suite 1.53–2.45x (CPU); Freeway 5.3x (T4-model) | High for P6/P5. P7 is bitwise vs gymnax 0.0.9 only; equivalence to production gymnax 1.x is not shown | [P6, P5, P7] |
 | 8 | **Deploy-time best-of-N** (N full runs, pick by training reward) | P(success) MemoryChain ×1.9–2.0; SpaceInvaders ×1.65–2.2; UmbrellaChain ×1.7; Breakout mean ×2.3. Never worse than 1 run on 13 datasets with parallel compute; N lanes vmap ≈free on T4 | Medium (CPU); a deploy lever, not a discovery lever | [R7, R19] |
 | 9 | **`core_subspace_dim=0`** for discovery | core-subspace waves −17 to −19% [R3b] (confounded with wave length); core_z hurts DAgger +0.132 [+0.017, +0.275]; CMA +0.05 n.s. [R25] | Medium-low | [R3b, R25] |
-| 10 | **fp16 tensor-core retrieval** | per generation est. 1.14–1.29 [L4]; old-code T4 +7% [v1 B3] | Low until N1 final + T4. Statistical class | [L4, R9, N1-interim, T4P] |
+| 10 | **fp16 tensor-core retrieval** (fp16 in, fp32 acc) | per generation est. 1.14–1.29 [L4]; old-code T4 +7% [v1 B3] | Quality passes (N1 TOST, all modes); speed unmeasured, needs a hand-written CUDA kernel on the T4. Statistical class | [L4, R9, N1, T4P] |
+| **R** | **Rule-architecture lever (research): transition-linked memory + k-step value iteration over slots** — D10 | **Largest measured effect in the program.** Oracle-ish CE-Q* corrective: K150 held-out regret −34% (α=1) to −60% (α=10), 23/24 scenarios better, including stoch/noisy; R25's best head was −0.124. Acc* ceiling 0.69 → 0.78 | Low as a *learned* rule. The signal used the true state id on base16; hidim/pixel need learned state aggregation. Not a throughput item | [R28, R25, R22] |
 
 **Conditional (T4 A/B only):** `exact_auc` (17x vs soft-regret truth [R10], but validity vs modal held-out 0.41 vs production 0.74 [R21]; −15.2% CPU cost [LL6]; score on modal K150 regret); σ 0.15 (1-seed lead, −3.0% all-group) [R26]; M1 e' (no catch + R1) 1.24x [0.65, 2.68] n.s. [M1]; Ridge-TR only if full-scale noise/signal ≤3x [P3, R4].
 
@@ -94,7 +95,7 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 
 **Refuted; do not fund:** K50 screens/SH rungs on trained groups [R24, R27]; successive halving (R1 Q² 8–18x vs flat 39x [R1]; 0.90x [M1]); P2 allocation on the fixed objective (1.02x) and catch averaging (0.85x) [M1]; probes, control variates, dir_cos [R14, R15, R18, R21]; gradient-subspace optimizers, SNES/sepCMA [R4, R8, P3]; core fidelity [R25]; gated short waves as a *quality* lever [E2E-4]; spring backend (semantic) [R5]; megakernel/flash claims above ≈1.4x as facts [L4, L5].
 
-**Composition (honest).** Measured: proxy selection validity 0 → 0.34 [M1]; tps 1.08x CPU [INT/PERF]. Not measured: anything on a T4. Not shown: conversion into held-out deployment gains (0 in E2E-1..4 and R24). Levers 1–4 overlap rather than multiply, and a gain ratio over a ≈0 baseline is not a multiplier on rankings per hour. No 10–100x claim is supported today.
+**Composition (honest).** Measured: proxy selection validity 0 → 0.34 [M1]; tps 1.08x CPU [INT/PERF]. Not measured: anything on a T4. Not shown: conversion into held-out deployment gains (0 in E2E-1..4 and R24). Levers 1–4 overlap rather than multiply, and a gain ratio over a ≈0 baseline is not a multiplier on rankings per hour. No 10–100x claim on throughput or selection is supported today. The only effect of that order of magnitude is R28's: the rule is missing information. That points to changing the rule architecture, not to more speed.
 
 ---
 
@@ -263,7 +264,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 ### 3.7 Refuted or ≈1.0x
 - **Probes and cheap statistics:** dir_cos ρ 0.15, control-variate gain 1.00–1.02x [R18], Goodharted as an objective [R14]; echo E 1.11x [1.00, 3.39] [R21]; probe top-5 = random-5 [R15]; branch-and-tail [R2]. Log E/ag_regret as diagnostics only (<0.1% FLOPs) [R21].
 - **Optimizers:** Ridge-TR +0.0020 ± 0.0011 (2 seeds, inconclusive) [P3], 1.02x [R4]; SNES/sepCMA worse [P3]; gsub 3.2x at K50, degrades at K150 [R4, R8]. Antithetic (+0.0002 ± 0.0015) is a search change, not instrumentation [P3].
-- **Dense fidelity:** head DAgger K300 −10.9% [−0.252, −0.020], det-only; vs equal-compute CMA −0.067 [−0.167, +0.011] n.s.; do not quote 16x [R22]. Core refuted (held-out acc* ≤0.677 vs head 0.693; 0.49x rate); CMA harm on z1024 n.s. [R25]. The ceiling is the information available to a one-step rule [R25]. ⟨R28 pending⟩
+- **Dense fidelity:** head DAgger K300 −10.9% [−0.252, −0.020], det-only; vs equal-compute CMA −0.067 [−0.167, +0.011] n.s.; do not quote 16x [R22]. Core refuted (held-out acc* ≤0.677 vs head 0.693; 0.49x rate); CMA harm on z1024 n.s. [R25]. The ceiling is the information available to a one-step rule [R25]. R28 locates it: multi-step, state-keyed, model/bootstrapped value information, not one-step signals [R28].
 - **Allocation:** pop↑/scen↓ 0.76–0.86x [P2]; S12/λ12 0.47x [R1]. Keep 6 scen × pop 24.
 
 ### 3.8 Recommendations
@@ -282,7 +283,14 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 | D8 | Wave length: no change as a lever | gated short ≈ long [E2E-4]; R11's short-wave advantage is observational (n=7, confounded) | — | — | E2E-4 production confirmation |
 | D9 | Run production waves on the faster stack (§2) **only after** D1–D2 are active | throughput multiplies wave-hours; before D2 it multiplies artefacts [R3b, R11] | high | §2 | §6 |
 
-**Open question that sets the ceiling.** Can any objective see hidim/fewact transfer? ⟨R28 pending⟩
+**Open question that sets the ceiling.** Can any objective see hidim/fewact transfer? (Open; R29 tests the 5-group fitness.)
+
+**What limits the rule itself: the R28 answer (base16 only).** The binding limit is the rule's lack of multi-step, model-based value information.
+- Used as a corrective policy term during K150 (α·standardize(CE-Q*)), own-experience CE-Q* cuts held-out regret by **−34% [−0.490, −0.255] at α=1, −43% at α=3**, with 23/24 scenarios better. Stoch and noisy gain too. A magnitude control gives nothing.
+- For scale, the best head DAgger was −0.124 [R22, R25].
+- **New highest-ceiling discovery lever (D10):** a memory that stores (key, a) → (r̂, next-key) transition links and runs a few steps of value iteration or TD over slots.
+- Caveats: CE used the true state id and t; it is not yet a learned rule; hidim/pixel would need learned state aggregation. Do not add n-step returns or visit counts as rule inputs (≈0 gain).
+- Future fidelity targets should be Q*/CE-Q*-like, not the β=3 Q^π teacher [R28].
 
 ---
 
@@ -388,7 +396,10 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - [ ] E2E-4 at production scale from a **known-regressing start** (A long / B gated / C ungated, ≥3 seeds, ≈14 T4-h) [E2E-4].
 - [ ] A/B waves: legacy vs combo vs combo-no-catch, scored on the deployment recipe + a ≥15-seed catch probe [M1].
 - [ ] σ: 0.15 and decay 0.25→0.075 with hidim trained, ≥3 seeds, ≥20 gens [R26]. A CPU version (R29: 5-group z-normalised fitness, no catch, σ ∈ {0.075, 0.15, 0.25}, 3 seeds, held-out group) is running; use its result to choose the arms.
-- [ ] ⟨R28 pending⟩
+- [ ] R28 follow-ups (CPU first, then T4):
+  - (a) CE-Q* corrective on fewact/hidim/K300, with learned state aggregation in place of the true id;
+  - (b) a prototype rule with transition-linked slots plus k-step VI, scored on deployment regret;
+  - (c) refit the head to CE-Q*/Q* targets instead of the teacher [R28].
 
 **Benchmark**
 - [ ] B-1 R23 confirmation (≈960 runs) [R23].
