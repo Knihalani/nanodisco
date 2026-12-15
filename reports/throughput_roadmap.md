@@ -384,6 +384,34 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 | T | **T4 session** (no commit): §6 | — | GPU vs GPU only; CPU shas are not the reference on GPU [LL5, L6] |
 | 16+ | Gated by T4: `batch_val_evals` default; P4 vs COLSCATTER/merged read; fp16 tier (after N1 final); P7 files (keep gymnax 1.x; no pin); LL6 A (rebase; A/B only); S2-C (only if catch stays ranked); LL7 (after the §4b gate) | rounding / statistical | rounding: PG + FP tolerance + CB hist Δ ≤1e-6. Statistical: N1 TOST + inner-learning validation curves not degraded on K150 deployment groups |
 
+
+**Status of these steps on `claude/clever-ride-mwxu0k` (03:05 UTC, 15 Dec).** Every landed step passed its listed verification. Details are in `throughput_log.md`, by section number.
+
+| Step | Status |
+|---|---|
+| 1 | done: 193d9b3…504c3da (§12) |
+| 2 | done: 388dc1e |
+| 3 | done: 5f44df7 (§13; warm 4.3x) |
+| 4 | done: e9c8a6a (§14) |
+| 5 | done: 1517f2d (§15) |
+| 6 | **deferred**: needs a re-port to the P1a jit-arg signatures; worth only ≈10% cold start |
+| 7 | done without the launcher edit (owner decision): b7dfae6 (§16) |
+| 8 | done: b1e3b2a (§22) |
+| 9 | done: ce162c4 (§23) |
+| 10 | in progress (subagent rebasing onto ce162c4) |
+| 11 | not started |
+| 12 | done: de30f54 (§17) |
+| 13 | done: 3ad67dc (§18) |
+| 14 | done: 9aee465 + e369f82 (§19). The disco check now compares the default engine with `exact_engine=False`; CPU smoke FAIL=0 |
+| 14b | done: 40934e5 (§21) |
+| 15 | done: see the commit "PROJ_READ: raise on mismatched proj_dim" (§26) |
+
+**Added after this plan was written:** R30 CE planning.
+- e2b98fd: the flag itself.
+- 9f31c81: deploy/suite wiring.
+- 548b795: discovery wiring, plus the `ce_alpha` train key.
+- See §20, §24 and §25.
+- The deployment-benchmark A/B (R31) is running.
 ---
 
 ## 6. T4 confirmation checklist

@@ -651,6 +651,11 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
                and params["pi_in"]["w"].shape[0] == 3 * rank + n_af_static
                and params["pi_mem"]["w"].shape[0] == 2 * value_dim + 6
                and memory["slot_proj"].shape[-1] == rank + 2)
+  if PROJ_READ and "slot_proj" in memory and memory["slot_proj"].shape[-1] != rank + 2:
+    # The caller allocated the projection cache (initial_memory proj_dim=...) but with the wrong
+    # width: PROJ_READ would silently fall back to the plain read.  Static shapes: trace-time error.
+    raise ValueError(f"initial_memory(proj_dim={memory['slot_proj'].shape[-1]}) must equal rule rank + 2 "
+                     f"= {rank + 2} for ND_PROJ_READ")
   if shared_qk:
     n_act = query.shape[2]
     qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)

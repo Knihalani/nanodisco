@@ -507,3 +507,12 @@ Discovery-side wiring (blackbox_groups, `ce_alpha` in the CMA vector) is not don
 - At this 3-generation tiny scale the hist is not evidence for or against CE.
 
 **Open (owner decision).** A rule trained with CE carries `ce_alpha`, but `apply_artifact_arch` does not yet switch `ND_CE_PLAN` on for such artifacts. Until then, deploy them with `ND_CE_PLAN=1` set explicitly. S3-2 meta records `CE_PLAN` among the module flags, so `load_parent` restores it.
+
+## 26. Roadmap step 15: `ND_PROJ_READ` raises on a mismatched `proj_dim`
+**What changed.** `initial_memory(proj_dim=...)` allocates the slot projection cache, and PROJ_READ needs `proj_dim == rule rank + 2`. Before this change, a wrong width made PROJ_READ silently fall back to the plain read; T4P's first draft (proj_dim 16) would have timed nothing. It now raises `ValueError` at trace time.
+
+**Checks.**
+- Default memory has no `slot_proj`, so the default path is unchanged: CMA sha f7e45a77, `perf_gate --quality-only` PASS.
+- T4P `flag:ND_PROJ_READ --quick`: proj_dim 34 runs (0.996x on CPU); proj_dim 16 now fails loudly.
+
+**Speed.** 1.0x. This is a guard against measuring a no-op on the T4.
