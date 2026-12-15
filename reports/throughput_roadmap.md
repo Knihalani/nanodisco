@@ -244,7 +244,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 
 | Gate | Result | Source |
 |---|---|---|
-| P1c `wave_gate.py` (K150, 5 groups × 6 families, fail-closed, OBF/strat/SPRT) | reproduces round11 REJECT, keyema ACCEPT, coresub REJECT at look ≤2 (134–227 s CPU); `cells` mode detects ≥10%; `strat` detects 5% with ≈160 units; T4 est. ≈1–2 min per gate with `--chunk 48` | [P1c] |
+| P1c `wave_gate.py` (K150, 5 groups × 6 families, fail-closed, OBF/strat/SPRT) | reproduces round11 REJECT, keyema ACCEPT, coresub REJECT at look ≤2 (134–227 s CPU); `cells` mode detects ≥10%; `strat` detects 5% with ≈160 units; T4 est. ≈1 min per gate with the default `--chunk 6` (not 48: a look has only 6 units per group, so 48 pads 8x, ≈6.7x slower; throughput_log §37 follow-up) | [P1c] |
 | R3b fresh-seed CRN on 56 cells × 1 rep | ≈1–2 T4-min per wave (est.), CI ±6–8% | [R3b] |
 | Deployment gate incl. hidim, B12 × 6 cells | accuracy 0.80 vs reject-all 0.86; hidim component ρ −0.24 | [R24] |
 | R27 gate: paired CRN, B24 K50, 16 scen/group, all groups; reject if **any** group's UB < 0 | would have rejected every late drift (hidim UB −2.6 to −6.9%); ≈4 M transitions per decision (K150: ≈12 M) | [R27] |
@@ -439,7 +439,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 **Discovery quality**
 - [ ] One production wave with S4-0 `diag` + EvalDB: full-scale noise/signal and σ-vs-null [S4-0, P3].
 - [ ] M1 T4 retest: `collect.py` B24 K151, all 7 groups, 32-input catch reference, ≈3 GPU-h. Accept if b−a' validity > 0.15. **Report proxy-vs-deployment rank agreement** [M1].
-- [ ] Gate timing (`--chunk 48`) and calibration (`--no-stop` on keyema and a near-null pair). Compare the R27 any-group-UB<0 K50 rule with P1c K150 on the same pairs [P1c, R27].
+- [ ] Gate timing (default `--chunk 6`; `--chunk 48` would pad each 6-unit look 8x, ≈6.7x slower) and calibration (`--no-stop` on keyema and a near-null pair). Compare the R27 any-group-UB<0 K50 rule with P1c K150 on the same pairs [P1c, R27].
 - [ ] Prospective R27 test: B8 K50 G5 vs K150 truth on a fresh population [R27].
 - [ ] E2E-4 at production scale from a **known-regressing start** (A long / B gated / C ungated, ≥3 seeds, ≈14 T4-h) [E2E-4].
 - [ ] A/B waves: legacy vs combo vs combo-no-catch, scored on the deployment recipe + a ≥15-seed catch probe [M1].

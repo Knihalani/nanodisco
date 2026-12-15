@@ -245,7 +245,7 @@ def main():
   ap.add_argument("--iter-reads", type=int, default=1)
   ap.add_argument("--groups", default=",".join(vs.AUDIT_GROUPS))
   ap.add_argument("--K", type=int, default=150)
-  ap.add_argument("--chunk", type=int, default=6, help="fixed vmap width (keep constant; 48 on GPU)")
+  ap.add_argument("--chunk", type=int, default=6, help="fixed vmap width (keep constant). Keep 6 on GPU too: a look has len(families) x reps units per group, so a wider chunk only pads (48 = 8x padded rows, ~6.7x slower on a T4)")
   ap.add_argument("--catch", type=int, default=0, help="also run N paired Catch seeds (informational)")
   ap.add_argument("--catch-veto", action="store_true", help="REJECT if Catch return drops on a majority of seeds")
   ap.add_argument("--json", default=None)

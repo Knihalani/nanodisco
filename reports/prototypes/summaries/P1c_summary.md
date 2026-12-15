@@ -110,7 +110,7 @@ Recommendation:
 - The launcher patch is untested in the real orchestration environment (/home/ubuntu paths, venv PY).
 
 == T4 PLAN ==
-1. Run with --chunk 48 or 96 and keep it fixed. Expect <30 s per 60-run look after 5 compiles, so ~1-2 min per gate. Set MEM_FRACTION to 0.15-0.2 when sharing the GPU with a wave (each run holds ~13 MB of slot memory per rule).
+1. *(Corrected 2026-12-15: keep the default --chunk 6. A look has len(families) x reps = 6 units per group, so --chunk 48/96 only pads: 8-16x the rows, ≈6.7x slower on the T4 row model; see throughput_log §37.)* Original advice: run with --chunk 48 or 96 and keep it fixed. Expect <30 s per 60-run look after 5 compiles, so ~1-2 min per gate. Set MEM_FRACTION to 0.15-0.2 when sharing the GPU with a wave (each run holds ~13 MB of slot memory per rule).
 2. Calibrate: one --no-stop --looks 6 --stat strat run on keyema and one on a near-null pair (e.g. a wave's initial_rule vs its gen-0 center). Feed the JSON to ~/exp/P1c/calib.py to fix the default stat.
 3. Wire gate_adopt.sh into every launcher and the orchestrator. Re-gate the current lineage head against keyema_wave_gen20_final and the shipped artifact with --a/--b.
 4. Use validation_server.run_grid to re-rank R CMA elites x 30 cells x 2 reps in one program, so best_rule is picked on fresh paired data instead of the max over noisy validation fitness.
