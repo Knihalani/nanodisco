@@ -736,7 +736,7 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 | `cont_evaluate.py` halfcheetah 60 upd × B256 (2 rounds, cold) | 518 / 552 s | 516 / 501 s | **1.05x** (noise) | physics-bound (Brax/MJX CPU ≈1.3k tps); the rule-side work does not touch it. P5 `chunked` (rounding, not default) was 3.2–3.45x here |
 
 **Quality, the same workloads.** Bit-level differences are expected wherever the work is rounding-class: stochastic inner training amplifies them. Nothing degrades:
-- **Discovery hist** tracks to ≤3e-3 over 12 gens (e.g. gen 12: −0.7934 vs −0.7994).
+- **Discovery hist** tracks over 12 gens: 10 of 12 gens within 1.5e-3, the largest gap 6.0e-3 (gen 12: −0.7934 vs −0.7994; gen 4 is 3.7e-3).
 - **`final_validation`** (higher is better):
   - original: k150 det / stoch / noisy 2.73 / 1.27 / 1.42; k300 2.86 / 1.03 / 1.20; Catch max 0.875 / 0.875.
   - HEAD: k150 2.91 / 1.22 / 1.46; k300 2.81 / 1.09 / 1.23; Catch max 1.0 / 1.0.
@@ -749,3 +749,20 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 - **No gain.** Physics-bound continuous evaluation (halfcheetah) and the BPTT meta-gradient script: neither was in the optimisation scope. The opt-in P5 `chunked` solver is the measured lever for physics.
 - **GPU unmeasured.** These are CPU numbers. On the T4 the launch-bound regime favours the kernel-count reductions (2.5–3.5x fewer kernels/step); still unmeasured (§6 checklist).
 - **Hygiene.** The real `artifacts/contbptt_final.pkl` is unchanged (md5 00758637…); `cont_bptt` wrote to scratch copies.
+
+**§33 addendum: verification of the CE record (3a8e4a4, run after the §34 timing on a quiet box).**
+- `check_cma_bitwise` with defaults: sha **f7e45a77**, hist −1.0617 / −1.0527 / −1.0268. This is bitwise unchanged; the default path does not write a record.
+- `ND_CE_PLAN=1 ND_CE_ALPHA=1` check_cma_bitwise:
+  - The hist is identical to §25: −1.0396 / −1.0580 / −1.0704. The search is unchanged.
+  - `rule` and `best_rule` both carry `{_ce_plan: True, _ce_slots: 64, _ce_theta: 0.9, _ce_h: 0, _ce_sweeps: 20, _ce_alpha0: 1.0}`.
+  - The leaf sha moves from 9ae9fe07 to 515d55cb only because those record leaves are hashed.
+- Deployment equivalence (`suite.run_bench_seeds`, Catch-bsuite, v11exp, 2 seeds, K100, exact path):
+
+| Artifact and flag | Curve hash | `CE_PLAN` after |
+|---|---|---|
+| v11exp + record, no flag | **046b4b81** | True (auto) |
+| plain v11exp, `ND_CE_PLAN=1` | **046b4b81** | True |
+| plain v11exp, no flag | e8b861a9 | False |
+
+  So the record reproduces the flag bitwise end to end, and without either CE stays off.
+- `bench/check_ce_auto.py`: 22/22 PASS.
