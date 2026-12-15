@@ -43,8 +43,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       term_norm=None, term_reliability=False, reliability_default=0.5,
                       adv_scale_invariant=False,
                       train_scen_per_group=None, train_inner_steps=None,
-                      sh_schedule=None, sh_chunk=None, guard_every=1, eval_hook=None):
+                      sh_schedule=None, sh_chunk=None, guard_every=1, eval_hook=None,
+                      group_agg=None, group_agg_temp=1.0):
   # Objective-correctness flags (defaults reproduce the legacy objective bitwise):
+  #   group_agg: None (weighted mean of the standardized terms) | "softmin" |
+  #     "min" -- non-compensatory per-candidate aggregation of the term_norm
+  #     scores in the population fitness (R29: under a uniform z-mean, four
+  #     improving groups outvote a degrading hidim).  softmin =
+  #     -T*log(sum_g w_g exp(-z_g/T)), T = group_agg_temp (T->inf: weighted
+  #     mean; T->0: min over groups with w_g > 0).  Requires term_norm.  The
+  #     single-candidate center/elite val_combine stays the weighted mean.
   #   late_mode: "legacy" keeps the strict late-min term, which is the NaN fill
   #     constant whenever validation_stride > 1 (see objective.curve_fitness);
   #     "min" / "softmin" / "drawdown" compute it over validated points only.
@@ -153,12 +161,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   _call_args = dict(locals())  # before any local binding: call arguments only
   assert late_mode in objective.LATE_MODES, late_mode
   assert agent_init in ("fixed", "per_scenario"), agent_init
+  assert group_agg in objective.GROUP_AGGS, group_agg
+  assert group_agg is None or term_norm, "group_agg needs term_norm (aggregates standardized terms)"
   per_scen_init = agent_init == "per_scenario"
   _flag_defaults = dict(late_mode="legacy", family_rotation=False, agent_init="fixed", term_norm=None,
-                        term_reliability=False, adv_scale_invariant=False)
+                        term_reliability=False, adv_scale_invariant=False, group_agg=None)
   _flag_values = dict(late_mode=late_mode, family_rotation=family_rotation, agent_init=agent_init,
-                      term_norm=term_norm, term_reliability=term_reliability, adv_scale_invariant=adv_scale_invariant)
+                      term_norm=term_norm, term_reliability=term_reliability, adv_scale_invariant=adv_scale_invariant,
+                      group_agg=group_agg)
   objective_flags = ({k: v for k, v in _flag_values.items()} | dict(late_points=late_points, late_temp=late_temp)
+                     | (dict(group_agg_temp=group_agg_temp) if group_agg is not None else {})
                      if _flag_values != _flag_defaults else None)
   from nanodisco import compilecache as _cc
   _cc.enable_if_unset()  # waves recompile ~16 large programs per phase/restart
@@ -799,6 +811,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       w = objective.reliability_weights(w, last_rel[0], default=reliability_default)
     if term_norm:
       pg = objective.standardize_terms(pg, term_norm)
+    if group_agg is not None:
+      return objective.aggregate_terms(pg, w, group_agg, group_agg_temp)
     return combine(pg, w)
 
   def val_combine(fg, w):

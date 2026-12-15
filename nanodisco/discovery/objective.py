@@ -87,6 +87,27 @@ def standardize_terms(per_term, mode):
   raise ValueError(mode)
 
 
+GROUP_AGGS = (None, "softmin", "min")
+
+
+def aggregate_terms(z, w, mode, temp=1.0):
+  """Non-compensatory per-candidate aggregation of standardized terms z (nterms, pop)
+  with weights w (nterms,): "softmin" = -T*log(sum_g w_g exp(-z_g/T)) (w normalized;
+  T->inf gives the weighted mean, T->0 the min over w_g > 0); "min" = min over w_g > 0."""
+  z = np.asarray(z, dtype=np.float64)
+  w = np.asarray(w, dtype=np.float64).reshape((-1,) + (1,) * (z.ndim - 1))
+  w = w / np.sum(w)
+  if mode == "min":
+    return np.min(np.where(w > 0, z, np.inf), axis=0)
+  if mode == "softmin":
+    t = float(temp)
+    a = -z / t
+    m = np.max(np.where(w > 0, a, -np.inf), axis=0)
+    e = np.exp(np.where(w > 0, a - m, -np.inf))  # zero-weight terms contribute exactly 0
+    return -t * (m + np.log(np.sum(w * e, axis=0)))
+  raise ValueError(mode)
+
+
 def term_reliability(per_scen):
   """Reliability of the member ranking from a (pop, scen) replicate matrix.
 

@@ -553,3 +553,30 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 **Speed.** 1.0x by default. P2/SH allocation was 0.90x and catch averaging 0.85x in M1 (§3.7), so neither should be switched on. The value here is D1: proxy selection validity rises from ≈0 to 0.34.
 
 **Production.** Turning on the combo, or `include_catch=false`, is the owner's decision.
+
+## 28. Opt-in non-compensatory group aggregator (`group_agg`, R29 follow-up); defaults exact
+**Why.** R29 showed the search proxy *sees* the hidim loss. The uniform z-mean across groups then lets four improving groups outvote it, so hidim regresses at every σ: +4/+9/+15%.
+
+**What changed.** `cma_refine_groups(group_agg="softmin"|"min", group_agg_temp=T)`, implemented by `objective.aggregate_terms`:
+- softmin: per candidate, `−T·log Σ_g w_g·exp(−z_g/T)` over the `term_norm`-standardised terms.
+- T → ∞ gives the weighted mean; T → 0 gives the min over groups with w_g > 0.
+- Applied in `norm_combine`, so it covers the default path and the SH segment path. Adversarial and reliability weights become the w_g.
+- Requires `term_norm`; asserted.
+- The single-candidate center/elite `val_combine` stays the weighted mean.
+- Recorded in S3-2 objective flags. It is passed through by the round11 `NANODISCO_FIDELITY` JSON.
+
+**Unit checks.**
+- softmin at T = 1e3 equals the mean (max diff 1.3e-3); at T = 1e-3 it equals the min (diff T·log n).
+- Zero-weight groups are excluded exactly. A NaN from 0·inf was found and fixed before commit.
+- The R29 trade-off case: candidate A scores +0.5 on four groups and −1.5 on hidim; candidate B scores 0 everywhere.
+  - The mean picks A: 0.10 vs 0.
+  - Softmin picks B at every T tested: A scores −0.73 / −0.32 / −0.09 at T = 0.5 / 1 / 2.
+
+**Regression checks.**
+- Defaults: CMA sha f7e45a77; `tiny_wave` defaults d88a3b87 and P1b combo dd39b24e, both unchanged.
+- combo + softmin (T = 1) gives c6925de2; combo + min gives a90a73a6. Both finite and both select differently.
+- `group_agg` without `term_norm` raises.
+
+**Not yet measured.** Whether it protects hidim and held-out transfer. The next experiment is the R29 harness at σ = 0.15 comparing uniform, adversarial, softmin (T ∈ {0.5, 1}) and min. Score it on the hidim Δ and the held-out s24a6 Δ.
+
+**Speed.** 1.0x; host-side numpy.
