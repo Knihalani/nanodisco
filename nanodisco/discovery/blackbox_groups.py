@@ -32,7 +32,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       time_limit=None, out_path=None, log=True, seed=0,
                       adversarial=False, adv_eta=1.0, qrefine_subspace_dim=0,
                       core_subspace_dim=0, core_scale=0.3, pixel_envs=(), pixel_inner_steps=60,
-                      families=None, train_keys=None, core_keys_subset=None):
+                      families=None, train_keys=None, core_keys_subset=None, trace=None,
+                      exact_engine=True, batch_val_evals=False):
   # adversarial: instead of uniform averaging across groups/families, weight
   # each group's fitness contribution inversely to the current rule's
   # validation performance on it (EMA-tracked, softmax temperature adv_eta).
@@ -40,6 +41,31 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   # a curriculum generated adversarially by the rule's own failures.  Group
   # fitnesses are already separate jit calls, so weighting happens host-side
   # with no extra compilation.
+  #
+  # exact_engine (fast generation engine, default on).  NOT bitwise in general:
+  # its programs read the base rule/agents/memory/projections as runtime
+  # arguments, so values the original programs saw as compile-time constants
+  # (untrained HEAD_KEYS when train_keys is a subset; core0/Pc with
+  # core_subspace_dim) are no longer constant-folded.  That is a rounding-level
+  # change (popfits ~1e-7..1e-4 relative on 2-generation train_keys-subset
+  # runs).  With train_keys=None and no core subspace the trajectory is bitwise
+  # identical to the pre-engine code.  exact_engine=False is the legacy path
+  # (closed-over constants, trainables-only head vector, no reuse, one host sync
+  # per term) and reproduces pre-engine runs bitwise in every configuration.
+  #  - the adversarial weights reuse the previous generation's center
+  #    validation eval of the same mean instead of recomputing it;
+  #  - programs are compile-cache-stable across phases/waves/seeds: the base
+  #    rule, group agents, inner memory and subspace projections are jit
+  #    ARGUMENTS (captured constants <=1KB are otherwise embedded in the HLO,
+  #    so every new artifact/seed missed the persistent cache), and the head
+  #    vector the programs see is a fixed superset (all HEAD_KEYS of the base
+  #    rule + this phase's trainables) whose untrained entries are filled
+  #    host-side with base values, so phases with different train_keys share
+  #    programs.  CMA itself still runs in the D-dim trainable space;
+  #  - per-group programs are dispatched asynchronously and fetched with one
+  #    host sync per evaluation instead of one per group.
+  # batch_val_evals (rounding-level change, default off): evaluate center and
+  # elite on the validation set as one 2-member population call per group.
   B = batch
   HID = hidden
   K = inner_steps
@@ -85,8 +111,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     P = jnp.array(P)
     init_heads["qrefine_z"] = jnp.zeros((qrefine_subspace_dim,), dtype=jnp.float32)
 
-    def qrecon(z):
-      w = jnp.reshape(P @ z, (in_dim, out_dim))
+    def qrecon(z, c):
+      w = jnp.reshape(c["P"] @ z, (in_dim, out_dim))
       return {"w": w, "b": jnp.zeros((out_dim,), dtype=jnp.float32)}
   # Optional random-subspace search over the CORE rule substrate.  The
   # bootstrap trains the substrate for statistic exposure, not regret — the
@@ -118,37 +144,71 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     core_flat0j = jnp.array(core_flat0, dtype=jnp.float32)
     init_heads["core_z"] = jnp.zeros((core_subspace_dim,), dtype=jnp.float32)
 
-    def core_recon(z):
-      return core_unflat(core_flat0j + Pc @ z)
+    def core_recon(z, c):
+      return core_unflat(c["core0"] + c["Pc"] @ z)
   flat0, unflat = ravel_pytree(init_heads)
   D = int(flat0.size)
+  # Program-side head vector: superset layout; act_idx maps the D trainables in.
+  sup_heads = ({k: base_rule[k] for k in HEAD_KEYS if k in base_rule} | init_heads) if exact_engine else init_heads
+  sup0, sup_unflat = ravel_pytree(sup_heads)
+  sup_pos = sup_unflat(jnp.arange(sup0.size, dtype=jnp.float32))
+  act_idx = np.asarray(ravel_pytree({k: sup_pos[k] for k in init_heads})[0]).astype(np.int64)
+  sup0 = np.asarray(sup0, dtype=np.float32)
+
+  def head_in(v):
+    # (..., D) float64 CMA vector(s) -> (..., Dsup) float32 program input.
+    v32 = np.asarray(v, dtype=np.float32)
+    out = np.broadcast_to(sup0, v32.shape[:-1] + sup0.shape).copy()
+    out[..., act_idx] = v32
+    return jnp.asarray(out)
+
+  # Run-specific values the programs read: jit arguments with exact_engine,
+  # closed-over compile-time constants otherwise (see _program).
+  _static = (bool, int, float, str, type(None))
+  base_static = {k: v for k, v in base_rule.items() if isinstance(v, _static)}
+  consts = {"rule": {k: v for k, v in base_rule.items() if not isinstance(v, _static)},
+            "rm": rule_impl.initial_memory(12, B, **memconfig)}
+  if qrecon is not None:
+    consts["P"] = P
+  if core_recon is not None:
+    consts["Pc"] = Pc; consts["core0"] = core_flat0j
 
   def expand_pi_scale(g):
     return jnp.concatenate([jnp.full((n,), g[i], dtype=jnp.float32) for i, n in enumerate(pi_scale_pieces)])
 
-  def with_head(v):
-    hd = unflat(jnp.array(v, dtype=jnp.float32))
+  def with_head(v, c):
+    # v: program-side (superset) head vector; c: consts pytree.
+    hd = sup_unflat(jnp.asarray(v, dtype=jnp.float32))
     pg = hd.pop("pi_scale_group"); kg = hd.pop("key_scale_group")
     extra = {}
     if qrecon is not None:
-      extra["qrefine"] = qrecon(hd.pop("qrefine_z"))
+      extra["qrefine"] = qrecon(hd.pop("qrefine_z"), c)
     if core_recon is not None:
-      extra = extra | core_recon(hd.pop("core_z"))
-    return base_rule | hd | extra | {
+      extra = extra | core_recon(hd.pop("core_z"), c)
+    return c["rule"] | base_static | hd | extra | {
       "pi_in_scale": expand_pi_scale(pg),
       "key_in_scale": jnp.concatenate([jnp.full((key_scale_width,), kg[i], dtype=jnp.float32) for i in range(key_scale_groups)])}
 
   agents = {g["name"]: init_agent_for_group(g, seed=100 + seed, hidden=hidden, obs_dim=obs_dim + 1)
             for g in groups}
 
+  def _program(f, agent):
+    # f(headv, c, agent, *data).  exact_engine: consts and agent are jit
+    # arguments (persistent-cache-stable programs).  Legacy: they are closed
+    # over, i.e. compile-time constants exactly as in the pre-engine code; the
+    # returned callable keeps the same signature and ignores the passed c/agent.
+    if exact_engine:
+      return jax.jit(f)
+    jf = jax.jit(lambda h, *data: f(h, consts, agent, *data))
+    return lambda h, c, a, *data: jf(h, *data)
+
   def make_group_fitness(gcfg):
     S, A, H = gcfg["num_states"], gcfg["num_actions"], gcfg["horizon"]
     T = H
-    ap = agents[gcfg["name"]]
-    rm = rule_impl.initial_memory(12, B, **memconfig)
 
-    def one_fitness(headv, arrays, qtab, vtab, init_obs, rngs):
-      rp = with_head(headv)
+    def one_fitness(headv, c, ap, arrays, qtab, vtab, init_obs, rngs):
+      rp = with_head(headv, c)
+      rm = c["rm"]
       es, obs = init_obs
       h0 = compact_agent.initial_state(B, HID)
       os0 = Adam.init(ap)
@@ -173,26 +233,29 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       latemin = jnp.min(jnp.where(finite, late, -1.0))
       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
 
-    def fitness(headv, env, qtab, vtab, init_obs, rngs):
-      return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
+    def fitness(headv, c, ap, env, qtab, vtab, init_obs, rngs):
+      return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, c, ap, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
 
-    def popfitness(headvs, env, qtab, vtab, init_obs, rngs):
-      return jax.vmap(lambda hh: fitness(hh, env, qtab, vtab, init_obs, rngs))(headvs)
-    return jax.jit(popfitness), jax.jit(fitness), T
+    def popfitness(headvs, c, ap, env, qtab, vtab, init_obs, rngs):
+      return jax.vmap(lambda hh: fitness(hh, c, ap, env, qtab, vtab, init_obs, rngs))(headvs)
+    ap = agents[gcfg["name"]]
+    return _program(popfitness, ap), _program(fitness, ap), T
 
   group_fns = {g["name"]: make_group_fitness(g) for g in groups}
 
   catch_fns = None
+  catch_agent = None
   if include_catch:
     from nanodisco import catch as catch_mod
     CA = 3
     CATCH_K = 80
     cap = compact_agent.init_params(jax.random.PRNGKey(300 + seed), 64, CA, hidden=64,
                                     latent=8, rank=8, torso=(64,), key_dim=32, key_mode=3)
-    crm = rule_impl.initial_memory(12, batch, **memconfig)
+    catch_agent = cap
 
-    def catch_one(headv, init_esobs, rngs):
-      rp = with_head(headv)
+    def catch_one(headv, c, cap, init_esobs, rngs):
+      rp = with_head(headv, c)
+      crm = c["rm"]
       env = catch_mod.init(batch, 8, 8)
       es, obs = init_esobs
       h0 = compact_agent.initial_state(batch, 64)
@@ -229,13 +292,13 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       latemin = jnp.min(jnp.where(finite, late, -1.0))
       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
 
-    def catch_popfitness(headvs, init_esobs, rngs):
-      return jax.vmap(lambda hh: catch_one(hh, init_esobs, rngs))(headvs)
+    def catch_popfitness(headvs, c, cap, init_esobs, rngs):
+      return jax.vmap(lambda hh: catch_one(hh, c, cap, init_esobs, rngs))(headvs)
 
-    def catch_fitness(headv, init_esobs, rngs):
-      return catch_one(headv, init_esobs, rngs)
+    def catch_fitness(headv, c, cap, init_esobs, rngs):
+      return catch_one(headv, c, cap, init_esobs, rngs)
 
-    catch_fns = (jax.jit(catch_popfitness), jax.jit(catch_fitness))
+    catch_fns = (_program(catch_popfitness, cap), _program(catch_fitness, cap))
 
     def make_catch_inputs(sd):
       env1 = {"batch_size": batch, "rows": 8, "cols": 8, "num_actions": CA}
@@ -247,6 +310,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
 
   pixel_fns = {}
+  pixel_agents = {}
   pixel_inputs_fn = {}
   if pixel_envs:
     from nanodisco import pixelenvs
@@ -266,13 +330,13 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       podim = penv["obs_dim"]
       pap = compact_agent.init_params(jax.random.PRNGKey(400 + seed + len(pname)), podim, PA,
                                       hidden=64, latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3)
-      prm = rule_impl.initial_memory(12, batch, **memconfig)
       peval_env = pixelenvs.make_env(pname.split("#")[0], batch, 20)
       r0, rt = PIXREF.get(pname.split("#")[0], (0.0, 0.05))
 
-      def make_pixel_one(penv=penv, pap=pap, prm=prm, PA=PA, peval_env=peval_env, r0=r0, rt=rt):
-        def pixel_one(headv, init_carryobs, rngs):
-          rp = with_head(headv)
+      def make_pixel_one(penv=penv, PA=PA, peval_env=peval_env, r0=r0, rt=rt):
+        def pixel_one(headv, c, pap, init_carryobs, rngs):
+          rp = with_head(headv, c)
+          prm = c["rm"]
           carry, obs = init_carryobs
           h0 = compact_agent.initial_state(batch, 64)
           os0 = Adam.init(pap)
@@ -296,9 +360,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
         return pixel_one
       one = make_pixel_one()
 
-      def pixel_popfitness(headvs, init_carryobs, rngs, one=one):
-        return jax.vmap(lambda hh: one(hh, init_carryobs, rngs))(headvs)
-      pixel_fns[pname] = (jax.jit(pixel_popfitness), jax.jit(one))
+      def pixel_popfitness(headvs, c, pap, init_carryobs, rngs, one=one):
+        return jax.vmap(lambda hh: one(hh, c, pap, init_carryobs, rngs))(headvs)
+      pixel_fns[pname] = (_program(pixel_popfitness, pap), _program(one, pap))
+      pixel_agents[pname] = pap
 
       def make_pin(sd, penv=penv, psteps=int(pixel_inner_steps.get(pname.split("#")[0], 120)) if isinstance(pixel_inner_steps, dict) else int(pixel_inner_steps)):
         keys = jax.random.split(jax.random.PRNGKey(sd), 1)[0]
@@ -344,29 +409,25 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
   group_names = [g["name"] for g in groups]
 
-  def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None):
+  def _eval_terms(which, headv, envs, catch_inputs, pixel_inputs):
+    # which: 0 = population program, 1 = single-member program.  With
+    # exact_engine all terms are dispatched before the single host fetch.
+    sync = (lambda a: a) if exact_engine else jax.device_get
     out = []
     for g in groups:
-      popfit, _, T = group_fns[g["name"]]
-      out.append(np.array(popfit(headvs, *envs[g["name"]])))
+      out.append(sync(group_fns[g["name"]][which](headv, consts, agents[g["name"]], *envs[g["name"]])))
     if include_catch and catch_inputs is not None:
-      out.append(np.array(catch_fns[0](headvs, *catch_inputs)))
+      out.append(sync(catch_fns[which](headv, consts, catch_agent, *catch_inputs)))
     if pixel_envs and pixel_inputs is not None:
       for pname in pixel_envs:
-        out.append(np.array(pixel_fns[pname][0](headvs, *pixel_inputs[pname])))
-    return np.stack(out, axis=0)  # (nterms, pop)
+        out.append(sync(pixel_fns[pname][which](headv, consts, pixel_agents[pname], *pixel_inputs[pname])))
+    return jax.device_get(out)
+
+  def popfitness_by_group(headvs, envs, catch_inputs=None, pixel_inputs=None):
+    return np.stack([np.array(o) for o in _eval_terms(0, headvs, envs, catch_inputs, pixel_inputs)], axis=0)  # (nterms, pop)
 
   def fitness_by_group(headv, envs, catch_inputs=None, pixel_inputs=None):
-    out = []
-    for g in groups:
-      _, fit, T = group_fns[g["name"]]
-      out.append(float(fit(headv, *envs[g["name"]])))
-    if include_catch and catch_inputs is not None:
-      out.append(float(catch_fns[1](headv, *catch_inputs)))
-    if pixel_envs and pixel_inputs is not None:
-      for pname in pixel_envs:
-        out.append(float(pixel_fns[pname][1](headv, *pixel_inputs[pname])))
-    return np.array(out)
+    return np.array([float(o) for o in _eval_terms(1, headv, envs, catch_inputs, pixel_inputs)])
 
   adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
   adv_initialized = False
@@ -416,6 +477,12 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       w = np.full(nterms, 1.0 / nterms)
     return jnp.array(combine(pg, w), dtype=jnp.float32)
 
+  def val_pair_by_group(a, b):
+    # center/elite validation evals as one 2-member population call per term.
+    pg = popfitness_by_group(head_in(np.stack([a, b])), val_envs,
+                             catch_val_inputs if include_catch else None, pixel_val_inputs)
+    return np.array([float(v) for v in pg[:, 0]]), np.array([float(v) for v in pg[:, 1]])
+
   def full_fitness(headv, envs, catch_inputs=None, w=None, pixel_inputs=None):
     fg = fitness_by_group(headv, envs, catch_inputs, pixel_inputs)
     if w is None:
@@ -433,18 +500,24 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   chiN = np.sqrt(D) * (1.0 - 1.0 / (4.0 * D) + 1.0 / (21.0 * D ** 2))
   pc = np.zeros(D); ps = np.zeros(D); rng = np.random.default_rng(123 + seed)
   best = -1e9; bestmean = mean.copy(); hist = []; t0 = time.time()
+  center_fg = None
   if log or adversarial:
     if log:
       print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
             "scen/group", scen_per_group, flush=True)
-    initv, init_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+    if batch_val_evals:
+      init_fg = val_pair_by_group(mean, mean)[0]
+      initv = float(combine(init_fg, np.full(nterms, 1.0 / nterms)))
+    else:
+      initv, init_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+    center_fg = init_fg  # per-term val fitness of the current mean (E1 reuse)
     if log:
       print("initial", initv, flush=True)
     if adversarial:
       adv_ema = init_fg.copy(); adv_initialized = True
 
   def snapshot():
-    return {"rule": jax.device_get(with_head(mean)), "best_rule": jax.device_get(with_head(bestmean)),
+    return {"rule": jax.device_get(with_head(head_in(mean), consts)), "best_rule": jax.device_get(with_head(head_in(bestmean), consts)),
             "initial_rule": jax.device_get(base_rule), "agents": jax.device_get(agents),
             "config": dict(B=B, K=K, HID=HID, groups=[g["name"] for g in groups]),
             "memconfig": dict(memconfig)}
@@ -456,8 +529,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     z = rng.standard_normal((pop, D)); y = z @ (eigvecs * Dhalf).T
     x = mean + sigma * y
     gen_envs = build_gen_envs(gen)
-    w = adv_weights(fitness_by_group(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)) if adversarial else None
-    fits = np.array(full_popfitness(jnp.array(x, dtype=jnp.float32), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
+    if adversarial:
+      # center_fg is the val eval of exactly this mean (initial or previous center)
+      if not (exact_engine and center_fg is not None):
+        center_fg = fitness_by_group(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+      w = adv_weights(center_fg)
+    else:
+      w = None
+    fits = np.array(full_popfitness(head_in(x), gen_envs, gen_catch_inputs(gen) if include_catch else None, w=w, pixel_inputs=gen_pixel_inputs(gen)))
     order = np.argsort(fits)[::-1]; sel = order[:mu]
     yw = np.sum(weights[:, None] * y[sel], axis=0)
     mean = mean + sigma * yw
@@ -468,13 +547,21 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     artmp = y[sel]
     C = (1.0 - c1 - cmu * np.sum(weights)) * C + c1 * np.outer(pc, pc) + cmu * (artmp.T @ (weights[:, None] * artmp))
     sigma *= np.exp((cs / ds) * (np.linalg.norm(ps) / chiN - 1.0)); sigma = float(np.clip(sigma, 1e-3, 1.0))
-    center, center_fg = full_fitness(jnp.array(mean, dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+    if batch_val_evals:
+      center_fg, elite_fg = val_pair_by_group(mean, x[order[0]])
+      wu = np.full(nterms, 1.0 / nterms)
+      center, elite = float(combine(center_fg, wu)), float(combine(elite_fg, wu))
+    else:
+      center, center_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+      elite, _ = full_fitness(head_in(x[order[0]]), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
     hist.append(center)
-    elite, _ = full_fitness(jnp.array(x[order[0]], dtype=jnp.float32), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
     if elite > best:
       best = elite; bestmean = x[order[0]].copy()
     if center > best:
       best = center; bestmean = mean.copy()
+    if trace is not None:
+      trace.append({"mean": mean.copy(), "sigma": sigma, "fits": np.array(fits), "w": None if w is None else np.array(w),
+                    "center": center, "center_fg": np.array(center_fg), "elite": elite, "t": time.time() - t0})
     if log and gen in (0, 1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200):
       print(gen, "center", round(center, 4), "eliteval", round(elite, 4),
             "trainmax", round(float(fits[order[0]]), 4),

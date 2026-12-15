@@ -78,8 +78,14 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
                hidden=64, inner_steps=50, scen=8, pop=32, iters=160,
                mixed=False, pi_scale_pieces=None, key_scale_groups=4, key_scale_width=16,
                y_cost=0.0, z_cost=0.0, strict=True,
-               time_limit=None, out_path=None, log=True):
-  """CMA-ES refinement of the rule head.  Returns (result_dict, history)."""
+               time_limit=None, out_path=None, log=True, exact_engine=True):
+  """CMA-ES refinement of the rule head.  Returns (result_dict, history).
+
+  exact_engine=True passes the base rule/agent/memory as jit arguments
+  (cache-stable programs); values the original programs saw as compile-time
+  constants are then not constant-folded, a rounding-level change in general.
+  exact_engine=False closes over them as before and is bitwise to the
+  pre-engine code."""
   B, T, S, A, H, HID, K = batch, horizon, num_states, num_actions, horizon, hidden, inner_steps
   rm = rule_impl.initial_memory(12, B, **memconfig)
 
@@ -105,15 +111,24 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
   def expand_pi_scale(g):
     return jnp.concatenate([jnp.full((n,), g[i], dtype=jnp.float32) for i, n in enumerate(pi_scale_pieces)])
 
-  def with_head(v):
+  # Run-specific arrays (base rule, agent, inner memory) are jit ARGUMENTS, not
+  # captured constants, so the compiled programs are persistent-cache-stable
+  # across artifacts/runs (small captured constants are embedded in the HLO).
+  _static = (bool, int, float, str, type(None))
+  base_static = {k: v for k, v in base_rule.items() if isinstance(v, _static)}
+  consts = {"rule": {k: v for k, v in base_rule.items() if not isinstance(v, _static)},
+            "ap": agent_params, "rm": rm}
+
+  def with_head(v, c=consts):
     hd = unflat(jnp.array(v, dtype=jnp.float32))
     pg = hd.pop("pi_scale_group"); kg = hd.pop("key_scale_group")
-    return base_rule | hd | {
+    return c["rule"] | base_static | hd | {
       "pi_in_scale": expand_pi_scale(pg),
       "key_in_scale": jnp.concatenate([jnp.full((key_scale_width,), kg[i], dtype=jnp.float32) for i in range(key_scale_groups)])}
 
-  def one_fitness(headv, arrays, qtab, vtab, init_obs, rngs):
-    rp = with_head(headv)
+  def one_fitness(headv, c, arrays, qtab, vtab, init_obs, rngs):
+    rp = with_head(headv, c)
+    agent_params, rm = c["ap"], c["rm"]
     es, obs = init_obs
     h0 = compact_agent.initial_state(B, HID)
     os0 = Adam.init(agent_params)
@@ -144,12 +159,22 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
       return 0.25 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.40 * latemin
     return 0.45 * jnp.nanmean(vals) + 0.35 * jnp.nanmean(vals[-25:]) + 0.20 * vals[-1]
 
-  def fitness(headv, env, qtab, vtab, init_obs, rngs):
-    return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
+  def fitness_c(headv, c, env, qtab, vtab, init_obs, rngs):
+    return jnp.mean(jax.vmap(lambda e, q, v, x, r: one_fitness(headv, c, e, q, v, x, r))(env, qtab, vtab, init_obs, rngs))
 
-  def popfitness(headvs, env, qtab, vtab, init_obs, rngs):
-    return jax.vmap(lambda h: fitness(h, env, qtab, vtab, init_obs, rngs))(headvs)
-  popfitness = jax.jit(popfitness); fitness = jax.jit(fitness)
+  def popfitness_c(headvs, c, env, qtab, vtab, init_obs, rngs):
+    return jax.vmap(lambda h: fitness_c(h, c, env, qtab, vtab, init_obs, rngs))(headvs)
+  if exact_engine:
+    _popfitness, _fitness = jax.jit(popfitness_c), jax.jit(fitness_c)
+
+    def popfitness(headvs, *data):
+      return _popfitness(headvs, consts, *data)
+
+    def fitness(headv, *data):
+      return _fitness(headv, consts, *data)
+  else:  # legacy: consts closed over (compile-time constants), as pre-engine
+    popfitness = jax.jit(lambda headvs, *data: popfitness_c(headvs, consts, *data))
+    fitness = jax.jit(lambda headv, *data: fitness_c(headv, consts, *data))
 
   def make_rngs(seed):
     return jax.random.split(jax.random.PRNGKey(seed), (scen, K, T))
