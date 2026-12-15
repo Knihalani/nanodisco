@@ -65,7 +65,7 @@ def main():
     if "opt_reward" not in e:
       e = dict(e)
       e["opt_reward"] = 0.0  # objective becomes negative reward: maximize validation reward
-    objectives.append((k, jax.jit(jax.value_and_grad(make_meta_objective(e, batch, inner_steps, 1e-3)))))
+    objectives.append((k, jax.jit(jax.value_and_grad(make_meta_objective(e, batch, inner_steps, float(os.environ.get("META_INNER_LR", "1e-2")))))))
 
   opt = Adam.init(base_rule)
   rparams = base_rule
