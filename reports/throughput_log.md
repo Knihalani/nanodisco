@@ -600,3 +600,15 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 - `term_norm="none"`: hist identical to defaults. `term_norm="Z"`: AssertionError at start.
 - `guard_every=3, iters=3, save_cma_state`: the warning is printed.
 - round11 smoke with FIDELITY `seed`/`time_limit` overrides, tiny sizes, output to scratch: DONE, and the real checkpoint was not touched.
+
+## 30. `sigma0` kwarg for groups CMA (D7 enabler); default exact
+**What changed.**
+- `cma_refine_groups(sigma0=0.08)` replaces the hard-coded initial step size.
+- S4-0's diag `sigma_null` now uses `sigma0`; it previously assumed 0.08, a caveat in §23.
+- R29 recommends σ0 = 0.15 paired with a hidim-protecting `group_agg` or gate. Before this change, production code could not set it.
+
+**Checks.**
+- Default: CMA sha f7e45a77.
+- `sigma0=0.15` with `tiny_wave`: finite, sha 35572e00.
+
+**Speed.** 1.0x.

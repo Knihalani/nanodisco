@@ -44,8 +44,10 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       adv_scale_invariant=False,
                       train_scen_per_group=None, train_inner_steps=None,
                       sh_schedule=None, sh_chunk=None, guard_every=1, eval_hook=None,
-                      group_agg=None, group_agg_temp=1.0):
+                      group_agg=None, group_agg_temp=1.0, sigma0=0.08):
   # Objective-correctness flags (defaults reproduce the legacy objective bitwise):
+  #   sigma0: initial CMA step size (0.08 = legacy; R29 recommends 0.15 together
+  #     with a hidim-protecting group_agg / gate).
   #   group_agg: None (weighted mean of the standardized terms) | "softmin" |
   #     "min" -- non-compensatory per-candidate aggregation of the term_norm
   #     scores in the population fitness (R29: under a uniform z-mean, four
@@ -986,7 +988,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       "gen_catch_inputs": gen_catch_inputs if include_catch else None,
                       "catch_val_inputs": catch_val_inputs if include_catch else None})
 
-  mean = np.array(flat0, dtype=np.float64); sigma = 0.08; C = np.eye(D)
+  mean = np.array(flat0, dtype=np.float64); sigma = float(sigma0); C = np.eye(D)
   mu = pop // 4
   weights = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1)); weights = weights / np.sum(weights)
   mueff = 1.0 / np.sum(weights ** 2)
@@ -1123,7 +1125,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     ga, gb = _ridge(Y[0::2], F[0::2]), _ridge(Y[1::2], F[1::2])
     # null CSA: E||ps|| under random selection from ps=0 at gen 0 ~ chiN*sqrt(1-(1-cs)^(2(g+1)))
     k = np.arange(gen + 1)
-    lsn = np.log(0.08) + np.sum((cs / ds) * (np.sqrt(1.0 - (1.0 - cs) ** (2 * (k + 1))) - 1.0))
+    lsn = np.log(float(sigma0)) + np.sum((cs / ds) * (np.sqrt(1.0 - (1.0 - cs) ** (2 * (k + 1))) - 1.0))
     ps_null1 = np.sqrt((1.0 - cs) ** 2 * float(ps_prev @ ps_prev) + cs * (2.0 - cs) * D)
     rotate = gen // rotate_every
     row = {"gen": gen, "rotate": rotate, "seed": seed,
