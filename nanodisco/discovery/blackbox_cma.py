@@ -36,10 +36,7 @@ def make_envbatch(seed, batch, num_states, num_actions, horizon, obs_dim, scen, 
       if mixed:
         tr = np.array(e["transition"])
         oh = np.zeros((batch, num_states, num_actions, num_states), dtype=np.float32)
-        for b in range(batch):
-          for st in range(num_states):
-            for a in range(num_actions):
-              oh[b, st, a, tr[b, st, a]] = 1.0
+        np.put_along_axis(oh, tr.reshape(batch, num_states, num_actions, 1).astype(np.int64), 1.0, axis=-1)
         e["transition"] = None
         e["transition_probs"] = jnp.array(oh)
     elif kind == 1:
@@ -62,8 +59,9 @@ def make_envbatch(seed, batch, num_states, num_actions, horizon, obs_dim, scen, 
               "reward_noise": jnp.array([e["reward_noise"] for e in env_list], dtype=jnp.float32)}
   else:
     arrays = {k: jnp.stack([e[k] for e in env_list]) for k in ("transition", "reward", "embed")}
-  qtab = jnp.stack([jnp.array(mdps.q_tables(e)[0]) for e in env_list])
-  vtab = jnp.stack([jnp.array(mdps.q_tables(e)[1]) for e in env_list])
+  qv = [mdps.q_tables(e) for e in env_list]  # once per env (was computed twice)
+  qtab = jnp.stack([jnp.array(q) for q, _ in qv])
+  vtab = jnp.stack([jnp.array(v) for _, v in qv])
   return arrays, qtab, vtab, env_list
 
 

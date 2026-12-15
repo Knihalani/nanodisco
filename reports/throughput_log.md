@@ -289,3 +289,14 @@ INT/PERF's quiet-round numbers for the same stack were +8.3% discrete and +8.3% 
 | cache off | 69 s |
 
 The box was shared with a concurrent fingerprint run, so treat absolute times as approximate. LL3 measured restart 158 → 47 s at its production-like config. With §12's P1a cache-stable programs, phase-2 compile drops a further −70%. Effect on waves: restarts, phase changes and new train_keys reuse compiled programs instead of recompiling about 16 large programs.
+
+## 14. Vectorized env construction (LL3 PATCH3) + tooling determinism check
+**Change.** `make_group_batch` and `make_envbatch` build one-hot transition tensors with `np.put_along_axis` instead of a B·S·A Python loop. `make_envbatch` also calls `q_tables` once per env; it used to be called twice. Class: exact.
+
+**Verification.**
+- A unit check of the one-hot helper against the old loop: byte-identical at (4,16,4), (24,12,2) and (8,160,8).
+- `bench/fingerprint.py --parts groups,cma`: bitwise vs the pre-patch tree.
+- `bench/check_cma_bitwise.py`: sha f7e45a77…, hist unchanged.
+- Determinism of the tooling (§12): `bench/fingerprint.py`, all 8 parts, run twice in separate processes. Result: 8/8 bitwise.
+
+**Measured, CPU.** Building 3 rotations × 7 groups (scen 6, B24, production shape) takes 2.41 s on base 8ef2c68 and 2.04 s here (**1.18x**). This is host time per env rotation in groups CMA, so it is small next to generation time. LL3 measured 1.37 → 1.25 s per rotation.
