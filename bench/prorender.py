@@ -10,7 +10,7 @@ def make_renderer(sys, width=640, height=480):
   return mujoco.Renderer(sys.mj_model, height=height, width=width)
 
 
-def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowmo=1, slowmo_center=None, slowmo_width=60, slowmo_factor=3, overlay=None):
+def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowmo=1, slowmo_center=None, slowmo_width=60, slowmo_factor=3, overlay=None, cam_dist=4.2, cam_elev=-8.0):
   """Render trajectory with a camera that tracks the torso.
 
   q_qd_list: list of (q, qd) arrays.  Camera follows torso x/z smoothly.
@@ -34,12 +34,12 @@ def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowm
     # torso position: body 1 xpos
     torso = d.xpos[1]
     smooth_x = 0.85 * smooth_x + 0.15 * torso[0]
-    smooth_z = 0.85 * smooth_z + 0.15 * max(torso[2], 0.8)
+    smooth_z = 0.85 * smooth_z + 0.15 * max(torso[2], 0.5)
     # camera: side-on, slightly elevated, tracking
-    dist = 4.2
+    dist = cam_dist
     cam.lookat = np.array([smooth_x, 0.0, smooth_z])
     cam.azimuth = 90.0  # side view
-    cam.elevation = -8.0
+    cam.elevation = cam_elev
     cam.distance = dist
     renderer.update_scene(d, camera=cam)
     frames.append(renderer.render())

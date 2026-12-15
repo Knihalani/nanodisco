@@ -80,7 +80,7 @@ def main():
     dist = float(np.asarray(qs[i])[0])
     overlay.append({"rot": vx, "rew": float(np.asarray(rews[i])), "dist": dist})
   from bench.prorender import render_tracked
-  render_tracked(env.sys, q_list, out_mp4, width=640, height=480, fps=30, overlay=overlay)
+  render_tracked(env.sys, q_list, out_mp4, width=640, height=480, fps=30, overlay=overlay, cam_dist=float(os.environ.get("CAM_DIST", "4.2")))
   vx_mean = float(np.mean([float(np.asarray(qds[i])[0]) for i in range(steps // 2, steps)]))
   print(f"rendered {out_mp4}: mean speed 2nd-half {vx_mean:.2f} m/s, mean reward {float(np.asarray(rews).mean()):.2f}/step", flush=True)
 
