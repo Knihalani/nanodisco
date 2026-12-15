@@ -58,9 +58,14 @@ def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowm
       ov = overlay[min(i, len(overlay) - 1)]
       rot = ov.get("rot", 0.0)
       rew = ov.get("rew", 0.0)
-      dr.rectangle([8, height - 66, 240, height - 8], fill=(0, 0, 0, 160))
-      dr.text((16, height - 60), f"rotation: {rot*100:.0f}%", fill=(255, 200, 60) if rot < 1.0 else (80, 255, 100), font=font)
-      dr.text((16, height - 30), f"step reward: {rew:+.3f}", fill=(230, 230, 230), font=font2)
+      dr.rectangle([8, height - 88, 260, height - 8], fill=(0, 0, 0, 160))
+      if "dist" in ov:
+        dr.text((16, height - 82), f"speed: {ov['rot']:.1f} m/s", fill=(80, 255, 100) if ov['rot'] > 3.0 else (255, 200, 60), font=font)
+        dr.text((16, height - 52), f"distance: {ov['dist']:.0f} m", fill=(230, 230, 230), font=font2)
+        dr.text((16, height - 28), f"step reward: {rew:+.3f}", fill=(230, 230, 230), font=font2)
+      else:
+        dr.text((16, height - 60), f"rotation: {rot*100:.0f}%", fill=(255, 200, 60) if rot < 1.0 else (80, 255, 100), font=font)
+        dr.text((16, height - 30), f"step reward: {rew:+.3f}", fill=(230, 230, 230), font=font2)
       out_frames.append(np.asarray(im))
     frames = [f.copy() for f in out_frames]
   if slowmo > 1:

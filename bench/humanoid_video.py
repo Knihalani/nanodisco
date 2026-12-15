@@ -1,0 +1,75 @@
+"""Render stock-humanoid sprint rollouts (nano or ppo artifact) with speed overlay."""
+from __future__ import annotations
+import sys, pickle
+import jax, jax.numpy as jnp
+import numpy as np
+
+sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
+from brax import envs
+
+
+def rollout_nano(env, art, steps, seed=0):
+  from nanodisco import agent_cont
+  act_dim = env.action_size
+  params = art["agent"]
+  def step_fn(carry, r):
+    s, h, phase = carry
+    obs = s.obs
+    if obs.ndim == 1:
+      obs = obs[None, :]
+    obs = jnp.concatenate([obs.reshape((1, -1)), jnp.full((1, 1), phase, dtype=jnp.float32)], axis=-1)
+    out, nh = agent_cont.forward(params, h, obs, act_dim)
+    a = out["mu"][0]
+    ns = env.step(s, a)
+    return (ns, nh, phase + 1.0/20), ((ns.pipeline_state.q, ns.pipeline_state.qd), ns.reward)
+  s0 = env.reset(jax.random.PRNGKey(seed))
+  h0 = agent_cont.initial_state(1, 96)
+  _, (states, rews) = jax.jit(lambda c, rs: jax.lax.scan(step_fn, c, rs))((s0, h0, 0.0), jax.random.split(jax.random.PRNGKey(1), steps))
+  return states, rews
+
+
+def rollout_ppo(env, params, steps, seed=0):
+  act_dim = env.action_size
+  def policy(obs):
+    x = obs
+    for p in params["pi"][:-1]:
+      x = jnp.tanh(x @ p["w"] + p["b"])
+    x = x @ params["pi"][-1]["w"] + params["pi"][-1]["b"]
+    return jnp.tanh(x[..., :act_dim])
+  def rstep(s, r):
+    a = policy(s.obs)
+    ns = env.step(s, a)
+    return ns, ((ns.pipeline_state.q, ns.pipeline_state.qd), ns.reward)
+  s0 = env.reset(jax.random.PRNGKey(seed))
+  _, (states, rews) = jax.jit(lambda s, rs: jax.lax.scan(rstep, s, rs))(s0, jax.random.split(jax.random.PRNGKey(1), steps))
+  return states, rews
+
+
+def main():
+  pkl_path, out_mp4 = sys.argv[1], sys.argv[2]
+  steps = int(sys.argv[3]) if len(sys.argv) > 3 else 600
+  kind = sys.argv[4] if len(sys.argv) > 4 else "nano"
+  seed = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+  env = envs.create("humanoid", backend="mjx")
+  art = pickle.load(open(pkl_path, "rb"))
+  if kind == "nano":
+    states, rews = rollout_nano(env, art, steps, seed)
+  else:
+    params = art.get("params", art)
+    states, rews = rollout_ppo(env, params, steps, seed)
+  qs, qds = states
+  q_list = [(np.asarray(qs[i]), np.asarray(qds[i])) for i in range(steps)]
+  # speed overlay: forward velocity qd[0], cumulative distance q[0]
+  overlay = []
+  for i in range(steps):
+    vx = float(np.asarray(qds[i])[0])
+    dist = float(np.asarray(qs[i])[0])
+    overlay.append({"rot": vx, "rew": float(np.asarray(rews[i])), "dist": dist})
+  from bench.prorender import render_tracked
+  render_tracked(env.sys, q_list, out_mp4, width=640, height=480, fps=30, overlay=overlay)
+  vx_mean = float(np.mean([float(np.asarray(qds[i])[0]) for i in range(steps // 2, steps)]))
+  print(f"rendered {out_mp4}: mean speed 2nd-half {vx_mean:.2f} m/s, mean reward {float(np.asarray(rews).mean()):.2f}/step", flush=True)
+
+
+if __name__ == "__main__":
+  main()

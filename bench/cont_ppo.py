@@ -12,7 +12,8 @@ import functools
 env_name = sys.argv[1] if len(sys.argv) > 1 else "halfcheetah"
 num_timesteps = int(sys.argv[2]) if len(sys.argv) > 2 else 5_000_000
 
-env = envs.get_environment(env_name)
+import os
+env = envs.get_environment(env_name, backend=os.environ.get("BRAX_BACKEND", "generalized"))
 curves = []
 
 def progress(num_steps, metrics):
