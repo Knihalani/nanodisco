@@ -78,7 +78,7 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 | # | Lever | Expected multiplier (metric) | Confidence | Evidence |
 |---|---|---|---|---|
 | 1 | **Objective repair** (M1 combo + `include_catch=False`; catch on a ≥15-seed probe) — D1 | validity ≈0 → 0.34; b−a +0.27 [+0.11, +0.43]; gain ratio unbounded over ≈0 legacy | High on proxy; transfer not measured | [M1, P1b, R10, R17] |
-| 2 | **Coverage in search and gate** (all groups incl. hidim; per-group paired CRN) — D2/D4 | avoids −9 to −15% hidim regression visible at K50 [R27]; coverage *training* alone did not fix hidim [R24] | Medium | [R27, R24, R26, E2E-3] |
+| 2 | **Coverage + a hidim-protecting aggregator/gate** (all groups incl. hidim in fitness; worst-group/soft-min or per-group paired CRN gate) — D2/D4 | avoids the hidim regression: +4/+9/+15% at σ .075/.15/.25 even *with* hidim in a uniform z-mean fitness [R29]; −9 to −15% visible at K50 [R27] | Medium. Coverage alone is refuted [R24, R29]: the proxy sees the hidim loss, but the uniform z-mean outvotes it | [R29, R27, R24, R26, E2E-3] |
 | 3 | **Fail-closed gate + lineage refusal** (P1c + S3-2) — D2 | ≈1.0–1.07x where long waves don't regress [E2E-4]; inferred ≈1.1–2x on audited waves [R3b, L digest] | Medium; R24 gate accuracy 0.80 vs reject-all 0.86 | [P1c, S3-2, R3b, R24, R27, E2E-4] |
 | 4 | **Keep K150 training; no K50 proxy on trained groups only** — D3 | avoids −11% (b−a); cost 0 | Medium-high | [R24, E2E-1, E2E-2] |
 | 5 | **Bench protocol A** (live envs, Neyman seeds, paired fresh seeds) | ×2.0 equal-power GPU time (model + CPU variance) | Medium-high | [R23, B1] |
@@ -89,7 +89,7 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 | 10 | **fp16 tensor-core retrieval** (fp16 in, fp32 acc) | per generation est. 1.14–1.29 [L4]; old-code T4 +7% [v1 B3] | Quality passes (N1 TOST, all modes); speed unmeasured, needs a hand-written CUDA kernel on the T4. Statistical class | [L4, R9, N1, T4P] |
 | **R** | **Rule-architecture lever: CE planning over inferred states** (R30, landed as `ND_CE_PLAN`, opt-in) — D10 | **Largest measured effect in the program.** Held-out regret at α=3 with *no* true state id (leader-clustered EMA-centred key, 64 slots, 20-sweep VI): base16 ×0.47–0.52, hidim ×0.33–0.59, fewact ×0.20, K300 ×0.36, manyact ×0.63, biglong ×0.61 (det only). Inferred ≈ true-id CE (R28: −34% to −60%) | Medium-high on these groups (coordinator re-ran base16/hidim on the branch). Untested on pixel/catch/noisy observations and under CMA co-adaptation; merging aggregations destroy the gain. +2.4% FLOPs | [R28, R30] |
 
-**Conditional (T4 A/B only):** `exact_auc` (17x vs soft-regret truth [R10], but validity vs modal held-out 0.41 vs production 0.74 [R21]; −15.2% CPU cost [LL6]; score on modal K150 regret); σ 0.15 (1-seed lead, −3.0% all-group) [R26]; M1 e' (no catch + R1) 1.24x [0.65, 2.68] n.s. [M1]; Ridge-TR only if full-scale noise/signal ≤3x [P3, R4].
+**Conditional (T4 A/B only):** `exact_auc` (17x vs soft-regret truth [R10], but validity vs modal held-out 0.41 vs production 0.74 [R21]; −15.2% CPU cost [LL6]; score on modal K150 regret); M1 e' (no catch + R1) 1.24x [0.65, 2.68] n.s. [M1]; Ridge-TR only if full-scale noise/signal ≤3x [P3, R4].
 
 **Hold.** Continuous-system throughput (LL4, LL7, P5 `chunked`) until the mechanism produces net-improving rules [R20, C1cont] (§4b).
 
@@ -276,14 +276,14 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 | D1 | **Objective:** M1 combo + `include_catch=False`; catch on a ≥15-seed probe | proxy validity 0 → 0.34 [M1]; held-out unknown | high (proxy), low (held-out) | ≈0 | M1 T4 plan (§6) |
 | D2 | **Coverage gate + lineage refusal** at mid-wave and wave end: per-group paired CRN over all groups incl. hidim, plus a 2×K cell; chain only on ACCEPT | safety. ≈1.0–1.07x at reduced scale [E2E-4]; inferred ≈1.1–2x on production waves [R3b, L digest] | medium | R27 rule ≈4 M trans; 7 groups × 8 families × ≥4 reps: ≈6–7 T4-min per gate (derived from R3b scaling; config uncalibrated, P1c calibrated 5 × 6) | timing; calibration on keyema and a near-null pair; prospective trial from a known-regressing start |
 | D3 | **Keep K150 training; no K50 on G3.** Revert v1 F1/F2 and R1/R2's K50 allocations | avoids −11% [R24] | medium-high | 0 | R24 arm b at production shape |
-| D4 | **All-group search fitness** (whole-curve mean or fixed prod; never late-only) | needed to see hidim [R27] | medium | +50% vs G3 at K50 [R27] | prospective R27 test |
+| D4 | **All-group search fitness with a non-compensatory aggregator** (whole-curve mean or fixed prod, never late-only; worst-group/soft-min over group z-scores, or the R27 per-group gate on each centre) | needed to see hidim [R27]; necessary but **not sufficient** [R29]: a uniform z-mean still trades hidim (+15% at σ.25) for gains on the other 4 groups | medium | +50% vs G3 at K50 [R27] | prospective R27 test; R29 T4 arm (i) σ.15 + soft-min |
 | D5 | `core_subspace_dim=0` | avoids the worst audited waves [R3b, R25] | medium-low | 0 | in the D2 trial |
 | D6 | **Instrument:** S4-0 `diag` + `save_cma_state`; EvalDB `db_path`; E/ag_regret logs | 1x; gives full-scale noise and σ-vs-null | high | host-only | GPU bitwise of diag mode |
-| D7 | σ: test 0.15 and decay 0.25→0.075 with hidim trained, ≥3 seeds, ≥20 gens | unknown; 0.15 is a 1-seed lead [R26] | low | — | §6 |
+| D7 | **σ0 = 0.15** (from 0.075), paired with D4's aggregator/gate | held-out shape s24a6: −6.6% vs −4.8% whole-curve regret at 10 gens, Δ −1.8 pp [hier −3.1, −0.6], 3/3 seeds (1.37x); σ.25 peaks at gen 5, then drifts (late-25 +0.7%) [R29] | medium (3 seeds, 10 gens, CPU) | 0 | §6: ≥5 seeds, ≥30 gens; add decay 0.25→0.1 |
 | D8 | Wave length: no change as a lever | gated short ≈ long [E2E-4]; R11's short-wave advantage is observational (n=7, confounded) | — | — | E2E-4 production confirmation |
 | D9 | Run production waves on the faster stack (§2) **only after** D1–D2 are active | throughput multiplies wave-hours; before D2 it multiplies artefacts [R3b, R11] | high | §2 | §6 |
 
-**Open question that sets the ceiling.** Can any objective see hidim/fewact transfer? (Open; R29 tests the 5-group fitness.)
+**Open question that sets the ceiling.** Can any objective see hidim/fewact transfer? **Partly answered [R29]:** the 5-group z-normalised proxy *does* see the hidim loss (population mean −0.03 to −0.12 on identical envs for large σ, every seed). The uniform mean then lets 4 improving groups outvote it. So the remaining gap is aggregation, not visibility. With that recipe every σ arm made real held-out gains in 10 gens (−4.8 to −6.6% on a never-searched shape), against ≈0 for the old recipe [R26].
 
 **What limits the rule itself: the R28 answer (base16 only).** The binding limit is the rule's lack of multi-step, model-based value information.
 - Used as a corrective policy term during K150 (α·standardize(CE-Q*)), own-experience CE-Q* cuts held-out regret by **−34% [−0.490, −0.255] at α=1, −43% at α=3**, with 23/24 scenarios better. Stoch and noisy gain too. A magnitude control gives nothing.
@@ -434,7 +434,10 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - [ ] Prospective R27 test: B8 K50 G5 vs K150 truth on a fresh population [R27].
 - [ ] E2E-4 at production scale from a **known-regressing start** (A long / B gated / C ungated, ≥3 seeds, ≈14 T4-h) [E2E-4].
 - [ ] A/B waves: legacy vs combo vs combo-no-catch, scored on the deployment recipe + a ≥15-seed catch probe [M1].
-- [ ] σ: 0.15 and decay 0.25→0.075 with hidim trained, ≥3 seeds, ≥20 gens [R26]. A CPU version (R29: 5-group z-normalised fitness, no catch, σ ∈ {0.075, 0.15, 0.25}, 3 seeds, held-out group) is running; use its result to choose the arms.
+- [ ] σ (R29 follow-up):
+  - Design: the R29 3-arm design plus (i) σ.15 + soft-min group aggregator and (ii) decay 0.25→0.1. Use ≥5 seeds, ≥30 gens, B24, scen 6, all 7 groups.
+  - Truth: K150/B24 with ≥24 scen/group, plus ≥2 held-out shapes (s24a6, and hidim with 6 actions).
+  - Accept a σ change only if hidim's Δ CI is not above 0 **and** held-out beats σ.075 [R29].
 - [ ] R28 follow-ups (CPU first, then T4):
   - (a) ~~CE-Q* with learned state aggregation~~: done on CPU (R30, `ND_CE_PLAN`). On the T4: B24–256 latency of the CE block, pixel/catch/noisy obs, a discovery wave with `ce_alpha` in the CMA vector, and deployment-recipe scoring;
   - (b) a prototype rule with transition-linked slots plus k-step VI, scored on deployment regret;
