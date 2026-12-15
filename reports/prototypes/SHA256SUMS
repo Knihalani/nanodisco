@@ -79,3 +79,4 @@ db582b14a3c29c898d09ba4991974ab9230c2c37d92c7a9e7cf41e5d9b558441  INT/series/001
 efeb0248bfb76805fccf4137e216be1b1eae2ad8fed1ed6d1bc2338f574a626a  INT/series/0017-INT-L4-LL4-6_I.diff-rounding.patch
 d7924100899dd7054cda25bf0f535ebf8f31c3a8c862cdddcc6f5b1c4a841c84  INT/series/0018-INT-L4-LL4-7_V.diff-exact.patch
 cf3654475548649e0878a753124c2500a098897f3907ca7ed600e9f3608287d6  INT/series/0019-INT-L5-P5-patch.diff-opt-in-default-path-exact.patch
+d3424333b9fe9c3e7577f57be61e601432537cd36384c4cbeb93bbaa3be89ade  C1cont/C1.diff

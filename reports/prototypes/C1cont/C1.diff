@@ -1,0 +1,226 @@
+diff --git a/bench/cont_bptt.py b/bench/cont_bptt.py
+index 8a3c036..12a2a5a 100644
+--- a/bench/cont_bptt.py
++++ b/bench/cont_bptt.py
+@@ -35,8 +35,17 @@ NUM_PROBES = 16
+ HORIZON = 20
+ 
+ 
+-def inner_train_scan(rparams, aparams, opt, memory, env, env_state, obs, astate, rngs, inner_lr):
+-  """Fully differentiable unrolled inner training; returns final agent params and memory."""
++def inner_train_scan(rparams, aparams, opt, memory, env, env_state, obs, astate, rngs, inner_lr,
++                     target_grad=False, exact_adam=False):
++  """Fully differentiable unrolled inner training; returns final agent params and memory.
++
++  target_grad=False (default, historical): the rule's targets are stop_gradient'ed,
++  so the meta-gradient reaches the rule only through inner_lr_multiplier(lr_scale).
++  target_grad=True: targets keep their dependence on the rule parameters (the inner
++  update values are identical -- the inner gradient is w.r.t. agent params only --
++  but d(agent update)/d(rule) now flows through target formation).
++  exact_adam=True: differentiate through Adam's second-moment denominator too
++  (core.Adam stop-gradients it by default, which biases the meta-gradient)."""
+   act_d = env["act_dim"]
+   batch = obs.shape[0]
+ 
+@@ -71,19 +80,19 @@ def inner_train_scan(rparams, aparams, opt, memory, env, env_state, obs, astate,
+       _, replay_outs = jax.lax.scan(replay_step, h, (observations, terminal))
+       loss, _ = rule_cont.agent_loss(
+           replay_outs, actions, rewards, meta_out,
+-          pi_cost=1.0, y_cost=0.0, z_cost=0.0, backprop=False, weights=weights)
++          pi_cost=1.0, y_cost=0.0, z_cost=0.0, backprop=target_grad, weights=weights)
+       return loss
+ 
+     loss, grads = jax.value_and_grad(batch_loss)(p)
+     eff_lr = inner_lr * rule_cont.inner_lr_multiplier(rparams)
+     grads = cont_train.freeze_key_grads(grads)
+-    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
++    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr, v_grad=exact_adam)
+     return (p, opt_state, new_env_state, final_obs, final_h, new_memory), None
+ 
+   return jax.lax.scan(step, (aparams, opt, env_state, obs, astate, memory), rngs)[0]
+ 
+ 
+-def make_meta_objective(env, batch, inner_steps, inner_lr):
++def make_meta_objective(env, batch, inner_steps, inner_lr, target_grad=False, exact_adam=False):
+   act_d = env["act_dim"]
+   obs_dim = env["obs_dim"]
+ 
+@@ -98,7 +107,8 @@ def make_meta_objective(env, batch, inner_steps, inner_lr):
+     rngs = jax.random.split(rng, inner_steps)
+     rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
+     (p, opt_state, env_state, obs, h, memory) = inner_train_scan(
+-        rparams, aparams, opt, memory, env, env_state, obs, astate, rngs, inner_lr)
++        rparams, aparams, opt, memory, env, env_state, obs, astate, rngs, inner_lr,
++        target_grad=target_grad, exact_adam=exact_adam)
+     # deterministic validation rollout reward -> exact regret
+     def vstep(carry, step_rng):
+       es, o, hh = carry
+@@ -134,7 +144,14 @@ def main():
+   base_rule["key_in"] = {"w": jax.random.normal(_kr, base_rule["key_in"]["w"].shape) * 0.3,
+                          "b": jnp.zeros_like(base_rule["key_in"]["b"])}
+ 
+-  objectives = [(k, jax.jit(jax.value_and_grad(make_meta_objective(e, batch, inner_steps, 1e-3)))) for k, e in envs]
++  # NANODISCO_BPTT_TARGET_GRAD=1: meta-gradient through the rule's targets;
++  # NANODISCO_BPTT_EXACT_ADAM=1: exact derivative through Adam's denominator.
++  # Both default off (historical lr_scale-only meta-gradient, bitwise unchanged).
++  import os
++  tg = os.environ.get("NANODISCO_BPTT_TARGET_GRAD", "0") == "1"
++  ea = os.environ.get("NANODISCO_BPTT_EXACT_ADAM", "0") == "1"
++  objectives = [(k, jax.jit(jax.value_and_grad(make_meta_objective(
++      e, batch, inner_steps, 1e-3, target_grad=tg, exact_adam=ea)))) for k, e in envs]
+   opt = Adam.init(base_rule)
+   rparams = base_rule
+   hist = []
+diff --git a/bench/cont_discovery3.py b/bench/cont_discovery3.py
+index 81c1eff..7e4561e 100644
+--- a/bench/cont_discovery3.py
++++ b/bench/cont_discovery3.py
+@@ -24,6 +24,13 @@ from nanodisco.compilecache import enable as enable_compile_cache
+ 
+ HEAD_KEYS = ("pi_out", "pi_gain", "lr_scale", "pi_mem", "assoc_temp", "assoc_decay", "write_gate", "kernel_tau")
+ 
++# NANODISCO_CONT_FITNESS=rel selects relative_fitness (default "legacy" = unchanged);
++# NANODISCO_CONT_FIXED_LR_SCALE=<float> pins lr_scale in the rel fitness.
++import os as _os_env
++FITNESS = _os_env.environ.get("NANODISCO_CONT_FITNESS", "legacy")
++FIXED_LR_SCALE = (float(_os_env.environ["NANODISCO_CONT_FIXED_LR_SCALE"])
++                  if _os_env.environ.get("NANODISCO_CONT_FIXED_LR_SCALE") else None)
++
+ HIDDEN = 96
+ LATENT = 8
+ KEY_DIM = 32
+@@ -34,7 +41,86 @@ NUM_PROBES = 16
+ HORIZON = 20
+ 
+ 
+-def make_env_fitness(kind, batch, inner_steps, act_dim, seed):
++def make_env_curve(kind, batch, inner_steps, act_dim, validation_stride=1, fixed_lr_scale=None):
++  """Deployed inner loop (same config as make_env_fitness) returning the whole
++  regret curve, including the PRE-TRAINING regret (validation of the freshly
++  initialised agent before any update == the no-update / LR->0 control).
++
++  Returns fn(rparams, seed, rng) -> (pre, vals); `seed` may be traced (the
++  procedural env is a pure function of PRNGKey(seed)), so many fresh task
++  instances share one compilation.  vals[i] is the regret after update i
++  (NaN where not validated, stride as in scan_online_inner_updates_cont)."""
++
++  def curve(rparams, seed, rng):
++    env = contmdps.make_env(kind, batch, horizon=HORIZON, act_dim=act_dim, seed=seed)
++    act_d = env["act_dim"]
++    obs_dim = env["obs_dim"]
++    opt_reward = env["opt_reward"]
++    if fixed_lr_scale is not None:
++      rparams = dict(rparams) | {"lr_scale": jnp.asarray(fixed_lr_scale, dtype=jnp.float32)}
++    rng, k1, kr = jax.random.split(rng, 3)
++    aparams = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NUM_PROBES,
++                                     hidden=HIDDEN, latent=LATENT, rank=8, key_dim=KEY_DIM)
++    memory = rule_cont.initial_memory(MEMVEC, batch, key_dim=64, value_dim=VALUE_DIM, slots=SLOTS)
++    opt = Adam.init(aparams)
++    env_state, obs = env["reset"](kr)
++    astate = agent_cont.initial_state(batch, HIDDEN)
++
++    def validation_fn(p):
++      def vstep(carry, step_rng):
++        es, o, hh = carry
++        out_t, new_h = agent_cont.forward(p, hh, o, act_d)
++        act_rng, env_rng = jax.random.split(step_rng)
++        nes, nobs, rew, term = env["step"](env_rng, es, out_t["mu"])
++        return (nes, nobs, new_h), rew
++      vr = jax.random.split(jax.random.PRNGKey(123), HORIZON)
++      _, rews = jax.lax.scan(vstep, (env_state, obs, astate), vr)
++      return jnp.mean(opt_reward - rews)
++
++    pre = validation_fn(aparams)
++    rngs = jax.random.split(rng, inner_steps)
++    rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
++    carry, (vals, losses) = cont_train.scan_online_inner_updates_cont(
++        aparams, opt, rparams, memory, env["step"], env_state, obs, astate, rngs,
++        act_d, HIDDEN, 1e-3, validation_fn, epochs=2, pi_cost=1.0, y_cost=0.1, z_cost=0.1,
++        validation_stride=validation_stride)
++    return pre, vals
++
++  return curve
++
++
++def relative_fitness(pre, vals, validation_stride, penalty=1.0):
++  """Improvement over the no-update control (pre-training regret == regret of an
++  agent that never updates):  (pre - AUC) - penalty * max(0, late - pre).
++  AUC is the trapezoid mean over [pre, validated points]; late is the mean of the
++  validated points in the second half.  > 0 iff the rule beats not learning;
++  rules that end worse than they started are penalised a second time."""
++  n = vals.shape[0]
++  idx = [i for i in range(n) if i % validation_stride == 0 or i == n - 1]
++  xs = jnp.asarray([-1.0] + [float(i) for i in idx]) + 1.0
++  ys = jnp.concatenate([pre[None], vals[jnp.asarray(idx)]])
++  auc = jnp.sum(0.5 * (ys[1:] + ys[:-1]) * (xs[1:] - xs[:-1])) / (xs[-1] - xs[0])
++  late_idx = jnp.asarray([i for i in idx if i >= n // 2])
++  late = jnp.mean(vals[late_idx])
++  return (pre - auc) - penalty * jnp.maximum(0.0, late - pre)
++
++
++def make_env_fitness(kind, batch, inner_steps, act_dim, seed, fitness="legacy",
++                     fixed_lr_scale=None, penalty=1.0):
++  """fitness="legacy" (default): historical -(late - 0.5*early), bitwise unchanged.
++  fitness="rel": relative_fitness() against the pre-training / no-update control;
++  fixed_lr_scale pins the rule's lr_scale (takes the LR knob out of the search)."""
++  if fitness == "rel":
++    curve = make_env_curve(kind, batch, inner_steps, act_dim, validation_stride=8,
++                           fixed_lr_scale=fixed_lr_scale)
++
++    def eval_rule_rel(rparams, rng):
++      pre, vals = curve(rparams, seed, rng)
++      return relative_fitness(pre, vals, 8, penalty)
++
++    return eval_rule_rel
++  if fitness != "legacy":
++    raise ValueError(f"unknown fitness {fitness!r}")
+   env = contmdps.make_env(kind, batch, horizon=HORIZON, act_dim=act_dim, seed=seed)
+   act_d = env["act_dim"]
+   obs_dim = env["obs_dim"]
+@@ -148,7 +234,8 @@ def main():
+ 
+   env_fns = []
+   for kind, seed in scens:
+-    ef = make_env_fitness(kind, batch, inner_steps, act_dim, seed)
++    ef = make_env_fitness(kind, batch, inner_steps, act_dim, seed, fitness=FITNESS,
++                          fixed_lr_scale=FIXED_LR_SCALE)
+     vf = jax.jit(jax.vmap(lambda z, r, ef=ef: ef(reconstruct(z), r), in_axes=(0, 0)))
+     env_fns.append((f"{kind}{seed}", vf))
+ 
+diff --git a/nanodisco/core.py b/nanodisco/core.py
+index b4e7afe..b1e22cd 100644
+--- a/nanodisco/core.py
++++ b/nanodisco/core.py
+@@ -73,14 +73,14 @@ class Adam:
+ 
+   @staticmethod
+   def update(params, grads, state, lr=3e-4, beta1=0.9, beta2=0.999, eps=1e-8, max_norm=1.0,
+-             frozen=()):
++             frozen=(), v_grad=False):
+     if frozen:
+       # Leaves whose gradient is identically zero (frozen key features): with the
+       # Adam.init invariant m == 0 their update is exactly p' = p, m' = 0, so skip.
+       live = [k for k in params if k not in frozen]
+       sub = lambda t: {k: t[k] for k in live}
+       np_, ns = Adam.update(sub(params), sub(grads), {"m": sub(state["m"]), "v": sub(state["v"]), "t": state["t"]},
+-                            lr, beta1, beta2, eps, max_norm)
++                            lr, beta1, beta2, eps, max_norm, v_grad=v_grad)
+       return dict(params) | np_, {"m": dict(state["m"]) | ns["m"], "v": dict(state["v"]) | ns["v"], "t": ns["t"]}
+     t = state["t"] + 1
+     m = jax.tree.map(lambda m, g: beta1 * m + (1.0 - beta1) * g, state["m"], grads)
+@@ -92,7 +92,14 @@ class Adam:
+       # Adam's second-moment denominator is a preconditioning statistic, not
+       # part of the learned objective.  Stop-gradienting it is forward-identical
+       # but avoids explosive/rational higher-order derivatives during meta-training.
+-      step = lr * (m_i / bc1) / (jnp.sqrt(jax.lax.stop_gradient(v_i) / bc2) + eps)
++      # v_grad=True keeps the exact derivative through the denominator (forward
++      # bitwise identical; the where() guards make d sqrt(0) finite for v == 0).
++      if v_grad:
++        pos = v_i > 0
++        den = jnp.where(pos, jnp.sqrt(jnp.where(pos, v_i, 1.0) / bc2), 0.0)
++      else:
++        den = jnp.sqrt(jax.lax.stop_gradient(v_i) / bc2)
++      step = lr * (m_i / bc1) / (den + eps)
+       return p - jnp.clip(step, -max_norm, max_norm)
+ 
+     new_params = jax.tree.map(upd, params, m, v)
