@@ -1,5 +1,5 @@
 """Strict eval for humanoid sprint artifacts: episode reward, forward speed, distance, stability."""
-import sys, pickle
+import os, sys, pickle
 import numpy as np
 import jax, jax.numpy as jnp
 
@@ -11,7 +11,8 @@ def eval_nano(pkl_path, seeds=5, steps=1000):
   from nanodisco import agent_cont
   art = pickle.load(open(pkl_path, "rb"))
   params = art["agent"]
-  env = envs.create("humanoid", backend="mjx")
+  import os as _os
+  env = envs.create("humanoid", backend=_os.environ.get("HUM_BACKEND", "generalized"))
   act_dim = env.action_size
   def step_fn(carry, r):
     s, h, phase = carry
@@ -45,7 +46,8 @@ def eval_nano(pkl_path, seeds=5, steps=1000):
 def eval_ppo(pkl_path, seeds=5, steps=1000):
   art = pickle.load(open(pkl_path, "rb"))
   params = art.get("params", art)
-  env = envs.create("humanoid", backend="mjx")
+  import os as _os
+  env = envs.create("humanoid", backend=_os.environ.get("HUM_BACKEND", "generalized"))
   act_dim = env.action_size
   if isinstance(params, dict) and "pi" in params:
     def policy(obs):
@@ -55,14 +57,24 @@ def eval_ppo(pkl_path, seeds=5, steps=1000):
       x = x @ params["pi"][-1]["w"] + params["pi"][-1]["b"]
       return jnp.tanh(x[..., :act_dim])
   else:
-    # brax ppo params: use brax network
+    # brax ppo artifact: params tuple (normalizer, policy, value)
+    import jax as _jax
+    if not hasattr(_jax, "device_put_replicated"):
+      _jax.device_put_replicated = lambda x, devices: _jax.device_put(x, devices[0] if isinstance(devices, (list, tuple)) else devices)
     from brax.training.agents.ppo import networks as ppo_networks
     net = ppo_networks.make_ppo_networks(env.observation_size, env.action_size)
-    import flax
-    print("brax ppo artifact - using brax policy structure", flush=True)
-    return None
+    make_policy = ppo_networks.make_inference_fn(net)
+    if isinstance(params, tuple):
+      _pol = make_policy(params, deterministic=True)
+      def policy(obs):
+        a, _ = _pol(obs, _jax.random.PRNGKey(0))
+        return a
+    else:
+      raise ValueError("unknown ppo artifact format")
   def rstep(s, r):
     a = policy(s.obs)
+    if a.ndim > 1 and a.shape[0] == 1:
+      a = a[0]
     ns = env.step(s, a)
     return ns, (ns.reward, ns.pipeline_state.qd[0], ns.pipeline_state.q[0], ns.done)
   rows = []

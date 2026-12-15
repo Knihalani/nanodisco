@@ -1,6 +1,6 @@
 """Render stock-humanoid sprint rollouts (nano or ppo artifact) with speed overlay."""
 from __future__ import annotations
-import sys, pickle
+import os, sys, pickle
 import jax, jax.numpy as jnp
 import numpy as np
 
@@ -30,12 +30,24 @@ def rollout_nano(env, art, steps, seed=0):
 
 def rollout_ppo(env, params, steps, seed=0):
   act_dim = env.action_size
-  def policy(obs):
-    x = obs
-    for p in params["pi"][:-1]:
-      x = jnp.tanh(x @ p["w"] + p["b"])
-    x = x @ params["pi"][-1]["w"] + params["pi"][-1]["b"]
-    return jnp.tanh(x[..., :act_dim])
+  if isinstance(params, tuple):
+    import jax as _jax
+    if not hasattr(_jax, "device_put_replicated"):
+      _jax.device_put_replicated = lambda x, devices: _jax.device_put(x, devices[0] if isinstance(devices, (list, tuple)) else devices)
+    from brax.training.agents.ppo import networks as ppo_networks
+    net = ppo_networks.make_ppo_networks(env.observation_size, env.action_size)
+    make_policy = ppo_networks.make_inference_fn(net)
+    _pol = make_policy(params, deterministic=True)
+    def policy(obs):
+      a, _ = _pol(obs, jax.random.PRNGKey(0))
+      return a[0] if a.ndim > 1 and a.shape[0] == 1 else a
+  else:
+    def policy(obs):
+      x = obs
+      for p in params["pi"][:-1]:
+        x = jnp.tanh(x @ p["w"] + p["b"])
+      x = x @ params["pi"][-1]["w"] + params["pi"][-1]["b"]
+      return jnp.tanh(x[..., :act_dim])
   def rstep(s, r):
     a = policy(s.obs)
     ns = env.step(s, a)
@@ -50,7 +62,7 @@ def main():
   steps = int(sys.argv[3]) if len(sys.argv) > 3 else 600
   kind = sys.argv[4] if len(sys.argv) > 4 else "nano"
   seed = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-  env = envs.create("humanoid", backend="mjx")
+  env = envs.create("humanoid", backend=os.environ.get("HUM_BACKEND", "generalized"))
   art = pickle.load(open(pkl_path, "rb"))
   if kind == "nano":
     states, rews = rollout_nano(env, art, steps, seed)
