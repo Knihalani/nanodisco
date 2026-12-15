@@ -16,7 +16,8 @@ import jax.numpy as jnp
 from nanodisco import mdps, agent as compact_agent, meta_train
 from nanodisco.core import Adam
 from nanodisco.meta_train import discounted_returns
-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
+from nanodisco.mdp_validate import (zero_hidden_regret_soft_hard, modal_returns,
+                                    make_zero_hidden_regret_soft_hard, make_modal_returns)
 
 
 def make_env(kind, seed, batch=32, num_states=16, num_actions=4, horizon=20, obs_dim=16):
@@ -40,10 +41,14 @@ def make_env(kind, seed, batch=32, num_states=16, num_actions=4, horizon=20, obs
 
 
 def valvec_fn(env, qtab, vtab, num_actions, hidden):
+  # Parameter-independent probe grids, q/v gathers and transition noise are built
+  # here, once, outside the inner-training scan; f only evaluates the agent.
+  soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, num_actions, hidden, stride=4)
+  modal_fn = make_modal_returns(env, num_actions, hidden)
+  v0 = jnp.array(vtab)[:, 0, :]
   def f(p):
-    soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, num_actions, hidden, stride=4)
-    mr = modal_returns(p, env, num_actions, hidden)
-    modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr)
+    soft, hard = soft_hard(p)
+    modal = jnp.mean(v0 - modal_fn(p))
     return jnp.stack([soft, hard, modal])
   return f
 

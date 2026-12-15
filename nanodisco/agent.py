@@ -85,6 +85,21 @@ def cell(params, state, obs):
   return x, gru_from_pre(xp, hp, state)
 
 
+def cell_zero_state(params, obs):
+  """cell(params, zeros, obs) without the recurrent (N,H)x(H,3H) GEMM.
+
+  Every row of 0 @ Wh is the same (3H,) vector sum_i 0*Wh[i, :]: +-0 where the
+  column of Wh is finite, NaN where it holds a NaN/inf.  It is computed once on
+  Wh itself (an (H,3H) elementwise op, no GEMM) and added to bh, so the result
+  matches cell() for non-finite Wh too (NaN propagates exactly as in the GEMM);
+  for finite Wh it is bh + 0 == bh."""
+  x = apply_mlp(obs, params["torso"])
+  xp = dense(x, params["gru_x"])
+  wh, bh = params["gru_h"]["w"], params["gru_h"]["b"]
+  hp = jnp.broadcast_to(bh + jnp.sum(wh * jnp.zeros((), wh.dtype), axis=-2), xp.shape)
+  return x, gru_from_pre(xp, hp, jnp.zeros(xp.shape[:-1] + (hp.shape[-1] // 3,), xp.dtype))
+
+
 def policy_logits(params, x, h, num_actions: int):
   """Only the policy logits (what action sampling needs); same ops as heads()."""
   head = dense(h, params["heads"])
