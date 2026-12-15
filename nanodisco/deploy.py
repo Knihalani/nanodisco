@@ -43,7 +43,8 @@ def make_inner_trainer(artifact, env_step, num_actions, obs_agent="default",
     # values, which inlines them as constants (one compile per artifact).
     rp = artifact["rule"] if rule_params is None else rule_params
     ap0 = artifact["agents"][obs_agent] if agent_params is None else agent_params
-    rm = rule_mod.initial_memory(12, batch_size, **memconfig)
+    ce_kw = rule_mod.ce_memconfig(ap0, num_actions) if hasattr(rule_mod, "ce_memconfig") else {}
+    rm = rule_mod.initial_memory(12, batch_size, **memconfig, **ce_kw)
     h0 = compact_agent.initial_state(batch_size, hidden)
     if validation_fn is not None:
       return meta_train.scan_online_inner_updates_adam_curve_vec(

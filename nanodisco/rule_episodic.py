@@ -145,6 +145,23 @@ CE_THETA = float(_os.environ.get("ND_CE_THETA", "0.9"))
 CE_H = int(_os.environ.get("ND_CE_H", "0"))          # >0: finite horizon indexed by episode clock
 CE_SWEEPS = int(_os.environ.get("ND_CE_SWEEPS", "20"))  # used when CE_H == 0 (stationary)
 CE_GAMMA = 0.99
+CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "1.0"))  # used when params has no "ce_alpha"
+
+
+def ce_memconfig(agent_params, num_actions):
+  """initial_memory kwargs that switch the CE planner on for this agent ({} when ND_CE_PLAN is off).
+
+  The planner clusters the time-free part of agent_out["key"], which exists only for
+  time-coded agents (key_mode 2/3, i.e. time_code with >1 rows); for key_mode 1 the key is
+  [obs_key | act_key] and the planner would cluster the state-free action half, so refuse.
+  """
+  if not CE_PLAN:
+    return {}
+  tc = agent_params.get("time_code") if isinstance(agent_params, dict) else None
+  if tc is None or tc.shape[0] <= 1 or "key_obs" not in agent_params:
+    raise ValueError("ND_CE_PLAN=1 needs a key_mode 2/3 agent (time_code rows > 1)")
+  kd = int(agent_params["key_obs"]["w"].shape[-1])
+  return {"ce_num_actions": int(num_actions), "ce_desc_dim": int(num_actions) * kd}
 
 
 def _ce_initial_memory(batch_size, num_actions, desc_dim):
@@ -957,7 +974,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     new_memory["slot_proj"] = new_slot_proj if proj_read else memory["slot_proj"]
   if CE_PLAN and "ce_cent" in memory:
     ce_q, ce_mem = _ce_plan(params, memory, agent_out, actions, rewards, terminal)
-    ce_alpha = params.get("ce_alpha", 1.0) if isinstance(params, dict) else 1.0
+    ce_alpha = params.get("ce_alpha", CE_ALPHA) if isinstance(params, dict) else CE_ALPHA
     out = dict(out) | {"pi": out["pi"] + ce_alpha * ce_q, "ce_q": ce_q}
     new_memory = dict(new_memory) | ce_mem
   return out, new_memory

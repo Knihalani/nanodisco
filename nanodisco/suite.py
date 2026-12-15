@@ -139,7 +139,8 @@ def _seed_inputs(tenv, seed, inner_steps, batch, horizon, hidden, memconfig, key
                                     hidden=hidden, latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3,
                                     key_src=key_src, key_center=key_center)
   mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
-                                     value_dim=memconfig["value_dim"], slots=memconfig["slots"])
+                                     value_dim=memconfig["value_dim"], slots=memconfig["slots"],
+                                     **rule_episodic.ce_memconfig(agent, tenv["num_actions"]))
   carry, obs = tenv["reset"](jax.random.PRNGKey(1000 + seed))
   h = compact_agent.initial_state(batch, hidden)
   rngs = jax.random.split(jax.random.PRNGKey(42 + seed), (inner_steps, horizon))

@@ -25,7 +25,8 @@ def run_bench(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", inner_steps=
   agent = compact_agent.init_params(jax.random.PRNGKey(500 + seed), obs_dim, A, hidden=hidden,
                                     latent=8, rank=8, torso=(48,), key_dim=32, key_mode=3, key_src=key_src, key_center=key_center)
   mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,
-                                     value_dim=memconfig["value_dim"], slots=memconfig["slots"])
+                                     value_dim=memconfig["value_dim"], slots=memconfig["slots"],
+                                     **rule_episodic.ce_memconfig(agent, A))
 
   eval_env = pixelenvs.make_env(env_name, 32, horizon)
   ev = 999 if eval_seed is None else int(eval_seed)

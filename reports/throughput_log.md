@@ -474,3 +474,16 @@ This is roadmap D6. Rebase note: the diag fitness twin is wrapped in INT's `_pro
 - The 2-gen GPU bitwise check of diag mode.
 - Resume validates only D (no seed or config check).
 - `sigma_null` assumes σ0 = 0.08.
+
+## 24. R30 wiring: `ce_memconfig` + deploy-side call sites
+**What it is.**
+- `rule_episodic.ce_memconfig(agent_params, num_actions)` returns the `initial_memory` kwargs that enable the CE planner, or `{}` when `ND_CE_PLAN` is off.
+- It refuses key_mode-1 agents. Their key is `[obs|act]`, so the planner would cluster the state-free action half.
+- It is wired into `deploy.make_inner_trainer`, `suite._seed_inputs` and `bench/nanodisco_pixel_bench.run_bench`, so `final_bench`/`run_suite` evaluate with CE when the flag is on.
+- `ND_CE_ALPHA` (default 1.0) sets α when the rule params have no `ce_alpha`.
+
+**Checks.**
+- Flag off: CMA sha f7e45a77; the deploy and bench code paths are unchanged (the helper returns `{}`).
+- Flag on: the suite runs end to end (Breakout-MinAtar, 100 steps, 2 seeds: 0.033 off vs 0.030 on). This is a smoke test only; the deployment A/B is §25.
+
+Discovery-side wiring (blackbox_groups, `ce_alpha` in the CMA vector) is not done yet.
