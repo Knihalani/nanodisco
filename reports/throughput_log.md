@@ -271,3 +271,21 @@ INT/PERF's quiet-round numbers for the same stack were +8.3% discrete and +8.3% 
 - Cold compile +9% (one-time per program shape).
 
 **Expected on a T4 (unmeasured).** The small-batch GPU regime is launch-bound, so the −25% kernel count is the relevant number. The estimate is roughly 1.2–1.5x per inner step at discovery shapes. Confirm it with `perf_ab.py --platform cuda` and `bench/t4_confirm.py` (roadmap §6).
+
+## 13. Persistent compile cache on by default for groups CMA (LL3 PATCH2)
+`compilecache.enable_if_unset()` is now called at the top of `cma_refine_groups`.
+- It respects a cache dir the caller has already configured. `ND_COMPILE_CACHE=0` opts out and `ND_COMPILE_CACHE_DIR` sets the location.
+- `enable()` also re-arms JAX's "cache unused" latch when something was compiled before the cache was enabled. Otherwise the cache would be silently off for the whole run.
+- Class: exact. A cached executable is the serialized result of the identical compilation.
+
+**Verification.** `bench/check_cma_bitwise.py` was run cold (empty cache dir), warm (195 entries) and with `ND_COMPILE_CACHE=0`. All three give sha f7e45a77… and identical hist/best, the same as §12.
+
+**Measured, CPU (tiny adversarial CMA, end-to-end process wall time):**
+
+| run | wall |
+|---|---|
+| cold (cache empty) | 64 s |
+| warm (restart, cache hit) | 15 s (**4.3x**) |
+| cache off | 69 s |
+
+The box was shared with a concurrent fingerprint run, so treat absolute times as approximate. LL3 measured restart 158 → 47 s at its production-like config. With §12's P1a cache-stable programs, phase-2 compile drops a further −70%. Effect on waves: restarts, phase changes and new train_keys reuse compiled programs instead of recompiling about 16 large programs.

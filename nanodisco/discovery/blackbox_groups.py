@@ -66,6 +66,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   #    host sync per evaluation instead of one per group.
   # batch_val_evals (rounding-level change, default off): evaluate center and
   # elite on the validation set as one 2-member population call per group.
+  from nanodisco import compilecache as _cc
+  _cc.enable_if_unset()  # waves recompile ~16 large programs per phase/restart
   B = batch
   HID = hidden
   K = inner_steps
