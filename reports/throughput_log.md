@@ -955,3 +955,37 @@ The value semantics match the emulation: half×half products are exact in fp32 a
 The N1 quality evidence (TOST at ±25% seed SD, 20 cells × 12 seeds) covers this value class.
 
 **T4 A/B:** queued as Devin job 4. It measures `gpu_width` at pop 8/24 and `perf_gate` at B2048 for fp32 vs emulated vs native. Turning it on for discovery is the owner's decision.
+
+## 47. T4 kernel profile of groups-CMA discovery (pop 8, production shape)
+Run by Devin with `bench/gpu_profile.py --pop 8`: scen 6, B24, K150, 1024 slots, 3 groups + Catch, a traced 2-generation run.
+- **Device busy time is 39.6 s for 2 generations (≈20 s/gen).** That matches `gpu_width` (§45), so the device is busy for the whole generation. The 40% of the span that is idle is setup.
+- Mean kernel time is 25 µs, so the run is not launch-bound.
+
+| category | share of busy time |
+|---|---|
+| GEMM | **55.1%** (all `volta_sgemm_*`/`magma_sgemmEx`, i.e. fp32 SIMT with no tensor cores) |
+| fusions | 43.8% |
+| scatter | 0.8% |
+| copy | 0.3% |
+
+Top kernels:
+
+| kernel | share | count | mean time |
+|---|---|---|---|
+| `volta_sgemm_64x64_nn` | 21.0% | 38.7k | 214 µs |
+| `volta_sgemm_128x32_tn` | 13.1% | 5.1k | 1.01 ms |
+| `input_exponential_reduce_fusion_1` | 11.9% | 1.8k | 2.61 ms |
+| `volta_sgemm_64x32_sliced1x4_nn` | 8.5% | — | — |
+| `input_reduce_fusion_56` | 5.5% | — | — |
+| `volta_sgemm_128x64_nn` | 3.4% | — | — |
+| `input_exponential_reduce_fusion` | 3.3% | — | — |
+
+The softmax exp/reduce fusion over the (Q, 1024-slot) scores accounts for 12% of busy time on its own.
+
+**What this means.** The discovery bottleneck on the T4 is fp32 SIMT GEMMs plus the softmax passes over the 1024-slot score matrix, which are the retrieval. The T4's fp16 tensor cores (65 TFLOPS vs 8 TFLOPS fp32) sit idle. `ND_RETR_NATIVE` (§46) targets exactly this; the A/B is Devin job 4.
+
+The upper bound if the retrieval GEMMs speed up 4–8x is roughly 1.6–1.9x per generation, assuming about 45% of the 55% GEMM share is retrieval. If the native cast also stores the exp output in fp16 (XLA fuses the convert into the exp producer), some of the softmax traffic halves as well.
+
+**Tooling fix.** On the T4, `jax.profiler` segfaulted twice (exit 139 in `execute_sharded`) with XLA command buffers on. `gpu_profile.py` now adds `--xla_gpu_enable_command_buffer=` unless `XLA_FLAGS` already sets it.
+
+Pop 64 again ran out of memory at its 11.05 GiB temp arena. On CPU, pop 2 with 1 group has a 391 MiB arena: 2×90 MiB of (80, 1024) score/exp buffers per lane, plus 4–5 copies of the (1024, 64) slot tables.

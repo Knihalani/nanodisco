@@ -29,6 +29,12 @@ import pickle
 import sys
 import time
 
+# On a T4 (jax 0.12.1) tracing with XLA command buffers on segfaults inside
+# execute_sharded (exit 139, seen twice); the trace is only usable with them off.
+# Set before jax is imported; an explicit command-buffer setting in XLA_FLAGS wins.
+if "--xla_gpu_enable_command_buffer" not in os.environ.get("XLA_FLAGS", ""):
+  os.environ["XLA_FLAGS"] = (os.environ.get("XLA_FLAGS", "") + " --xla_gpu_enable_command_buffer=").strip()
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
