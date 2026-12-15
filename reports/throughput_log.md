@@ -868,3 +868,5 @@ Also fixed a pre-existing crash: `validation_server.seeds_needed` raised `ValueE
 | 3 | 1 + 1 | 34 | 2.2x | no |
 
 (The 48 s level-1 and 39 s level-2 runs predate the jitted Catch: 9.0 s vs 11.7 s for the 2 Catch seeds.) On the T4, where each program costs a few seconds of compile and every step is launch-bound, going from 8 programs to 2 should be worth more than on CPU (queued for the Devin T4).
+
+**§39 follow-up: envs in flight.** The suite engine now runs envs through `suite.run_suite` (grouped by seed count), `ND_SUITE_WORKERS` (default 2, as in `final_bench`) envs at once: one compiling while another executes, same programs and inputs. Same K400 run (3 envs × 4 seeds, v10): **55.5 s** (serial suite 95.8 s, legacy 312.7 s) = **5.6x vs legacy**, all 12 finals identical and in the same row order. `check_cma_bitwise` after §39–§40: sha f7e45a77 (unchanged).

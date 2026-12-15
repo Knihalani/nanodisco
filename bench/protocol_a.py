@@ -68,8 +68,10 @@ def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFA
   engine="suite" (default; ND_PROTOA_ENGINE overrides): all seeds of an env in
     one compiled program (nanodisco.suite.run_bench_seeds, exact mode: same
     per-seed numbers as run_bench, bitwise on CPU), one compile per env instead
-    of one per seed.  Per-seed "wall" is the env program's wall / n seeds.
-    A failing env records an error row for each of its seeds.
+    of one per seed.  ND_SUITE_WORKERS (default 2) envs in flight (run_suite: one
+    compiling while another executes; results identical).  Per-seed "wall" is
+    the env program's compile + exec / n seeds.  A failing env records an error
+    row for each of its seeds.
   engine="legacy": one run_bench call per seed.
   """
   engine = engine or os.environ.get("ND_PROTOA_ENGINE", "suite")
@@ -89,35 +91,46 @@ def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFA
     runs[f"{env}|{seed}"] = {"error": f"{type(ex).__name__}: {str(ex)[:200]}"}
     log(f"[protoA] FAIL {env} s{seed}: {runs[f'{env}|{seed}']['error']}")
 
-  for env in envs:
-    seeds = seed_block(round_, _n_seeds(env, seeds_per_env))
-    evs = [eval_seed_for(s) for s in seeds] if fresh_eval_key else None
-    if engine == "suite":
-      from nanodisco import suite
-      t0 = time.time()
-      try:  # loud: recorded as error rows, never dropped
-        outs = suite.run_bench_seeds(env, artifact=artifact, seeds=tuple(seeds), inner_steps=inner_steps,
-                                     eval_seeds=evs)
-      except Exception as ex:
-        for seed in seeds:
-          fail(env, seed, ex)
-        continue
-      wall = (time.time() - t0) / max(len(seeds), 1)
-      for seed, r in zip(seeds, outs):
+  if engine == "suite":
+    from nanodisco import suite
+    workers = int(os.environ.get("ND_SUITE_WORKERS", "2"))
+    by_n = {}
+    for env in envs:  # run_suite takes one seed list: group envs by seed count
+      by_n.setdefault(_n_seeds(env, seeds_per_env), []).append(env)
+    for n, group in by_n.items():
+      seeds = seed_block(round_, n)
+      evs = [eval_seed_for(s) for s in seeds] if fresh_eval_key else None
+      t_start = time.time()
+
+      def on_result(env, res, seeds=seeds, t_start=t_start):
+        if isinstance(res, Exception):  # loud: recorded as error rows, never dropped
+          for seed in seeds:
+            fail(env, seed, res)
+          return
+        # envs overlap (one compiling while another executes): per-seed wall is the
+        # program's own exec + compile from run_bench_seeds, amortised over seeds
+        for seed, r in zip(seeds, res):
+          try:
+            record(env, seed, r, r["wall_time_s"])
+          except Exception as ex:
+            fail(env, seed, ex)
+
+      suite.run_suite(group, artifact, seeds=tuple(seeds), workers=workers, on_result=on_result,
+                      inner_steps=inner_steps, eval_seeds=evs)
+    runs = {f"{e}|{s}": runs[f"{e}|{s}"] for e in envs for s in seed_block(round_, _n_seeds(e, seeds_per_env))}
+  else:
+    from nanodisco_pixel_bench import run_bench
+    for env in envs:
+      seeds = seed_block(round_, _n_seeds(env, seeds_per_env))
+      evs = [eval_seed_for(s) for s in seeds] if fresh_eval_key else None
+      for i, seed in enumerate(seeds):
+        t0 = time.time()
         try:
-          record(env, seed, r, wall)
+          r = run_bench(env, artifact=artifact, inner_steps=inner_steps, seed=seed,
+                        eval_seed=None if evs is None else evs[i])
+          record(env, seed, r, time.time() - t0)
         except Exception as ex:
           fail(env, seed, ex)
-      continue
-    from nanodisco_pixel_bench import run_bench
-    for i, seed in enumerate(seeds):
-      t0 = time.time()
-      try:
-        r = run_bench(env, artifact=artifact, inner_steps=inner_steps, seed=seed,
-                      eval_seed=None if evs is None else evs[i])
-        record(env, seed, r, time.time() - t0)
-      except Exception as ex:
-        fail(env, seed, ex)
   return {"protocol": "A", "artifact": artifact, "round": int(round_), "inner_steps": int(inner_steps),
           "fresh_eval_key": bool(fresh_eval_key), "engine": engine, "envs": envs, "runs": runs}
 
