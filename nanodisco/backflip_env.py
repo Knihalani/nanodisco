@@ -118,9 +118,9 @@ class Backflip(Humanoid):
     # liftoff-momentum bonus: spin generated during the leg drive is what makes
     # completion physically possible; pay for backward pitch velocity at the
     # ground->air transition (and vertical velocity, since airtime is needed)
-    pv = pipeline_state.qd[4]
+    pv = pipeline_state.qd[4]  # angular velocity about y (pitch), mujoco qd order linear-then-angular
     liftoff = (airborne > 0.5).astype(jp.float32) * (1.0 - state.info.get("was_airborne", jp.zeros_like(airborne)))
-    liftoff_bonus = liftoff * (0.6 * jp.clip(pv, 0.0, 10.0) + 0.2 * jp.clip(pipeline_state.qd[2], 0.0, 6.0))
+    liftoff_bonus = liftoff * (0.6 * jp.clip(pv, 0.0, 10.0) + 0.2 * jp.clip(pipeline_state.qd[2], 0.0, 6.0))  # vertical linear velocity qd[2]
     rot_reward = 1.0 * delta * airborne
 
     # completion: full backward flip
@@ -137,7 +137,7 @@ class Backflip(Humanoid):
     # rotation-control shaping:
     #  mid-flip (airborne, incomplete): reward backward spin rate (tuck and spin)
     #  post-flip: reward killing the spin while upright (open up for landing)
-    pitch_vel = pipeline_state.qd[4] if not hasattr(pipeline_state, 'qd') or pipeline_state.qd.ndim == 1 else pipeline_state.qd[4]
+    pitch_vel = pipeline_state.qd[4]
     midflip = airborne * (new_cum > 0.5) * (new_cum < 2 * jp.pi)
     spin_reward = 0.06 * jp.clip(pitch_vel, 0.0, 8.0) * midflip
     postflip = (flip_done > 0.5).astype(jp.float32) if hasattr(flip_done, 'astype') else jp.where(flip_done > 0.5, 1.0, 0.0)
@@ -148,7 +148,7 @@ class Backflip(Humanoid):
 
     # airborne encouragement: height of torso above normal stand range rewards the jump
     height_reward = 0.15 * jp.clip(z - 1.39, 0.0, 1.0)
-    rise_reward = 0.1 * jp.clip(pipeline_state.qd[2], 0.0, 4.0)
+    rise_reward = 0.1 * jp.clip(pipeline_state.qd[2], 0.0, 4.0)  # vertical velocity qd[2]
 
     ctrl_cost = 0.002 * jp.sum(jp.square(action))
 
