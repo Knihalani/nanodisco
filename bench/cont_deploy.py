@@ -104,6 +104,14 @@ def main():
       except Exception:
         pass
       carry = tuple(co) if len(co) == 6 else tuple(co[0])
+      try:
+        import pickle as _pkl
+        _ck = dict(carry[0])
+        _pkl.dump({"agent": {k: __import__("numpy").asarray(v) for k, v in _ck.items()} if isinstance(_ck, dict) else _ck,
+                   "stage": st, "env": env_name}, open(out_path + f".stage{st}", "wb"))
+        print(f"stage {st} checkpoint saved", flush=True)
+      except Exception as _e:
+        print(f"ckpt fail {_e}", flush=True)
   dt = time.time() - t0
 
   trained = carry[0]

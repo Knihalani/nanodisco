@@ -40,12 +40,12 @@ def main():
   env_name = sys.argv[1] if len(sys.argv) > 1 else "halfcheetah"
   outname = os.environ.get("OUTNAME", env_name)
   total_steps = int(sys.argv[2]) if len(sys.argv) > 2 else 3_000_000
-  num_envs = 512
-  unroll = 32
+  num_envs = int(os.environ.get("PPO_ENVS", "1024"))
+  unroll = int(os.environ.get("PPO_UNROLL", "16"))
   epochs = 5
-  minibatches = 8
-  lr = 3e-4
-  gamma, lam, clip = 0.99, 0.95, 0.2
+  minibatches = 16
+  lr = float(os.environ.get("PPO_LR", "1e-3"))
+  gamma, lam, clip = 0.97, 0.95, 0.2
 
   env = envs.create(env_name, batch_size=num_envs, backend=os.environ.get("BRAX_BACKEND", "generalized"))
   act_dim = env.action_size
@@ -65,7 +65,7 @@ def main():
     warm_logstd = wp.get("log_std", None)
     warm_nrm = wa.get("nrm", None)
     print(f"warm-starting from {warm}")
-  log_std = jnp.full((act_dim,), -0.5, dtype=jnp.float32)
+  log_std = jnp.full((act_dim,), float(os.environ.get("PPO_LOGSTD0", "0.0")), dtype=jnp.float32)
   params = {"pi": pi_ps, "v": v_ps, "log_std": jnp.asarray(warm_logstd) if warm_logstd is not None else log_std}
 
   opt = {"m": jax.tree.map(jnp.zeros_like, params), "v": jax.tree.map(jnp.zeros_like, params), "t": 0}
@@ -135,7 +135,7 @@ def main():
     v = apply_net(params["v"], obs)[:, 0]
     vl = jnp.mean((v - rets) ** 2)
     ent = jnp.mean(jnp.sum(params["log_std"]) + 0.5 * act_dim * jnp.log(2 * jnp.pi * jnp.e))
-    return pg + 0.25 * vl - 3e-3 * ent
+    return pg + 0.25 * vl - float(os.environ.get("PPO_ENT", "1e-2")) * ent
 
   @jax.jit
   def train_step(params, opt, env_state, rng, nrm):
@@ -198,6 +198,11 @@ def main():
       el = time.time() - t0
       done_steps = (it + 1) * steps_per_iter
       print(f"iter {it}: {done_steps/1e6:.2f}M steps, mean step reward {float(mr):.3f}, {done_steps/el:,.0f} trans/s", flush=True)
+    if it % 50 == 49:
+      import numpy as _np
+      pickle.dump({"params": jax.tree.map(_np.asarray, params), "nrm": jax.tree.map(_np.asarray, nrm),
+                   "steps": (it + 1) * steps_per_iter},
+                  open(f"artifacts/ppo_clean_{outname}.ckpt", "wb"))
       ep_rewards.append((done_steps, float(mr)))
       if float(mr) == float(mr) and float(mr) > best_r[0]:
         best_r[0] = float(mr)
