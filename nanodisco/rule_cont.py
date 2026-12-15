@@ -20,6 +20,23 @@ from .rule_episodic import (init_params, initial_memory, reverse_linear_memory,
                             inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32)
 
 
+def attend_bm(qb4, keys, vals, logmass, temp, read):
+  """attend_fp32 for a query already in batch-major (B,T,A,K) layout, plus the
+  val_read projection of the retrieved values evaluated in that layout (one fewer
+  (T,B,A,V) relayout copy).  Same softmax ops as attend_fp32.
+  Returns (val, conf, val_score) in (T,B,A,...) layout."""
+  b, t, a, k = qb4.shape
+  qb = qb4.reshape(b, t * a, k)
+  sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
+  scores = temp * sim + logmass[:, None, :]
+  attn = jax.nn.softmax(scores, axis=-1)
+  val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
+  conf = jnp.max(attn, axis=-1)
+  vs = dense(val, read)[..., 0]
+  tr = lambda x: jnp.swapaxes(x.reshape((b, t, a) + x.shape[2:]), 0, 1)
+  return tr(val), tr(conf)[..., None], tr(vs)
+
+
 def kernel_weights(actions, probes, tau):
   """Soft proximity of taken continuous actions to probe actions.
 
@@ -144,12 +161,21 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   rank = r.shape[-1]
   latent = z_taken.shape[-1]
 
-  if split_keys:
+  read_p = params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)})
+  # Batch-major query: retrieval wants (B,T*P,K); building the query from inputs
+  # transposed at (T,B,P,K_act)/(T,B,K) size avoids relayouting the (T,B,P,2K) query.
+  bm_query = split_keys and ITER_READS <= 1 and not (KEY_EMA and "key_mean" in memory)
+  if bm_query:
+    qa = jnp.einsum("tbpi,io->btpo", agent_out["key_act"], key_w[kd_s:])
+    query_bm = jnp.tanh(jnp.swapaxes(st_proj, 0, 1)[:, :, None, :] + qa + params["key_in"]["b"])
+    query_bm = query_bm / (jnp.linalg.norm(query_bm, axis=-1, keepdims=True) + 1e-3)
+  elif split_keys:
     query = jnp.tanh(st_proj[..., None, :] + jnp.einsum("...i,io->...o", agent_out["key_act"], key_w[kd_s:])
                      + params["key_in"]["b"])
   else:
     query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
-  query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
+  if not bm_query:
+    query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
   if KEY_EMA and "key_mean" in memory:
     kmq = memory["key_mean"].astype(query.dtype)
     query_c = query - kmq[None, :, None, :]
@@ -159,7 +185,12 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   def retrieve(keys, vals, mass):
     return attend_fp32(query, keys, vals, jnp.log(jnp.maximum(mass.astype(jnp.float32), 1e-2)), temp)
 
-  retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+  if bm_query:
+    retrieved_old, conf_old, val_score = attend_bm(
+        query_bm, slot_key, slot_val, jnp.log(jnp.maximum(slot_mass.astype(jnp.float32), 1e-2)), temp, read_p)
+  else:
+    retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
+    val_score = None
   if ITER_READS <= 1:
     # Order the slot-table scatters after the pre-write read, so XLA updates the
     # tables in place instead of copying them (identity on values).
@@ -173,7 +204,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
       query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
       retrieved_old, conf_old = retrieve(slot_key, slot_val, slot_mass)
   current_prior = klookup(retrieved_old, weights)
-  val_score = dense(retrieved_old, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+  if val_score is None:
+    val_score = dense(retrieved_old, read_p)[..., 0]
   current_scalar = klookup(val_score[..., None], weights)[..., 0]
   conf_scalar = klookup(conf_old, weights)[..., 0]
   mean_scalar = jnp.mean(val_score, axis=-1)
@@ -240,8 +272,12 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
   new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
   new_ptr = (memory["ptr"] + steps + 1) % slots
-  retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
-  val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
+  if bm_query:
+    retrieved_new, conf_new, val_score_new = attend_bm(
+        query_bm, new_slot_key, new_slot_val, jnp.log(jnp.maximum(new_slot_mass.astype(jnp.float32), 1e-2)), temp, read_p)
+  else:
+    retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
+    val_score_new = dense(retrieved_new, read_p)[..., 0]
 
   pi_scale = params.get("pi_in_scale", 1.0)
   pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
