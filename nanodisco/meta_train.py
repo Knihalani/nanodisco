@@ -255,6 +255,55 @@ def scan_online_inner_updates_adam_curve(agent_params, opt_state, rule_params, r
   return jax.lax.scan(step, init, (rngs, indices))
 
 
+def validation_indices(inner_steps: int, validation_stride: int):
+  """Static update indices at which the *_curve scans emit a (non-NaN) validation score."""
+  return [i for i in range(inner_steps) if i % validation_stride == 0 or i == inner_steps - 1]
+
+
+def scan_online_inner_updates_adam_snapshots(agent_params, opt_state, rule_params, rule_memory,
+                                             env_step_impl, env_state, obs, agent_state, rngs,
+                                             num_actions: int, hidden: int, inner_lr: float,
+                                             pi_cost: float = 1.0, y_cost: float = 1.0, z_cost: float = 1.0,
+                                             rule_impl=None, validation_stride: int = 1):
+  """Training half of scan_online_inner_updates_adam_curve without in-loop validation.
+
+  Instead of a lax.cond(validate) inside the scan, the agent parameters at every
+  validation index are written into a carried snapshot buffer (row V is a dump
+  row for non-validation steps), so the caller can score ALL snapshots with one
+  batched (vmapped) evaluation after the scan.  Same update arithmetic as the
+  curve scan (fast path, Adam without frozen-leaf skipping), so snapshot k equals
+  the p that the curve scan validates at validation_indices(...)[k].
+  Returns (final_carry, snapshots) with snapshots leaves shaped [V, ...].
+  """
+  rule_impl = rule_impl or nano_rule
+  if not _use_fast_path(rule_impl, False):
+    raise ValueError("snapshot scan supports the inner_backprop=False fast path only")
+  n = rngs.shape[0]
+  vidx = validation_indices(n, validation_stride)
+  slot_of = [len(vidx)] * n
+  for k, i in enumerate(vidx):
+    slot_of[i] = k
+  slot_of = jnp.asarray(slot_of, dtype=jnp.int32)
+  snaps = jax.tree.map(lambda x: jnp.zeros((len(vidx) + 1,) + x.shape, x.dtype), agent_params)
+  init = (agent_params, opt_state, env_state, obs, agent_state, rule_memory, snaps)
+
+  def step(carry, scan_input):
+    step_rngs, slot = scan_input
+    p, opt_state, env_state, obs, h, memory, snaps = carry
+    _, grads, (new_env_state, new_obs, new_h, new_memory) = _rollout_then_grad(
+        p, rule_params, memory, env_step_impl, env_state, obs, h, step_rngs,
+        num_actions, rule_impl, pi_cost, y_cost, z_cost)
+    eff_lr = inner_lr * (rule_impl.inner_lr_multiplier(rule_params) if hasattr(rule_impl, "inner_lr_multiplier") else 1.0)
+    grads = compact_agent.freeze_key_grads(grads)
+    p, opt_state = Adam.update(p, grads, opt_state, lr=eff_lr)
+    snaps = jax.tree.map(lambda b, x: jax.lax.dynamic_update_index_in_dim(b, x, slot, 0), snaps, p)
+    return (p, opt_state, new_env_state, new_obs, new_h, new_memory, snaps), None
+
+  final, _ = jax.lax.scan(step, init, (rngs, slot_of))
+  snaps = jax.tree.map(lambda b: b[:-1], final[-1])
+  return final[:-1], snaps
+
+
 def scan_online_inner_updates_adam_curve_vec(agent_params, opt_state, rule_params, rule_memory,
                                          env_step_impl, env_state, obs, agent_state, rngs,
                                          num_actions: int, hidden: int, inner_lr: float,

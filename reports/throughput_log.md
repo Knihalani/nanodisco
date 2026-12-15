@@ -344,3 +344,21 @@ The box was shared with a concurrent fingerprint run, so treat absolute times as
   | post | == fresh == pre-fresh (byte-identical) | flag False |
 
 **Throughput relevance.** These are measurement fixes. Pre-fix suite `tput` figures should not be compared with post-fix ones. Under R23's analysis, protocol A buys ≈2.0x equal-power bench GPU time (modelled from CPU variance; to be confirmed on the T4, roadmap §6).
+
+## 18. Compile-once benchmark suite (P6), hand-merged with B1
+**Change.**
+- The new `nanodisco/suite.py` runs `final_bench` / `pixel_multiseed` as one compiled program per (env shape, rule). The rule and per-env data tables (e.g. MNISTBandit's ~47 MB of images) become jit **arguments** instead of HLO constants, and seeds reuse the executable.
+- `pixelenvs.make_env` gains `reset_cond` (batch-level `lax.cond` auto-reset, bitwise; "auto" disables it for the rk4 classic-control envs) and exposes `tables`/`bind`.
+- `meta_train`/`deploy` get un-jitted bodies for embedding.
+- `ND_LEGACY_BENCH=1` restores the original per-seed loop. `ND_SUITE_FAST=1` is the non-exact, GPU-oriented vmapped-seeds path (opt-in).
+- Merge with B1 (`pixelenvs.py`): P6's `make_env` signature keeps B1's loud gymnax error. `make_probe_eval`/`probe_eval_fn` keep B1's `eval_seed=999` default and pass it through.
+
+**Verification (this tree).**
+- `final_bench` on Catch, DeepSea, Breakout-MinAtar and MNISTBandit, v10, 2 seeds: the default suite path and `ND_LEGACY_BENCH=1` give an **identical** canonical JSON sha 960d5562… (all final/peak values).
+- `check_cma_bitwise` sha f7e45a77… (meta_train touched, defaults unchanged).
+- `perf_gate --quality-only` PASS.
+- P6's own check on 9d056a9: 42/42 (env, seed) curves bitwise and 0/42 final/peak mismatches.
+
+**Measured.**
+- P6 prototype, CPU: full-suite wall **1.53–2.45x**, from compile reuse across seeds and smaller HLO.
+- This merge: 103.4 s (suite) vs 94.6 s (legacy) on the 4-env × 2-seed subset. That timing is **inconclusive**: it ran while two other verification jobs were using the 4 vCPUs, and 2 seeds per env gives little compile reuse. Re-time on a quiet box or the T4 with 3 seeds on the full suite (roadmap §6).
