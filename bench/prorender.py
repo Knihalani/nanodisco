@@ -10,7 +10,7 @@ def make_renderer(sys, width=640, height=480):
   return mujoco.Renderer(sys.mj_model, height=height, width=width)
 
 
-def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowmo=1):
+def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowmo=1, slowmo_center=None, slowmo_width=60, slowmo_factor=3, overlay=None):
   """Render trajectory with a camera that tracks the torso.
 
   q_qd_list: list of (q, qd) arrays.  Camera follows torso x/z smoothly.
@@ -43,7 +43,35 @@ def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowm
     cam.distance = dist
     renderer.update_scene(d, camera=cam)
     frames.append(renderer.render())
+  if overlay is not None:
+    # burn live stats into each frame: overlay = list of dicts per frame
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+      font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
+      font2 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 16)
+    except Exception:
+      font = font2 = None
+    out_frames = []
+    for i, fr in enumerate(frames):
+      im = Image.fromarray(fr)
+      dr = ImageDraw.Draw(im)
+      ov = overlay[min(i, len(overlay) - 1)]
+      rot = ov.get("rot", 0.0)
+      rew = ov.get("rew", 0.0)
+      dr.rectangle([8, height - 66, 240, height - 8], fill=(0, 0, 0, 160))
+      dr.text((16, height - 60), f"rotation: {rot*100:.0f}%", fill=(255, 200, 60) if rot < 1.0 else (80, 255, 100), font=font)
+      dr.text((16, height - 30), f"step reward: {rew:+.3f}", fill=(230, 230, 230), font=font2)
+      out_frames.append(np.asarray(im))
+    frames = [f.copy() for f in out_frames]
   if slowmo > 1:
     frames = [f for f in frames for _ in range(slowmo)]
+  if slowmo_center is not None:
+    # slow motion window around the peak moment (e.g. apex of rotation)
+    c, w, f_ = int(slowmo_center), int(slowmo_width), int(slowmo_factor)
+    out = []
+    for i, fr in enumerate(frames):
+      reps = f_ if abs(i - c) <= w // 2 else 1
+      out.extend([fr] * reps)
+    frames = out
   imageio.mimwrite(out_mp4, frames, fps=fps, quality=8)
   return len(frames)

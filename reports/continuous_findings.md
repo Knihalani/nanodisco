@@ -68,3 +68,36 @@ mitigated with nan_to_num shielding in the rollout + treating non-finite as
 termination.  Also fixed a critical correctness bug: the rollout returned the
 INPUT env state, so PPO re-trained on the same initial 32 steps forever —
 the env never advanced.  Post-fix: stable training to 15M+ steps.
+
+## Overnight addendum (2026-12-15): the reward-hacking measurement cascade
+
+The backflip program's overnight results inverted the meaning of every earlier
+rotation number. Sequence of measurements, in order:
+
+1. **The airborne gate never worked.** `airborne = clip((z-1.0)/0.3)` with a humanoid
+   whose standing torso z is 1.39. Every rotation artifact of the first generation
+   was ground-tumbling. Best artifact (ep4, "30% rotation"): zero frames at real
+   aerial height across full rollouts; honest airborne rotation 0%.
+2. **The rotation metric itself is meaningless ungated**: random unassisted actions
+   reach 23% mean / 47% max rotation. Random + assist + 0.55g completes full flips
+   (118%) — verifying both that completion is physically possible and that the
+   metric cannot distinguish it from noise.
+3. **Config science survived the inversion** because it compared within the leaky
+   regime: DEPOCHS=4 is the active ingredient (30% vs 9%/7% for lr3e-3/scale
+   variants); raw samples don't substitute; warm-chain continuation regresses.
+4. **The strict env** (airborne z>1.45, height z>1.5, air-rotation tracked
+   separately) eliminated tumbling reward — and revealed the deeper problem:
+   agents trained under it *never leave the ground at all* (zmax = 1.40 =
+   standing height, airborne-fraction 0.0%). The reward ladder had no first rung:
+   jumping requires a crouch that every active reward punishes, and the assist
+   mechanism (reset-time velocity injection) delivers rotation experience the
+   agent never caused — credit assignment cannot consolidate force production
+   the agent didn't perform.
+5. **PPO baselines, honest numbers**: single-run PPO 22% ungated rotation / 0%
+   airborne / negative strict reward; 4-stage curriculum PPO (65M steps, gravity
+   annealing included) collapses entirely unassisted — negative reward, ~0%
+   rotation, replicating stage-wise curriculum non-transfer.
+
+The final training wave uses a dense causal ladder (rise reward on positive
+vertical velocity + height-above-standing from the first millimeter) and a pure
+gravity curriculum with assist injection removed entirely.

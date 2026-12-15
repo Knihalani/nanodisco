@@ -36,6 +36,20 @@ def torso_up_angle(pipeline_state):
 class Backflip(Humanoid):
   """Humanoid backflip task."""
 
+  def __init__(self, **kwargs):
+    super().__init__(**kwargs)
+    # gravity curriculum: GRAVITY_SCALE < 1 makes flipping physically easier
+    # (longer airtime, lower spin requirement) while preserving full causal
+    # structure -- unlike velocity injection, every reward is earned by the
+    # agent's own actions, so credit assignment is never poisoned.
+    import os as _os
+    gs = float(_os.environ.get("GRAVITY_SCALE", "1.0"))
+    if abs(gs - 1.0) > 1e-6:
+      import jax.numpy as _jp
+      grav = self.sys.opt.gravity
+      newg = grav.at[2].set(grav[2] * gs)
+      self.sys = self.sys.tree_replace({"opt.gravity": newg})
+
   def reset(self, rng: jp.ndarray) -> State:
     state = super().reset(rng)
     # assisted curriculum initialization: random backward angular velocity and
@@ -74,6 +88,7 @@ class Backflip(Humanoid):
     info = dict(state.info)
     info["prev_angle"] = ang
     info["cum_rotation"] = jp.zeros_like(ang)
+    info["cum_air_rotation"] = jp.zeros_like(ang)
     info["flip_done"] = jp.zeros_like(ang)
     info["was_airborne"] = jp.zeros_like(ang)
     zero = jp.zeros_like(ang)
@@ -93,12 +108,13 @@ class Backflip(Humanoid):
     delta = ang - prev_angle
     delta = jp.where(delta > jp.pi, delta - 2 * jp.pi, delta)
     delta = jp.where(delta < -jp.pi, delta + 2 * jp.pi, delta)
+    air_rot = state.info.get("cum_air_rotation", cum)
     new_cum = cum + delta
 
     # rotation progress reward (dense) -- only counts while the torso is above
     # crouch height, so rolling on the ground is not an exploit path
     z_pre = pipeline_state.x.pos[0, 2]
-    airborne = jp.clip((z_pre - 1.0) / 0.3, 0.0, 1.0)
+    airborne = jp.clip((z_pre - 1.45) / 0.25, 0.0, 1.0)
     # liftoff-momentum bonus: spin generated during the leg drive is what makes
     # completion physically possible; pay for backward pitch velocity at the
     # ground->air transition (and vertical velocity, since airtime is needed)
@@ -131,7 +147,8 @@ class Backflip(Humanoid):
     stance_reward = 0.5 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 1.0) / 0.3, 0.0, 1.0) * postflip
 
     # airborne encouragement: height of torso above normal stand range rewards the jump
-    height_reward = 0.15 * jp.clip(z - 1.35, 0.0, 1.0)
+    height_reward = 0.15 * jp.clip(z - 1.39, 0.0, 1.0)
+    rise_reward = 0.1 * jp.clip(pipeline_state.qd[2], 0.0, 4.0)
 
     ctrl_cost = 0.002 * jp.sum(jp.square(action))
 
@@ -144,7 +161,7 @@ class Backflip(Humanoid):
 
     # upright-and-alive reward: standing tall is a precondition for everything
     alive_reward = 0.02 * jp.clip(upright, 0.0, 1.0) * jp.clip((z - 0.8) / 0.4, 0.0, 1.0)
-    reward = rot_reward + completion_bonus + liftoff_bonus + landing_bonus + height_reward + alive_reward + spin_reward + control_reward + stance_reward - ctrl_cost
+    reward = rot_reward + completion_bonus + liftoff_bonus + landing_bonus + height_reward + rise_reward + alive_reward + spin_reward + control_reward + stance_reward - ctrl_cost
     # terminate only on hard fall (very low), need airtime tolerance
     done = jp.where(z < 0.5, 1.0, 0.0)
 
@@ -157,6 +174,7 @@ class Backflip(Humanoid):
     new_info = dict(state.info)
     new_info["prev_angle"] = ang
     new_info["cum_rotation"] = new_cum
+    new_info["cum_air_rotation"] = air_rot + delta * airborne
     new_info["flip_done"] = flip_done
     new_info["was_airborne"] = (airborne > 0.5).astype(jp.float32)
     return state.replace(pipeline_state=pipeline_state, obs=obs, reward=reward, done=done, info=new_info)

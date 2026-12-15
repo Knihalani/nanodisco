@@ -6,6 +6,7 @@ Saves trained agent params, reward curve, wall time, sample count.
 from __future__ import annotations
 
 import sys, time, pickle
+import os as _os
 
 import jax
 import jax.numpy as jnp
@@ -35,12 +36,16 @@ def main():
 
   k1, k2 = jax.random.split(jax.random.PRNGKey(0))
   aparams = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NUM_PROBES, hidden=HIDDEN, latent=LATENT, rank=8, key_dim=KEY_DIM)
+  _warm = _os.environ.get('DWARM', '')
+  if _warm:
+    _wa = pickle.load(open(_warm, 'rb'))
+    aparams = jax.tree.map(jnp.asarray, _wa['agent'])
+    print(f'warm-starting agent from {_warm}', flush=True)
   memory = rule_cont.initial_memory(MEMVEC, batch, key_dim=64, value_dim=VALUE_DIM, slots=SLOTS)
   opt = Adam.init(aparams)
   (env_state, obs) = env["reset"](k2)
   astate = agent_cont.initial_state(batch, HIDDEN)
 
-  import os as _os
   nstages = int(_os.environ.get("DSTAGES", "1"))
   t0 = time.time()
   carry = (aparams, opt, env_state, obs, astate, memory)
@@ -59,9 +64,13 @@ def main():
     per = inner_steps // nstages
     for st in range(nstages):
       frac = st / max(nstages - 1, 1)
-      amax = 7.0 * (1.0 - frac) + 0.5 * frac
+      if _os.environ.get("DNOASSIST"):
+        amax = 0.0
+      else:
+        amax = 5.0 * (1.0 - frac) + 0.5 * frac
       _os.environ["ASSIST_MAX"] = str(amax)
-      _os.environ["ASSIST_UPMAX"] = str(3.0 * (1.0 - frac) + 0.3 * frac)
+      _os.environ["ASSIST_UPMAX"] = str(0.0 if _os.environ.get("DNOASSIST") else 2.0 * (1.0 - frac) + 0.3 * frac)
+      _os.environ["GRAVITY_SCALE"] = str(0.55 + 0.45 * frac)
       print(f"stage {st}: assist max {amax:.2f}", flush=True)
       env = contenvs.make_env(env_name, batch=batch, horizon=HORIZON)
       aparams_c, opt_c, env_state, obs, astate, memory = carry

@@ -32,7 +32,7 @@ def rollout_ppo(env, params, nrm, steps, seed):
   def rstep(s, r):
     ns = env.step(s, policy(s.obs))
     return ns, ((ns.pipeline_state.q, ns.pipeline_state.qd), ns.reward,
-                ns.info.get("cum_rotation", jnp.asarray(0.0)))
+                ns.info.get("cum_air_rotation", ns.info.get("cum_rotation", jnp.asarray(0.0))))
   rollout = jax.jit(lambda s0, rs: jax.lax.scan(rstep, s0, rs))
   s0 = env.reset(jax.random.PRNGKey(seed))
   rs = jax.random.split(jax.random.PRNGKey(seed + 1), steps)
@@ -60,7 +60,7 @@ def rollout_nano(env, art, steps, seed):
     done = jnp.any(jnp.asarray(ns.done) > 0)
     nh = jnp.where(done, jnp.zeros_like(nh), nh)
     return (ns, nh, nphase), ((ns.pipeline_state.q, ns.pipeline_state.qd), ns.reward,
-                              ns.info.get("cum_rotation", jnp.asarray(0.0)))
+                              ns.info.get("cum_air_rotation", ns.info.get("cum_rotation", jnp.asarray(0.0))))
   rollout = jax.jit(lambda c0, rs: jax.lax.scan(rstep, c0, rs))
   s0 = env.reset(jax.random.PRNGKey(seed))
   h0 = agent_cont.initial_state(1, HIDDEN)
@@ -92,7 +92,7 @@ def main():
                       "max_rotations": maxrot, "final_cumrot": float(cr[-1]) / (2 * np.pi)})
     score = tot + 50.0 * maxrot  # prefer complete rotation then reward
     if best is None or score > best[0]:
-      best = (score, seed, states)
+      best = (score, seed, states, cumrot, rewards)
   print("STATS " + json.dumps({"per_seed": stats_all, "best_seed": best[1]}))
 
   # unbatch q/qd -> list of frames
@@ -101,7 +101,20 @@ def main():
   if qs.ndim == 3:
     qs = qs[:, 0]; qds = qds[:, 0]
   q_qd_list = [(qs[i], qds[i]) for i in range(len(qs))]
-  nfr = render_tracked(env.sys, q_qd_list, out_mp4, width=640, height=480, fps=30)
+  _cr = np.asarray(cumrot).reshape(-1) if 'cumrot' in dir() else None
+  center = None
+  try:
+    import numpy as _np
+    cr = _np.asarray(best[3]).reshape(-1)
+    center = int(_np.argmax(_np.diff(_np.concatenate([[0.0], cr])))) if len(cr) > 2 else None
+  except Exception:
+    center = None
+  _rewr = np.asarray(best[4]).reshape(-1)
+  _rew = _rewr[:len(qs)] if len(_rewr) >= len(qs) else np.zeros(len(qs))
+  _cr2 = np.asarray(best[3]).reshape(-1)
+  if len(_cr2) < len(qs): _cr2 = np.concatenate([_cr2, np.full(len(qs) - len(_cr2), _cr2[-1] if len(_cr2) else 0.0)])
+  overlay = [{"rot": float(_cr2[i]) / (2 * np.pi), "rew": float(_rew[i])} for i in range(len(qs))]
+  nfr = render_tracked(env.sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowmo_center=center, overlay=overlay)
   print(f"rendered {nfr} frames -> {out_mp4}")
 
 
