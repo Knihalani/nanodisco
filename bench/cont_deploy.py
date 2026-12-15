@@ -61,8 +61,15 @@ def main():
   else:
     # annealing curriculum: stage i uses ASSIST_MAX schedule hi->lo
     import importlib
-    per = inner_steps // nstages
+    _finshare = float(_os.environ.get("DFINAL_SHARE", "0"))
+    if _finshare > 0.0 and nstages > 1:
+      _per_final = int(inner_steps * _finshare)
+      _per_rest = max(1, (inner_steps - _per_final) // (nstages - 1))
+    else:
+      _per_final = inner_steps // nstages
+      _per_rest = _per_final
     for st in range(nstages):
+      per = _per_final if st == nstages - 1 else _per_rest
       frac = st / max(nstages - 1, 1)
       if _os.environ.get("DNOASSIST"):
         amax = 0.0
@@ -87,6 +94,12 @@ def main():
           act_d, HIDDEN, float(_os.environ.get('DINNER_LR', '1e-3')), lambda p: jnp.asarray(0.0), epochs=int(_os.environ.get('DEPOCHS', '2')), validation_stride=per + 1, y_cost=0.0, z_cost=0.0))
       co, _l = scan(aparams_c, opt_c, memory)
       jax.block_until_ready(co)
+      try:
+        import numpy as _np
+        _ll = _np.asarray(_l[1]) if isinstance(_l, tuple) else _np.asarray(_l)
+        print(f"stage {st} done: loss mean {_np.nanmean(_ll):.3f}", flush=True)
+      except Exception:
+        pass
       carry = tuple(co) if len(co) == 6 else tuple(co[0])
   dt = time.time() - t0
 
