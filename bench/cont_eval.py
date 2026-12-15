@@ -12,7 +12,7 @@ def eval_nano(pkl_path, seeds=5, steps=1000):
   art = pickle.load(open(pkl_path, "rb"))
   params = art["agent"]
   import os as _os
-  env = envs.create(os.environ.get("EVAL_ENV", "humanoid"), backend=_os.environ.get("HUM_BACKEND", "generalized"))
+  env = envs.create(os.environ.get("EVAL_ENV", "humanoid"), backend=_os.environ.get("EVAL_BACKEND", "generalized"))
   act_dim = env.action_size
   def step_fn(carry, r):
     s, h, phase = carry
@@ -47,7 +47,7 @@ def eval_ppo(pkl_path, seeds=5, steps=1000):
   art = pickle.load(open(pkl_path, "rb"))
   params = art.get("params", art)
   import os as _os
-  env = envs.create(os.environ.get("EVAL_ENV", "humanoid"), backend=_os.environ.get("HUM_BACKEND", "generalized"))
+  env = envs.create(os.environ.get("EVAL_ENV", "humanoid"), backend=_os.environ.get("EVAL_BACKEND", "generalized"))
   act_dim = env.action_size
   if isinstance(params, dict) and "pi" in params:
     nrm = art.get("nrm", None)

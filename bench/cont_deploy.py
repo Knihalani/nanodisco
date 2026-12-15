@@ -92,11 +92,38 @@ def main():
       aparams_c, opt_c, env_state, obs, astate, memory = carry
       rngs = jax.random.split(jax.random.PRNGKey(100 + st), per)
       rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
-      scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
-          ap, op, rparams, rm, env["step"], env_state, obs, astate, rngs,
-          act_d, HIDDEN, float(_os.environ.get('DINNER_LR', '1e-3')), lambda p: jnp.asarray(0.0), epochs=int(_os.environ.get('DEPOCHS', '2')), validation_stride=per + 1, y_cost=0.0, z_cost=0.0))
-      co, _l = scan(aparams_c, opt_c, memory)
-      jax.block_until_ready(co)
+      # segmented chaining: short scans compile once and sustain much higher
+      # per-step throughput than one long scan (XLA long-scan pathology); the
+      # carry threads env_state/obs/astate/memory across segments so the math
+      # is identical to a single continuous scan.
+      _seglen = int(_os.environ.get("DSEG", "250"))
+      _scanfn = lambda ap, op, rm, es, ob, as_, seg_rngs: cont_train.scan_online_inner_updates_cont(
+          ap, op, rparams, rm, env["step"], es, ob, as_, seg_rngs,
+          act_d, HIDDEN, float(_os.environ.get('DINNER_LR', '1e-3')), lambda p: jnp.asarray(0.0), epochs=int(_os.environ.get('DEPOCHS', '2')), validation_stride=per + 1, y_cost=0.0, z_cost=0.0)
+      _scanj = jax.jit(_scanfn)
+      es_c, ob_c, as_c = env_state, obs, astate
+      _llosses = []
+      _st0 = _time.time() if '_time' in dir() else None
+      import time as _time
+      _st0 = _time.time()
+      for seg0 in range(0, per, _seglen):
+        nseg = min(_seglen, per - seg0)
+        seg_rngs = jax.random.split(jax.random.PRNGKey(1000 + st * 131 + seg0), nseg)
+        seg_rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(seg_rngs)
+        co, _l = _scanj(aparams_c, opt_c, memory, es_c, ob_c, as_c, seg_rngs)
+        jax.block_until_ready(co)
+        aparams_c, opt_c, es_c, ob_c, as_c, memory = co[0], co[1], co[2], co[3], co[4], co[5]
+        try:
+          import numpy as _np
+          _llosses.append(float(_np.nanmean(_np.asarray(_l[1]))))
+        except Exception:
+          pass
+        if seg0 == 0:
+          print(f"stage {st} seg0 ({nseg} steps) in {_time.time()-_st0:.0f}s", flush=True)
+      print(f"stage {st} scan total {_time.time()-_st0:.0f}s for {per} steps ({per*HORIZON*batch/(_time.time()-_st0)/1e3:.1f}k samples/s)", flush=True)
+      co = (aparams_c, opt_c, es_c, ob_c, as_c, memory)
+      import numpy as _np
+      _l = (None, _np.asarray(_llosses) if _llosses else _np.asarray([0.0]))
       try:
         import numpy as _np
         _ll = _np.asarray(_l[1]) if isinstance(_l, tuple) else _np.asarray(_l)

@@ -64,7 +64,7 @@ def main():
   steps = int(sys.argv[3]) if len(sys.argv) > 3 else 600
   kind = sys.argv[4] if len(sys.argv) > 4 else "nano"
   seed = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-  env = envs.create(os.environ.get("EVAL_ENV", "humanoid"), backend=os.environ.get("HUM_BACKEND", "generalized"))
+  env = envs.create(os.environ.get("EVAL_ENV", "humanoid"), backend=os.environ.get("EVAL_BACKEND", "generalized"))
   art = pickle.load(open(pkl_path, "rb"))
   if kind == "nano":
     states, rews = rollout_nano(env, art, steps, seed)

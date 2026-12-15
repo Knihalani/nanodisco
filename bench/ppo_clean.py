@@ -191,8 +191,8 @@ def main():
     rng, kr = jax.random.split(rng)
     params, opt, state, mr, bm, bv = train_step(params, opt, state, kr, nrm)
     jax.block_until_ready(mr)
-    if it < 50 and not warm:  # freeze stats after warmup
-      w = 1.0 / (it + 2)
+    if not warm:  # continuous online normalization: frozen stats explode under distribution shift
+      w = max(1.0 / (it + 2), 0.005)
       nrm = {"mean": (1 - w) * nrm["mean"] + w * bm, "var": (1 - w) * nrm["var"] + w * bv}
     if it % 10 == 0:
       el = time.time() - t0
