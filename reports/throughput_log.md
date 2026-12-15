@@ -940,3 +940,18 @@ Command buffers (CUDA graphs, `--xla_gpu_enable_command_buffer=+FUSION,+CUBLAS,+
 - Further discovery gains must cut per-candidate work: FLOPs and bytes in the inner loop, mainly 1024-slot retrieval × B24 × scen 6.
 - Memory is the cap on width: about 1.2 MB per lane in a single buffer.
 - The `gpu_profile` kernel breakdown (pop 8/64) is queued to say which kernels dominate.
+
+## 46. Native half-precision retrieval GEMMs (`ND_RETR_NATIVE=1`, opt-in, GPU-only)
+With `ND_RETR_DTYPE=fp16|bf16`, the N1 flags (§21) only *emulate* half-precision retrieval: inputs are rounded with `reduce_precision` and the GEMM stays fp32, so nothing gets faster. `ND_RETR_NATIVE=1` turns that path into a real fp16 GEMM: `einsum(a.astype(f16), b.astype(f16), preferred_element_type=f32)`. On the T4 this runs on tensor cores (65 vs 8 TFLOPS).
+
+The value semantics match the emulation: half×half products are exact in fp32 and accumulation stays fp32. The only change is the accumulation order inside the GEMM. `ND_RETR_ACC=half` keeps the emulation path.
+
+**CPU checks.**
+- Default path: code unchanged (Python-constant branch).
+- (4,80,64)×(4,1024,64) similarity GEMM, native vs emulated: max |Δ| 1.7e-4 on values up to 41.5, so relative ≈4e-6. Gradients are finite.
+- `check_cma_bitwise` with fp16 + native: finite. hist [−1.0499, −1.0446, −1.0695], vs emulated [−1.0499, −1.0492, −1.0543]. Generation 0 is identical; selection drift starts at generation 1 (accumulation order).
+- CPU wall: 28.9 s native vs 9.0 s emulated. Half GEMMs on CPU are slow, so this switch is for GPUs only.
+
+The N1 quality evidence (TOST at ±25% seed SD, 20 cells × 12 seeds) covers this value class.
+
+**T4 A/B:** queued as Devin job 4. It measures `gpu_width` at pop 8/24 and `perf_gate` at B2048 for fp32 vs emulated vs native. Turning it on for discovery is the owner's decision.
