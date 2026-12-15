@@ -87,7 +87,7 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 | 8 | **Deploy-time best-of-N** (N full runs, pick by training reward) | P(success) MemoryChain ×1.9–2.0; SpaceInvaders ×1.65–2.2; UmbrellaChain ×1.7; Breakout mean ×2.3. Never worse than 1 run on 13 datasets with parallel compute; N lanes vmap ≈free on T4 | Medium (CPU); a deploy lever, not a discovery lever | [R7, R19] |
 | 9 | **`core_subspace_dim=0`** for discovery | core-subspace waves −17 to −19% [R3b] (confounded with wave length); core_z hurts DAgger +0.132 [+0.017, +0.275]; CMA +0.05 n.s. [R25] | Medium-low | [R3b, R25] |
 | 10 | **fp16 tensor-core retrieval** (fp16 in, fp32 acc) | per generation est. 1.14–1.29 [L4]; old-code T4 +7% [v1 B3] | Quality passes (N1 TOST, all modes); speed unmeasured, needs a hand-written CUDA kernel on the T4. Statistical class | [L4, R9, N1, T4P] |
-| **R** | **Rule-architecture lever (research): transition-linked memory + k-step value iteration over slots** — D10 | **Largest measured effect in the program.** Oracle-ish CE-Q* corrective: K150 held-out regret −34% (α=1) to −60% (α=10), 23/24 scenarios better, including stoch/noisy; R25's best head was −0.124. Acc* ceiling 0.69 → 0.78 | Low as a *learned* rule. The signal used the true state id on base16; hidim/pixel need learned state aggregation. Not a throughput item | [R28, R25, R22] |
+| **R** | **Rule-architecture lever: CE planning over inferred states** (R30, landed as `ND_CE_PLAN`, opt-in) — D10 | **Largest measured effect in the program.** Held-out regret at α=3 with *no* true state id (leader-clustered EMA-centred key, 64 slots, 20-sweep VI): base16 ×0.47–0.52, hidim ×0.33–0.59, fewact ×0.20, K300 ×0.36, manyact ×0.63, biglong ×0.61 (det only). Inferred ≈ true-id CE (R28: −34% to −60%) | Medium-high on these groups (coordinator re-ran base16/hidim on the branch). Untested on pixel/catch/noisy observations and under CMA co-adaptation; merging aggregations destroy the gain. +2.4% FLOPs | [R28, R30] |
 
 **Conditional (T4 A/B only):** `exact_auc` (17x vs soft-regret truth [R10], but validity vs modal held-out 0.41 vs production 0.74 [R21]; −15.2% CPU cost [LL6]; score on modal K150 regret); σ 0.15 (1-seed lead, −3.0% all-group) [R26]; M1 e' (no catch + R1) 1.24x [0.65, 2.68] n.s. [M1]; Ridge-TR only if full-scale noise/signal ≤3x [P3, R4].
 
@@ -292,6 +292,17 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - Caveats: CE used the true state id and t; it is not yet a learned rule; hidim/pixel would need learned state aggregation. Do not add n-step returns or visit counts as rule inputs (≈0 gain).
 - Future fidelity targets should be Q*/CE-Q*-like, not the β=3 Q^π teacher [R28].
 
+**R30 update: CE-Q* works without the true state id. It is landed behind a flag.**
+- Online leader clustering of the rule's own EMA-centred key (cos ≥ 0.9, 64 slots per lane) matches true-id CE on base16, fewact and hidim.
+- The deployable stationary form (`ND_CE_PLAN=1`, 20 discounted VI sweeps, no horizon knowledge) cuts held-out regret ×0.2–0.6 at α=3.
+- The coordinator re-ran it on the branch: base16 ×0.52, hidim ×0.59. Flag off is bitwise (CMA sha f7e45a77).
+- Design rule: splitting states is harmless; merging them is fatal. So over-provision slots and use a high θ; never a fixed k.
+- **D10 next steps:**
+  1. Expose `ce_alpha` (and optionally θ) to CMA and run a discovery wave with the flag on.
+  2. Test pixel/catch/noisy observations, plus stochastic biglong at α=1.
+  3. Measure T4 latency at B24–256.
+  4. Score on the deployment recipe.
+
 ---
 
 ## 4. Deploy benchmark and the continuous system
@@ -397,7 +408,7 @@ Implied noise/signal = (1−ρ)/ρ, from single-evaluation retest.
 - [ ] A/B waves: legacy vs combo vs combo-no-catch, scored on the deployment recipe + a ≥15-seed catch probe [M1].
 - [ ] σ: 0.15 and decay 0.25→0.075 with hidim trained, ≥3 seeds, ≥20 gens [R26]. A CPU version (R29: 5-group z-normalised fitness, no catch, σ ∈ {0.075, 0.15, 0.25}, 3 seeds, held-out group) is running; use its result to choose the arms.
 - [ ] R28 follow-ups (CPU first, then T4):
-  - (a) CE-Q* corrective on fewact/hidim/K300, with learned state aggregation in place of the true id;
+  - (a) ~~CE-Q* with learned state aggregation~~: done on CPU (R30, `ND_CE_PLAN`). On the T4: B24–256 latency of the CE block, pixel/catch/noisy obs, a discovery wave with `ce_alpha` in the CMA vector, and deployment-recipe scoring;
   - (b) a prototype rule with transition-linked slots plus k-step VI, scored on deployment regret;
   - (c) refit the head to CE-Q*/Q* targets instead of the teacher [R28].
 

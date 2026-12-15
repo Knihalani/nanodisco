@@ -379,3 +379,43 @@ The box was shared with a concurrent fingerprint run, so treat absolute times as
 - INFO-only flag/XLA rows: on CPU these timings are not meaningful, and the XLA GPU flags are no-ops there.
 - SKIP rows: ND_SINGLE_READ and ND_GLUE_BLOCK (patches not landed); MinAtar fast path; exact_auc.
 - brax INFO.
+
+## 20. R30: CE planning over inferred states (`ND_CE_PLAN`, opt-in, default off)
+**What it is.** A rule-architecture lever, not a throughput item. It is logged here because it is the largest *effective-throughput* gain measured: for a given wall time, the inner learner reaches much lower regret.
+
+With the flag on, `apply_rule` does the following, using only `agent_out["key"]`:
+1. Leader-clusters each lane's EMA-centred key into ≤64 slots (θ = 0.9).
+2. Keeps per-lane transition counts and mean rewards over those slots.
+3. Runs 20 sweeps of discounted value iteration.
+4. Adds `ce_alpha·standardize_a(Q)` to `pi`.
+
+Details are in `reports/prototypes/R30/`. The sender's patch did not apply on INT and was hand-ported.
+
+**Exactness.**
+- Flag off: `check_cma_bitwise` sha f7e45a77 (identical to INT defaults); `perf_gate --quality-only` PASS.
+- Flag on with α = 0: bitwise-identical to flag off.
+
+**Effect (CPU, this tree).** Fresh agents, K150, B16, 3 held-out scenarios, final modal regret:
+
+| group | off | α=3 | ratio |
+|---|---|---|---|
+| base16 | 1.032 | 0.540 | ×0.52 |
+| hidim | 1.860 | 1.097 | ×0.59 |
+
+The R30 agent ran larger samples. At α=3:
+- base16 ×0.47, hidim ×0.33, fewact ×0.20;
+- K300 ×0.36, manyact ×0.63;
+- biglong ×0.61 (deterministic only).
+
+**Cost.**
+- +2.4% of retrieval FLOPs.
+- CPU wall time per inner step ×1.00–1.21.
+- Throughput in transitions/s is essentially unchanged; regret at fixed K drops 1.6–5×.
+
+**Not yet tested.**
+- pixel/catch/noisy observations.
+- Stochastic biglong at α=3 (≈0 gain there).
+- CMA co-adaptation of `ce_alpha`.
+- T4 latency.
+
+Turning the flag on in production is the owner's decision.
