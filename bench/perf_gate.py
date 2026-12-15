@@ -78,7 +78,8 @@ def build_discrete(batch=64, inner_steps=4):
   env = make_discrete_env("det", 50001, batch=batch)
   num_actions, horizon = env["num_actions"], env["horizon"]
   hidden = int(agent["gru_h"]["w"].shape[0])
-  env_step = mdps.Stepper(env)
+  # older trees (perf_ab --base) have no mdps.Stepper; the plain step is the same function
+  env_step = mdps.Stepper(env) if hasattr(mdps, "Stepper") else (lambda r, s, a: mdps.step(r, s, a, env))
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000), env)
   h = dagent.initial_state(batch, hidden)
   mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,

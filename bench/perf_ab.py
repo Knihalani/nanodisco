@@ -34,7 +34,12 @@ def run_gate(tree, harness, platform, mem_fraction, args_list, out, xla_flags=No
   if xla_flags:
     env["XLA_FLAGS"] = (env.get("XLA_FLAGS", "") + " " + xla_flags).strip()
   cmd = [sys.executable, harness, "--json-out", out] + args_list
-  subprocess.run(cmd, cwd=tree, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+  r = subprocess.run(cmd, cwd=tree, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+  if r.returncode != 0:
+    tail = "\n".join(r.stderr.strip().splitlines()[-15:])
+    hint = (f"\nhint: out of device memory at --mem-fraction {mem_fraction}; raise it if the GPU is free"
+            if "RESOURCE_EXHAUSTED" in r.stderr or "out of memory" in r.stderr.lower() else "")
+    raise RuntimeError(f"gate child failed (exit {r.returncode}) in {tree}:\n{tail}{hint}")
   return json.load(open(out))
 
 
