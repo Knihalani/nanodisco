@@ -117,6 +117,18 @@ class Backflip(Humanoid):
     cum = state.info["cum_rotation"]
 
     pipeline_state0 = state.pipeline_state
+    # symmetric sagittal projection: jumping/backflip explosion is left-right
+    # symmetric; averaging mirrored pairs makes the coordinated torque discovery
+    # trivial instead of exponentially unlikely, while lateral joints stay free
+    # for balance.  (env design, applies to any algorithm)
+    if float(_os.environ.get('SYM_ACTIONS', '0')) > 0.5:
+      pairs = ((5, 9), (6, 10), (11, 14), (12, 15), (13, 16))
+      a = action
+      for i, j in pairs:
+        m = 0.5 * (a[..., i] + a[..., j])
+        a = a.at[..., i].set(m)
+        a = a.at[..., j].set(m)
+      action = a
     pipeline_state = self.pipeline_step(pipeline_state0, action)
 
     ang, ux, uz = torso_up_angle(pipeline_state)
