@@ -766,3 +766,53 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 
   So the record reproduces the flag bitwise end to end, and without either CE stays off.
 - `bench/check_ce_auto.py`: 22/22 PASS.
+
+## 35. CE planner cost: `ND_CE_FAST`, `ND_CE_WARM`, and where the overhead actually is (CPU)
+Goal: CE planning (`ND_CE_PLAN=1`, §32–33) at the same speed as CE off. Commits 52319f5 (FAST/WARM variants) and c3b0c0d (`ND_CE_FAST_LEAD` / `ND_CE_FAST_VI` profiling sub-switches, default 1). All flags default off; the CMA default sha stays **f7e45a77**, and `check_ce_auto` 22/22 PASS.
+- **`ND_CE_FAST=1`** (rounding class): leader clustering scored against the window-start centroids with one batched matmul plus a (T,T) gram, and the transition normalisation folded into the backup (`(n @ v) / tot`, no normalised copy of the (B,C,A,C) table).
+- **`ND_CE_WARM=1`** (semantic): value iteration starts from the previous update's V (memory leaf `ce_v`) instead of `max_a r_hat`, so `ND_CE_SWEEPS` can be small. Stationary mode only.
+- Unchanged default path: the VI scan now carries only the last Q instead of stacking all sweeps; this is bitwise identical (CE-on α1 CMA hist −1.0396 / −1.0580 / −1.0704, as §25).
+
+**Isolated micro (B32, T20, ms per CE call; A = 3 / 5 / 10 actions):** default 2.16 / 5.64 / 7.30; fast 1.84 / 3.68 / 4.61; fast+warm4 1.29 / 2.04 / 3.19; fast+warm2 1.16 / 1.52 / 2.56.
+
+**In the real pipeline the micro gain does not hold.** `suite.run_bench_seeds`, 4 seeds, K150, min of 4 reps, exec s:
+
+| variant | Asterix | SpaceInvaders |
+|---|---|---|
+| off (best of 2 runs) | 11.62 | 9.02 |
+| default (20 sweeps) | 12.63 (+9%) | 10.16 (+13%) |
+| 1 sweep | 11.69 | 9.76 |
+| fast | 13.89 | 9.96 |
+| fast lead only | 13.16 | 10.77 |
+| fast VI only | 12.72 | 9.94 |
+| warm, 2 sweeps (no fast) | 11.78 | 9.80 |
+
+- The FAST leader clustering is a **regression** on CPU in the pipeline (Asterix 13.2 vs 12.6 s), although it wins in isolation. FAST VI is neutral. FAST stays opt-in; it may still pay on a GPU (fewer, larger kernels) — unmeasured.
+- The 20 VI sweeps are most of the CE cost: 1 sweep or warm+2 sweeps is ≈ off on Asterix and +8% on SpaceInvaders (the rest is clustering plus count bookkeeping).
+
+**Deployment A/B** (`final_bench` envs, v2 artifact, K400, 8 paired seeds, 14 envs that run in this container; R31-style z, bootstrap CI over envs):
+
+| variant | final z vs off | final z vs default | curve z vs default | exec vs off |
+|---|---|---|---|---|
+| default | +0.74 [+0.23, +1.33] | — | — | 1.107 |
+| fast | +0.72 | +0.05 [−0.09, +0.18] | +0.08 | 1.165 |
+| warm2 | +0.67 | −0.08 [−0.53, +0.24] | −0.04 | 1.086 |
+| warm4 | +0.49 | −0.21 [−0.55, +0.07] | −0.10 | 1.084 |
+| fast+warm2 | +0.58 | −0.23 [−0.74, +0.16] | −0.05 | 1.089 |
+| fast+warm4 | +0.69 | −0.06 [−0.40, +0.19] | −0.02 | 1.073 |
+
+- On the deploy suite warm saves only 2–3 points of the ≈11% CE overhead (one run per variant; single-env exec swings ±10–15%), and all four warm variants trend slightly negative vs default (none significant). **Default stays the deploy recommendation.**
+
+**R30 harness quality** (v11exp α3, K150, 24 scenarios per group; paired vs default over 4 groups): fast final +1.6% [−1.9, +4.9], curve +0.3%; fast+warm2 final −4.3% [−11.8, +3.0], curve **−2.3% [−4.1, −0.6]** (better); fast+warm4 final −5.2%, curve −1.8%. Warm reduces CE's early-curve cost on these synthetic tasks; it does not carry over to the deploy suite above.
+
+**Discovery (groups-CMA wave, `e2e/wave.py`, warm compile cache, s/gen = (6-gen − 2-gen)/4):**
+
+| variant | s/gen | vs off |
+|---|---|---|
+| off (2 runs) | 10.7 / 10.3 | — |
+| default | 13.0 | **+24%** |
+| warm, 2 sweeps | 11.2 | **+6%** |
+
+Off hists are bitwise identical between the two off runs.
+
+**Recommendation (owner decision).** For CE *during discovery* (R33 FIX3/R34 style), `ND_CE_WARM=1 ND_CE_SWEEPS=2` removes ≈75% of the per-generation CE cost (+24% → +6%); its quality effect on discovered rules is untested (semantic). For deployment keep the default (20 sweeps, no warm): the speed gain there is ≤3 points and the quality trend is slightly negative. `ND_CE_FAST` is not a CPU speedup.
