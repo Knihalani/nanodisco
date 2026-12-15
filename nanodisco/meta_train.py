@@ -55,19 +55,26 @@ def _rollout_then_grad(p, rule_params, memory, env_step_impl, env_state, obs, h,
   # jax.random.categorical(key, logits) == argmax(gumbel(key, logits.shape) + logits):
   # draw all T gumbel tensors in one batched call before the scan (same bits).
   gumbels = jax.vmap(lambda k: jax.random.gumbel(k, (obs.shape[0], num_actions), jnp.float32))(step_rngs)
+  # Envs exposing the noise/dynamics split (mdps.Stepper): draw every step's env
+  # noise for the whole rollout in one batched call too (same keys, same bits).
+  hoist_env = hasattr(env_step_impl, "noise") and hasattr(env_step_impl, "given_noise")
+  env_in = jax.vmap(env_step_impl.noise)(step_rngs) if hoist_env else step_rngs
 
   def rollout_step(scan_carry, inp):
-    step_rng, gumbel_t = inp
+    env_in_t, gumbel_t = inp
     env_state_t, obs_t, h_t = scan_carry
     x_t, new_h = compact_agent.cell(p, h_t, obs_t)
     logits = compact_agent.policy_logits(p, x_t, new_h, num_actions)
     action = jnp.argmax(gumbel_t + logits, axis=-1).astype(jnp.int32)
-    new_env_state, next_obs, reward, terminal = env_step_impl(step_rng, env_state_t, action)
+    if hoist_env:
+      new_env_state, next_obs, reward, terminal = env_step_impl.given_noise(env_in_t, env_state_t, action)
+    else:
+      new_env_state, next_obs, reward, terminal = env_step_impl(env_in_t, env_state_t, action)
     h_next = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
     return (new_env_state, next_obs, h_next), (obs_t, new_h, action, reward, terminal)
 
   (new_env_state, final_obs, final_h), traj = jax.lax.scan(
-      rollout_step, (env_state, obs, h), (step_rngs, gumbels))
+      rollout_step, (env_state, obs, h), (env_in, gumbels))
   observations, hs, actions, rewards, terminal = traj
 
   # Static zero loss weights (deployment uses y_cost=z_cost=0): those heads get

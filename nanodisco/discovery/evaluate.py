@@ -75,8 +75,7 @@ def _eval_discovered_program(rule_params, rule_memory, agent_params, env_arrays,
   hidden = int(agent_params["gru_h"]["w"].shape[0])
   batch = env["batch_size"]
 
-  def env_step(rng, state, action):
-    return mdps.step(rng, state, action, env)
+  env_step = mdps.Stepper(env)
   rngs = jax.random.split(jax.random.PRNGKey(42000 + seed), (inner_steps, env["horizon"]))
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000 + seed), env)
   h = compact_agent.initial_state(batch, hidden)

@@ -78,7 +78,7 @@ def build_discrete(batch=64, inner_steps=4):
   env = make_discrete_env("det", 50001, batch=batch)
   num_actions, horizon = env["num_actions"], env["horizon"]
   hidden = int(agent["gru_h"]["w"].shape[0])
-  env_step = lambda rng, s, a: mdps.step(rng, s, a, env)
+  env_step = mdps.Stepper(env)
   es, obs, _, _ = mdps.reset(jax.random.PRNGKey(43000), env)
   h = dagent.initial_state(batch, hidden)
   mem = rule_episodic.initial_memory(memory=12, batch_size=batch, key_dim=64,

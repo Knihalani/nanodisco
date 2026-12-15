@@ -226,28 +226,66 @@ def render(state, env):
   return jnp.concatenate([emb, time], axis=-1)
 
 
-def step(rng, state, action, env):
-  idx = jnp.arange(env["batch_size"])
-  reward = env["reward"][idx, state[:, 0], action]
+def step_noise(rng, env):
+  """Every random draw of `step`; it depends only on rng, not on state or action.
+
+  step(rng, s, a) == step_given_noise(step_noise(rng), s, a) bitwise, so a rollout
+  can draw the noise for all T steps in one batched (vmapped) call before its scan
+  (same keys, same bits) instead of running threefry inside every loop iteration."""
   rng = rng if rng is not None else jax.random.PRNGKey(0)
   step_rng, noise_rng, reset_rng = jax.random.split(rng, 3)
+  out = {}
+  if env.get("transition_probs") is not None:
+    # jax.random.categorical(k, logits) == argmax(gumbel(k, logits.shape) + logits)
+    out["gumbel"] = jax.random.gumbel(
+        step_rng, (env["batch_size"], env["num_states"]), jnp.float32)
+  noise = env.get("reward_noise", 0.0)
+  if not isinstance(noise, float) or noise != 0.0:
+    out["reward_noise"] = noise * jax.random.normal(noise_rng, (env["batch_size"],), dtype=jnp.float32)
+  keys = jax.random.split(reset_rng, env["batch_size"])
+  out["reset_s"] = jax.vmap(lambda k: jax.random.randint(k, (), 0, env["num_states"]))(keys).astype(jnp.int32)
+  return out
+
+
+def step_given_noise(noise_draws, state, action, env):
+  idx = jnp.arange(env["batch_size"])
+  reward = env["reward"][idx, state[:, 0], action]
   if env.get("transition_probs") is None:
     next_s = env["transition"][idx, state[:, 0], action]
   else:
-    logits = jnp.log(env["transition_probs"] + 1e-12)
-    next_s = jax.random.categorical(step_rng, logits[idx, state[:, 0], action], axis=-1).astype(jnp.int32)
+    # log of the gathered rows only (elementwise, so identical to gathering the log table)
+    logits = jnp.log(env["transition_probs"][idx, state[:, 0], action] + 1e-12)
+    next_s = jnp.argmax(noise_draws["gumbel"] + logits, axis=-1).astype(jnp.int32)
   noise = env.get("reward_noise", 0.0)
   if not isinstance(noise, float) or noise != 0.0:
-    reward = reward + noise * jax.random.normal(noise_rng, reward.shape, dtype=jnp.float32)
+    reward = reward + noise_draws["reward_noise"]
   next_t = state[:, 1] + 1
   terminal = next_t >= env["horizon"]
-
-  keys = jax.random.split(reset_rng, state.shape[0])
-  reset_s = jax.vmap(lambda k: jax.random.randint(k, (), 0, env["num_states"]))(keys).astype(jnp.int32)
-  carry_s = jnp.where(terminal, reset_s, next_s)
+  carry_s = jnp.where(terminal, noise_draws["reset_s"], next_s)
   carry_t = jnp.where(terminal, jnp.zeros_like(next_t), next_t)
   carry = jnp.stack([carry_s, carry_t], axis=-1)
   return carry, render(carry, env), reward.astype(jnp.float32), terminal
+
+
+def step(rng, state, action, env):
+  return step_given_noise(step_noise(rng, env), state, action, env)
+
+
+class Stepper:
+  """env_step_impl for `env` that also exposes the noise/dynamics split of `step`
+  (rollouts that know the protocol hoist all random draws out of their scan)."""
+
+  def __init__(self, env):
+    self.env = env
+
+  def __call__(self, rng, state, action):
+    return step(rng, state, action, self.env)
+
+  def noise(self, rng):
+    return step_noise(rng, self.env)
+
+  def given_noise(self, noise_draws, state, action):
+    return step_given_noise(noise_draws, state, action, self.env)
 
 
 def q_tables(env, gamma: float = 0.99):
