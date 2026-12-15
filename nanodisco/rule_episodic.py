@@ -172,6 +172,7 @@ WRITE_KEY_GATHER = _os.environ.get("ND_WRITE_KEY_GATHER", "1") == "1"
 TOP2_NOSORT = _os.environ.get("ND_TOP2_NOSORT", "1") == "1"
 PI_BLOCK = _os.environ.get("ND_PI_BLOCK", "1") == "1"
 TEMP_IN_QUERY = _os.environ.get("ND_TEMP_IN_QUERY", "1") == "1"
+WK_FROM_QUERY = _os.environ.get("ND_WK_FROM_QUERY", "1") == "1"
 
 
 def _softmax_read(sim, temp, logmass, vals):
@@ -323,7 +324,16 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # its running estimate re-spreads the discriminating directions.  Unlike
   # batch-statistics centering this is exact per instance, works at batch 1,
   # and adds no cross-lane coupling.
-  if KEY_EMA and "key_mean" in memory:
+  _query_c = None
+  if KEY_EMA and "key_mean" in memory and WRITE_KEY_GATHER and WK_FROM_QUERY:
+    # The centered, renormalized write key is the taken action's row of the
+    # centered, renormalized query (same elementwise ops on the same row): center
+    # the (T,B,A,K) queries once and gather, instead of re-centering the gathered row.
+    kmq = memory["key_mean"].astype(query_raw.dtype)  # (B,K)
+    query_c = query_raw - kmq[None, :, None, :]
+    _query_c = query_c / (jnp.linalg.norm(query_c, axis=-1, keepdims=True) + 1e-3)
+    write_key = batch_lookup(_query_c, actions)
+  elif KEY_EMA and "key_mean" in memory:
     km = memory["key_mean"].astype(write_key.dtype)  # (B,K)
     write_key_c = write_key - km[None, :, :]
     write_key = write_key_c / (jnp.linalg.norm(write_key_c, axis=-1, keepdims=True) + 1e-3)
@@ -357,7 +367,9 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   latent = z_taken.shape[-1]
 
   query = query_raw
-  if KEY_EMA and "key_mean" in memory:
+  if _query_c is not None:
+    query = _query_c
+  elif KEY_EMA and "key_mean" in memory:
     kmq = memory["key_mean"].astype(query.dtype)  # (B,K)
     query_c = query - kmq[None, :, None, :]
     query = query_c / (jnp.linalg.norm(query_c, axis=-1, keepdims=True) + 1e-3)
