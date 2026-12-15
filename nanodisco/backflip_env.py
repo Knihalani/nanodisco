@@ -37,7 +37,22 @@ class Backflip(Humanoid):
   """Humanoid backflip task."""
 
   def __init__(self, **kwargs):
-    super().__init__(**kwargs)
+    # load the jump-capable humanoid xml (reduced joint damping, boosted leg
+    # gears, widened ctrlrange) instead of the stock asset
+    import os as _os
+    from brax.io import mjcf as _mjcf
+    _orig_load = _mjcf.load
+    _jump_xml = _os.path.join(_os.path.dirname(__file__), "humanoid_jump.xml")
+    if _os.environ.get("JUMP_XML", "1") == "1" and _os.path.exists(_jump_xml):
+      def _redirected(path, *a, **k):
+        return _orig_load(_jump_xml, *a, **k)
+      _mjcf.load = _redirected
+      try:
+        super().__init__(**kwargs)
+      finally:
+        _mjcf.load = _orig_load
+    else:
+      super().__init__(**kwargs)
     # gravity curriculum: GRAVITY_SCALE < 1 makes flipping physically easier
     # (longer airtime, lower spin requirement) while preserving full causal
     # structure -- unlike velocity injection, every reward is earned by the

@@ -103,6 +103,10 @@ early diagnostic.**
 | CEM, stock gears, 0.55g gravity | zmax 1.41 — even half-gravity does not enable it |
 | random + assist-velocity injection, 0.55g | full rotation completes (118%) — ballistic flight physics works fine once airborne; the constraint is purely generating liftoff velocity with joint torques |
 | CEM optimizing for max upward torso velocity | 1.87 m/s spikes achieved — upward velocity is physically generatable, but only as brief uncontrolled whips in fallen/flailing states, never as sustained extension; zmax still 1.41 |
+| CEM, positional backend | zmax 1.42 — backend-independent |
+| CEM, modified XML (leg gears 2-3x, joint damping slashed 10x, ctrlrange widened 2.5x) | zmax 1.41 — actuator strengthening definitively exonerated |
+| injected 0-3 m/s vertical velocity (measurement sanity) | zmax up to 1.70 — measurement correct, ballistic flight normal |
+| final training wave: gravity curriculum 0.3g start, no assist, dense correct rise ladder, 2 replicas | zmax 1.40, airborne 0% — even the most favorable causal curriculum does not produce liftoff |
 
 Interpretation: ballistic flight is physically normal in the sim — injected
 velocity produces correct airborne rotation including full flips. What no
