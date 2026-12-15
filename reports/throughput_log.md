@@ -888,3 +888,19 @@ No correctness bug in the changed numerics: every finding was a nit, an error-pa
 ## 43. R35 CE descriptor landed opt-in (`ND_CE_DESC=key|exact|oracle`, `ND_CE_DIAG`); defaults bitwise
 R35's recommended patch (`reports/prototypes/R35/R35_recommended.diff`, written against 5906f22) is ported by hand onto the CE FAST/WARM code: `exact` = exact-match leader assignment on the agent's frozen key pre-activation `key_obs(obs)` with the phase clock zeroed (32-d, no EMA centring; never merges distinct observations until the lane is full); `oracle` = the same on a fixed Gaussian projection of the raw env observation (upper-bound prototype); `ND_CE_DIAG=1` = host callback of slot ids / obs hashes / blocked opens into `rule_episodic.CE_DIAG_SINK`. `meta_train._rollout_then_grad` passes the raw observations and the key pre-activation to the rule only when one of these is on. The exact/oracle descriptor bypasses the `ND_CE_FAST` leader path (the VI part of FAST/WARM still applies, so `exact` + `ND_CE_WARM=1 ND_CE_SWEEPS=2` + more slots is the R35-suggested capacity experiment). `CE_DESC`/`CE_DIAG` key the suite program cache. Invalid `ND_CE_DESC` raises.
 **Verification.** `check_cma_bitwise` sha f7e45a77 (CE off); `check_ce_auto` ALL PASS; `ND_CE_PLAN=1` default descriptor: suite curves on FourRooms (2 seeds, K40) identical to HEAD (1898b8f2). exact / oracle / exact+FAST+WARM2+256 slots run and stay finite (FourRooms, Catch). R35 measured exact-64 +0.03 z vs CE-64 (n.s.) at ×1.085 compute: **not a default**; it is the base for the capacity work (Oracle-256 +0.29 z).
+
+## 44. First T4 measurement: `perf_ab.py --platform cuda` (Tesla T4, jax 0.12.1, driver 580)
+This is the first GPU number in this log. It was run by a Devin session on a Tesla T4, with `perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048 --mem-fraction 0.5`. The script's default child cap of 0.1 ran out of memory at B2048. It compares the original baseline commit with the branch head at 6dc3978 and takes the median of 3 rounds. The baseline needed a temporary `mdps.Stepper` compatibility shim; Devin removed it after the run.
+
+| batch | discrete tps base → cur | speedup | continuous tps base → cur | speedup |
+|---|---|---|---|---|
+| B64 (cont B32) | 128,202 → 312,280 | **2.44x** | 56,799 → 94,805 | **1.67x** |
+| B512 (cont B256) | 378,579 → 820,434 | **2.17x** | 189,321 → 309,909 | **1.64x** |
+| B2048 (cont B1024) | 369,355 → 982,365 | **2.66x** | 236,110 → 337,493 | **1.43x** |
+
+quality=ok at every batch. Step wall time was 523 s.
+
+**What this tells us.**
+- Discrete gains on the T4 (2.2–2.7x) are about twice the CPU gate's figure (1.23x). That is the launch-bound effect the kernel-count reductions (§3–§12) predicted.
+- The baseline saturates at about 375k tps from B512 up. The current code is still climbing at B2048 (982k), so on the GPU the old per-step program was bound by kernel launches, not by FLOPs.
+- Continuous gains are smaller (1.4–1.7x). Brax-side physics dominates there and was out of scope.
