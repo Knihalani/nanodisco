@@ -12,6 +12,7 @@ Checkpoints to artifacts/contwave1_ckpt.pkl after every generation.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 import pickle
@@ -37,6 +38,10 @@ SLOTS = 128
 MEMVEC = 12
 NUM_PROBES = 16
 HORIZON = 20
+
+
+# Opt-in: NANODISCO_WIDE=1 evaluates all fitness seeds in one vmapped call (CB3).
+WIDE = os.environ.get("NANODISCO_WIDE", "0") == "1"
 
 
 def make_env_fitness(env_name, batch, inner_steps, act_dim_cache={}):
@@ -120,6 +125,17 @@ def main():
 
   def fitness_pop(zs, gen):
     """zs: (pop, ndim). returns (pop,) mean fitness across envs x seeds."""
+    if WIDE:
+      # CB3: all (seed, member) evaluations as ONE vmapped call per env:
+      # nseeds*pop*batch physics lanes per step instead of pop*batch, same
+      # keys / same per-member math (rounding-level differences from batching).
+      rngs = jnp.concatenate([jax.random.split(jax.random.PRNGKey(gen * 131 + seed * 7 + 1), pop)
+                              for seed in range(nseeds)])
+      zs_w = jnp.tile(zs, (nseeds, 1))
+      totals = jnp.zeros((pop,), dtype=jnp.float32)
+      for name, vf in env_fns:
+        totals = totals + vf(zs_w, rngs).reshape(nseeds, pop).sum(0)
+      return totals / (nseeds * len(env_fns))
     totals = jnp.zeros((pop,), dtype=jnp.float32)
     for seed in range(nseeds):
       rngs = jax.random.split(jax.random.PRNGKey(gen * 131 + seed * 7 + 1), pop)

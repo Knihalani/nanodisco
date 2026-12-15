@@ -7,13 +7,23 @@ appended to observations so the rule memory keying distribution matches training
 
 from __future__ import annotations
 
+import os
+
 import jax
 import jax.numpy as jnp
 
 
-def make_env(name: str, batch: int, horizon: int = 20):
+def make_env(name: str, batch: int, horizon: int = 20, backend: str = "generalized",
+             linesearch: str | None = None):
+  """backend: Brax physics backend ('generalized' default = previous behaviour;
+  'spring' / 'positional' / 'mjx' selectable).  linesearch: generalized-backend
+  constraint solver loop strategy, see nanodisco.brax_fast (None -> env var
+  NANODISCO_BRAX_LS, default 'original' = unpatched jaxopt)."""
   from brax import envs as brax_envs
-  benv = brax_envs.create(name.split("#")[0], batch_size=batch)
+  if backend == "generalized" and (linesearch is not None or "NANODISCO_BRAX_LS" in os.environ):
+    from . import brax_fast
+    brax_fast.install(linesearch)
+  benv = brax_envs.create(name.split("#")[0], batch_size=batch, backend=backend)
   act_dim = benv.action_size
   obs0 = benv.reset(jax.random.PRNGKey(0)).obs
   flat_dim = int(obs0.shape[-1])
