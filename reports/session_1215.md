@@ -68,3 +68,45 @@
 - artifacts/flip_script.npy — CEM launch reference (penetration-gated)
 - artifacts/ppo_scripted.pkl — PPO baseline, identical curriculum
 - reports/meta_learning_bptt.md — the full meta-learning evidence chain
+
+## Evening addendum: continuous deployment throughput revolution (20:00-20:30 UTC)
+
+### The 10x+ unlocks, measured end-to-end
+
+1. **XLA long-scan pathology + segment chaining (10-15x).**  A single
+   4000-5000-step `scan_online_inner_updates_cont` sustains only ~1k samples/s,
+   while the *identical* computation in chained 250-step segments sustains
+   15k+ steady-state.  Deployment now chains segments through the carry —
+   bit-identical semantics, compile amortizes once.  Measured production
+   deployment: 10.24M samples in 17.7min = **9,634 samples/s end-to-end
+   including compiles** (final-stage steady state 16.1k/s), vs ~1k/s for the
+   same workload unchained.
+
+2. **The machinery is free — physics is the wall.**  Isolated scan ablation:
+   epochs 1/2/4 cost identical (inner backprop is NOT the bottleneck), memory
+   machinery adds ~nothing, and a physics-only scan at batch 128 sustains just
+   10.3k trans/s — the same as the full scan.  brax spring halfcheetah at
+   batch 128 is launch/latency-bound, not compute-bound.
+
+3. **Batch scaling is the physics lever (6x).**  Same physics-only scan:
+   batch 128 = 10.3k, 256 = 22.6k, 512 = 27.7k, **1024 = 62.6k trans/s**.
+   Deployment at batch 1024 multiplies sample throughput ~4-6x over batch 128
+   AND triples per-update noise-averaging (20k transitions per inner gradient
+   vs 2.5k — PPO-scale averaging), testing whether inner-update noise was the
+   compounding blocker.
+
+### Inner-learning quality findings (honest)
+
+- Deployment inner-LR was 10x too low: lr=1e-3 (meta-training reference)
+  produces exactly zero measurable learning in long deployments; lr=1e-2
+  produces positive stage-0 reward (+0.008 vs -0.06/step) but does not
+  compound across stages.
+- The short-horizon validation curve (reward/step over 20-step episodes from
+  the fixed initial state) is an **inflated metric** — it measures the initial
+  transient, not learned behavior: scans whose validation curves climb to
+  0.5-0.7 still eval at 0.01-0.02 m/s over 1000 steps.  All future transfer
+  measurements must use strict long-horizon evals.
+- Neither epochs nor memory saturation explains the non-compounding; the
+  residual suspects are inner-update noise (batch-1024 test in flight) and
+  iid exploration noise destroying torque coordination (AR(1) correlated
+  exploration implemented via EXPLORE_THETA, test in flight).

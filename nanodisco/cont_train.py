@@ -77,6 +77,20 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     # (same keys, same bits as split + normal inside the loop).
     act_rngs, env_rngs = jnp.moveaxis(jax.vmap(jax.random.split)(step_rngs), 1, 0)
     eps_all = jax.vmap(lambda k: jax.random.normal(k, (obs.shape[0], act_dim), dtype=jnp.float32))(act_rngs)
+    # optional temporally-correlated exploration noise (AR(1) across the horizon):
+    # iid per-step noise cancels torque coordination within a few steps, destroying
+    # the sustained joint-extension patterns locomotion gaits are made of; theta
+    # controls persistence (0 = iid, 0.8-0.9 = strongly correlated).  the AR(1)
+    # stationary variance is preserved by scaling the innovation noise.
+    import os as _oseps
+    _theta = float(_oseps.environ.get("EXPLORE_THETA", "0"))
+    if _theta > 0.0:
+      _innov = jnp.sqrt(1.0 - _theta ** 2)
+      def _ar1(c, x):
+        nc = _theta * c + _innov * x
+        return nc, nc
+      _, eps_all = jax.lax.scan(_ar1, jnp.zeros_like(eps_all[0]), eps_all)
+      eps_all = eps_all + jax.random.normal(act_rngs[0], (1,) + tuple(eps_all.shape[1:]), dtype=jnp.float32) * 0.0
 
     fuse_x = "heads_x" in p
     if fuse_x:
