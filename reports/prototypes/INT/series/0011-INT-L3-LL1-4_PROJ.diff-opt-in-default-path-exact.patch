@@ -1,0 +1,129 @@
+From e0c4c158482775068e192f82884808bc7aaedd89 Mon Sep 17 00:00:00 2001
+From: int <int@localhost>
+Date: Mon, 14 Dec 2026 22:50:52 +0000
+Subject: [PATCH 11/19] INT L3: LL1/4_PROJ.diff [opt-in (default path exact)]
+
+---
+ nanodisco/rule_episodic.py | 53 ++++++++++++++++++++++++++++++++------
+ 1 file changed, 45 insertions(+), 8 deletions(-)
+
+diff --git a/nanodisco/rule_episodic.py b/nanodisco/rule_episodic.py
+index 4e6d7ca..b093e51 100644
+--- a/nanodisco/rule_episodic.py
++++ b/nanodisco/rule_episodic.py
+@@ -75,7 +75,7 @@ def init_params(rng, feature_dim: int, latent: int = 16,
+ 
+ def initial_memory(memory: int = 24, batch_size: int | None = None,
+                    key_dim: int = 64, value_dim: int = 32, slots: int = 128,
+-                   storage_dtype=jnp.float32):
++                   storage_dtype=jnp.float32, proj_dim: int | None = None):
+   shape = (memory,) if batch_size is None else (batch_size, memory)
+   vec = jnp.zeros(shape, dtype=jnp.float32)
+   if batch_size is None:
+@@ -88,7 +88,9 @@ def initial_memory(memory: int = 24, batch_size: int | None = None,
+       "ptr": jnp.zeros((batch_size,), dtype=jnp.int32),
+         "clock": jnp.zeros((batch_size,), dtype=jnp.float32),
+       "key_mean": jnp.zeros((batch_size, key_dim), dtype=jnp.float32),
+-  }
++  } | ({} if proj_dim is None else {
++      # slot_val @ W_rn cache (see apply_rule PROJ_READ); zero values project to zero.
++      "slot_proj": jnp.zeros((batch_size, slots, proj_dim), dtype=jnp.float32)})
+ 
+ 
+ # Deployment-tunable retrieval sparsification.  NOTE: negative result (Dec 2025
+@@ -175,6 +177,7 @@ TEMP_IN_QUERY = _os.environ.get("ND_TEMP_IN_QUERY", "1") == "1"
+ WK_FROM_QUERY = _os.environ.get("ND_WK_FROM_QUERY", "1") == "1"
+ SIM_COLSCATTER = _os.environ.get("ND_SIM_COLSCATTER", "1") == "1"
+ NOV_FROM_SIM = _os.environ.get("ND_NOV_FROM_SIM", "1") == "1"
++PROJ_READ = _os.environ.get("ND_PROJ_READ", "1") == "1"
+ 
+ 
+ def _softmax_read(sim, temp, logmass, vals):
+@@ -209,6 +212,19 @@ def _softmax_read_mq(simT, logmass, vals):
+   return val, 1.0 / z
+ 
+ 
++def _pi_af_weights(params, n_af, rank, value_dim):
++  """PI_BLOCK action-feature weight (n_af, rank+2): [w_af | pi_mem col | val_read(rn) col]."""
++  pi_scale = params.get("pi_in_scale", 1.0)
++  pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
++  mem_w = params["pi_mem"]["w"]
++  w_af = pi_w[3 * rank:]
++  o_ro = n_af - (2 * value_dim + 2)  # action_feat ends with [ro, rn, co, cn]
++  w_mem_col = jnp.zeros((n_af, 1), jnp.float32).at[o_ro:].set(mem_w[:2 * value_dim + 2])
++  vr = params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)})
++  w_vsn_col = jnp.zeros((n_af, 1), jnp.float32).at[o_ro + value_dim:o_ro + 2 * value_dim].set(vr["w"])
++  return jnp.concatenate([w_af, w_mem_col, w_vsn_col], axis=-1)
++
++
+ def _bm_to_tb(x, t, a):
+   b = x.shape[0]
+   return jnp.transpose(x.reshape(b, t, a, -1), (1, 0, 2, 3))
+@@ -443,6 +459,11 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+   _fp32 = lambda x: x.dtype not in (jnp.float16, jnp.bfloat16)
+   shared_qk = (SHARED_QK and not TOPK and ITER_READS == 1 and not ACCUM_WRITE and _fp32(slot_key)
+                and _fp32(slot_val) and steps <= slots)
++  n_af_static = 3 + agent_out["z"].shape[-1] + key_source.shape[-1] + 2 * value_dim + 2
++  proj_read = (PROJ_READ and shared_qk and SIM_COLSCATTER and PI_BLOCK and "slot_proj" in memory
++               and params["pi_in"]["w"].shape[0] == 3 * rank + n_af_static
++               and params["pi_mem"]["w"].shape[0] == 2 * value_dim + 6
++               and memory["slot_proj"].shape[-1] == rank + 2)
+   if shared_qk:
+     n_act = query.shape[2]
+     qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)
+@@ -586,8 +607,19 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     sim_w = jnp.einsum("btk,bqk->btq", wk_b, qb)  # (B,T,Q): advanced indices first
+     sim_old, _ro = jax.lax.optimization_barrier((sim_old, _ro))
+     sim_new = sim_old.at[flat_batch, :, pos].set(sim_w)
+-    _rn, _cn = _softmax_read(sim_new, None, jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6), new_slot_val)
++    _lm_new = jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6)
++    _rn, _cn = _softmax_read(sim_new, None, _lm_new, new_slot_val)
+     retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
++    if proj_read:
++      # retrieved_new only feeds the action-feature GEMM linearly, so read the cached
++      # (B,M,R+2) projection slot_val @ W_rn instead of the 64-wide values:
++      # ((e@V)/z)@W == (e@(V@W))/z up to summation order.  The cache is kept in the
++      # memory carry and only the written rows are updated.
++      w_rn = _pi_af_weights(params, n_af_static, rank, value_dim)[n_af_static - (2 * value_dim + 2) + value_dim:n_af_static - 2]
++      wp = jnp.einsum("nv,vo->no", wv.astype(jnp.float32), w_rn)
++      new_slot_proj = memory["slot_proj"].reshape((-1, w_rn.shape[-1])).at[flat_pos].set(wp).reshape(memory["slot_proj"].shape)
++      _pn, _ = _softmax_read(sim_new, None, _lm_new, new_slot_proj)
++      proj_new = _bm_to_tb(_pn, steps, n_act)  # (T,B,A,R+2)
+   elif shared_qk and SIM_SCATTER:
+     # Patch the written rows of the (dead after the first read) similarity buffer
+     # in place: B*T rows of T*A floats instead of a full (B,M,Q) select pass.
+@@ -635,14 +667,17 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+     # ride along as two extra output columns of the action-feature GEMM, removing
+     # the (T,B,A,134) concat and two N=1 GEMMs.  Exact up to summation order.
+     w_rb, w_t, w_nt, w_af = (pi_w[:rank], pi_w[rank:2 * rank], pi_w[2 * rank:3 * rank], pi_w[3 * rank:])
+-    o_ro = n_af - (2 * value_dim + 2)  # action_feat ends with [ro, rn, co, cn]
+-    w_mem_col = jnp.zeros((n_af, 1), jnp.float32).at[o_ro:].set(mem_w[:2 * value_dim + 2])
+     vr = params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)})
+-    w_vsn_col = jnp.zeros((n_af, 1), jnp.float32).at[o_ro + value_dim:o_ro + 2 * value_dim].set(vr["w"])
+-    w_af_big = jnp.concatenate([w_af, w_mem_col, w_vsn_col], axis=-1)
++    w_af_big = _pi_af_weights(params, n_af, rank, value_dim)
+     hr = jnp.einsum("...i,io->...o", r, jnp.concatenate([w_rb, w_t, w_nt], axis=-1))  # (T,B,3R)
+     h_rb, h_t, h_nt = hr[..., :rank], hr[..., rank:2 * rank], hr[..., 2 * rank:]
+-    ha = jnp.einsum("...i,io->...o", action_feat, w_af_big)  # (T,B,A,R+2)
++    if proj_read:
++      o_rn = n_af - (value_dim + 2)
++      af_small = jnp.concatenate([action_feat[..., :o_rn], action_feat[..., o_rn + value_dim:]], axis=-1)
++      w_small = jnp.concatenate([w_af_big[:o_rn], w_af_big[o_rn + value_dim:]], axis=0)
++      ha = jnp.einsum("...i,io->...o", af_small, w_small) + proj_new  # (T,B,A,R+2)
++    else:
++      ha = jnp.einsum("...i,io->...o", action_feat, w_af_big)  # (T,B,A,R+2)
+     credit_h = jnp.where(taken[..., None] > 0, (h_rb + h_t)[..., None, :], (h_rb + h_nt)[..., None, :])
+     pi_h = jax.nn.relu(credit_h + ha[..., :rank] + params["pi_in"]["b"])
+     val_score_new = ha[..., rank + 1] + vr["b"][0]
+@@ -734,6 +769,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
+   new_memory = {"vec": new_vec, "slot_key": new_slot_key, "slot_val": new_slot_val,
+                 "slot_mass": new_slot_mass, "ptr": new_ptr, "clock": clock + 1.0,
+                 "key_mean": new_key_mean}
++  if "slot_proj" in memory:
++    new_memory["slot_proj"] = new_slot_proj if proj_read else memory["slot_proj"]
+   return out, new_memory
+ 
+ 
+-- 
+2.43.0
+
