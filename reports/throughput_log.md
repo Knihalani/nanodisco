@@ -454,3 +454,23 @@ This is the numerics precondition for a T4 fp16 tensor-core retrieval kernel.
 - `harness.py` and `compare.py` are now archived alongside the patch.
 
 **Speed.** 1.0x: safety and provenance tooling.
+
+## 23. S4-0: CMA checkpoint/resume + per-generation diagnostics, applied; default path exact
+**What it is.** `reports/prototypes/S4-0/S4-0_on_INT_after_S3-2.diff` adds three opt-in kwargs to `cma_refine_groups`:
+- `save_cma_state` and `resume_state`: exact mid-run checkpoint and resume.
+- `diag`: an evaluation DB, per-term reliability, σ vs a null-CSA σ, and a split-half ridge gradient.
+
+This is roadmap D6. Rebase note: the diag fitness twin is wrapped in INT's `_program`, so `exact_engine=False` stays on its legacy path.
+
+**Checks.**
+- Coordinator:
+  - `check_cma_bitwise` sha f7e45a77; `perf_gate --quality-only` PASS.
+  - A legacy-kwargs 6-gen run (pop 6, 3 groups + catch, adversarial) is BITWISE_IDENTICAL to a diag + save_state run of 3 gens followed by a resume to gen 6. Final σ 0.07608309458906554, best −0.8917922526597977.
+- Subagent: also bitwise for time_limit stop + resume, for `exact_engine=False` and `batch_val_evals=True` resumes, and for `ND_SNAPSHOT_META` + resume. Diag records survive resume; 29 keys checked.
+
+**Speed.** 1.0x by default; diag is host-side only. Resume lets preempted waves continue without recomputation.
+
+**Not yet done.**
+- The 2-gen GPU bitwise check of diag mode.
+- Resume validates only D (no seed or config check).
+- `sigma_null` assumes σ0 = 0.08.

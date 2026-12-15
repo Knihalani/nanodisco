@@ -19,10 +19,11 @@ ap.add_argument("--resume"); ap.add_argument("--ckpt"); ap.add_argument("--save-
 ap.add_argument("--diag", action="store_true"); ap.add_argument("--legacy", action="store_true")
 ap.add_argument("--pop", type=int, default=6); ap.add_argument("--scen", type=int, default=2)
 ap.add_argument("--groups", type=int, default=3); ap.add_argument("--time-limit", type=float, default=None); ap.add_argument("--no-catch", action="store_true")
+ap.add_argument("--kw", default="{}", help="extra cma_refine_groups kwargs as JSON (e.g. exact_engine/batch_val_evals)")
 a = ap.parse_args()
 sys.path.insert(0, os.path.abspath(a.tree))
 import jax
-jax.config.update("jax_compilation_cache_dir", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "forge", "S4-0", "jcache"))
+jax.config.update("jax_compilation_cache_dir", os.environ.get("S40_JCACHE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "jcache")))
 jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
 jax.config.update("jax_persistent_cache_min_entry_size_bytes", 0)
 import numpy as np
@@ -35,7 +36,7 @@ rule_episodic.CONTRAST_DIR = True
 from nanodisco.envgroups import GROUP_CONFIGS, HIGHDIM_GROUPS
 from nanodisco.discovery.blackbox_groups import cma_refine_groups
 
-d = pickle.load(open("/home/user/nanodisco/checkpoints/round10_wave.pkl", "rb"))
+d = pickle.load(open(os.path.join(os.path.abspath(a.tree), "checkpoints", "round10_wave.pkl"), "rb"))
 rule = dict(d.get("best_rule") or d["rule"])
 groups = (list(GROUP_CONFIGS) + list(HIGHDIM_GROUPS))[:a.groups]
 families = ("det", "stoch", "noisy", "sparse", "chain_easy", "det_dense", "chain", "chain_hard")
@@ -43,6 +44,8 @@ kw = dict(batch=8, scen_per_group=a.scen, pop=a.pop, iters=a.iters, inner_steps=
           pi_scale_pieces=[32, 32, 32, 1, 1, 1, 8, 64, 64, 64, 1, 1], adversarial=True,
           include_catch=not a.no_catch, log=True, seed=1313, groups=groups, core_subspace_dim=0,
           families=families, out_path=a.ckpt, time_limit=a.time_limit)
+import json
+kw.update(json.loads(a.kw))
 if not a.legacy:
   if a.resume:
     kw["resume_state"] = pickle.load(open(a.resume, "rb"))
