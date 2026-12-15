@@ -73,7 +73,10 @@ def _arch_flags():
 def _gym(env_name):
   if env_name not in _ENVS:
     import gymnax
-    _ENVS[env_name] = gymnax.make(env_name)
+    try:
+      _ENVS[env_name] = gymnax.make(env_name)
+    except Exception as ex:  # same loud, attributable message as pixelenvs.make_env
+      raise ValueError(f"env {env_name!r} unavailable in installed gymnax ({type(ex).__name__}: {ex})") from ex
   return _ENVS[env_name]
 
 

@@ -54,7 +54,9 @@ def main(argv=None):
     path = os.path.join(a.out, f"{name}.json")
     if a.reuse and os.path.exists(path):
       cached = json.load(open(path))
-      if cached.get("round") == a.round and cached.get("envs") == envs and cached.get("inner_steps") == steps:
+      fast_now = os.environ.get("ND_SUITE_FAST", "0") == "1" and os.environ.get("ND_PROTOA_ENGINE", "suite") == "suite"
+      if (cached.get("round") == a.round and cached.get("envs") == envs and cached.get("inner_steps") == steps
+          and bool(cached.get("suite_fast", False)) == fast_now):
         results[name] = cached
         print(f"[protoA] reuse {path}", flush=True)
         continue

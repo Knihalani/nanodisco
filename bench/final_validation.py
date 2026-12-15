@@ -32,6 +32,9 @@ import os
 #      the 3-wide programs (the inner RL amplifies it), so NOT bitwise.
 #   0: legacy, separate K150 and K300 programs per kind (6 programs).
 fuse = int(os.environ.get("ND_FVAL_FUSE", "2"))
+if fuse not in (0, 1, 2, 3):
+    raise SystemExit(f"ND_FVAL_FUSE must be 0-3, got {fuse}")
+out["fval_fuse"] = fuse  # 3 is not bitwise vs 0-2 (rounding); recorded for provenance
 KINDS = ("det", "stoch", "noisy")
 SEEDS = (50001, 50002, 50003)
 runs = ((300, (("k150", 149), ("k300", 299))),) if fuse else ((150, (("k150", 149),)), (300, (("k300", 299),)))

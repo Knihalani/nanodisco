@@ -92,10 +92,21 @@ def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFA
     log(f"[protoA] FAIL {env} s{seed}: {runs[f'{env}|{seed}']['error']}")
 
   if engine == "suite":
-    from nanodisco import suite
+    import pickle
+    from nanodisco import rule_episodic, suite
+    try:  # as in the legacy engine, a bad artifact gives error rows (not an exception)
+      art = pickle.load(open(artifact, "rb")) if isinstance(artifact, str) else artifact
+      rule_episodic.apply_artifact_arch(art)
+    except Exception as ex:
+      for env in envs:
+        for seed in seed_block(round_, _n_seeds(env, seeds_per_env)):
+          fail(env, seed, ex)
+      envs_run = []
+    else:
+      envs_run = envs
     workers = int(os.environ.get("ND_SUITE_WORKERS", "2"))
     by_n = {}
-    for env in envs:  # run_suite takes one seed list: group envs by seed count
+    for env in envs_run:  # run_suite takes one seed list: group envs by seed count
       by_n.setdefault(_n_seeds(env, seeds_per_env), []).append(env)
     for n, group in by_n.items():
       seeds = seed_block(round_, n)
@@ -117,7 +128,7 @@ def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFA
 
       # ND_SUITE_FAST=1: rule-as-argument + vmapped seeds (for GPU; float rounding
       # differs from run_bench, seed distribution unchanged), as in final_bench.
-      suite.run_suite(group, artifact, seeds=tuple(seeds), workers=workers, on_result=on_result,
+      suite.run_suite(group, art, seeds=tuple(seeds), workers=workers, on_result=on_result,
                       inner_steps=inner_steps, eval_seeds=evs,
                       exact=os.environ.get("ND_SUITE_FAST", "0") != "1")
     runs = {f"{e}|{s}": runs[f"{e}|{s}"] for e in envs for s in seed_block(round_, _n_seeds(e, seeds_per_env))}
@@ -159,6 +170,12 @@ def paired_table(results: dict, baseline: str, metric="final", n_boot=10000, rng
   excluded from the aggregate.
   """
   rng = np.random.default_rng(rng_seed)
+  modes = {name: (r.get("engine", "legacy"), bool(r.get("suite_fast", False))) for name, r in results.items()}
+  if len(set(modes.values())) > 1:  # exact suite == legacy bitwise; fast mode rounds differently
+    fast = {n for n, m in modes.items() if m[1]}
+    if fast and len(fast) < len(modes):
+      print(f"WARNING paired_table: rules benched in different execution modes {modes}; "
+            "ND_SUITE_FAST rounds differently, so per-seed pairing is not exact CRN", file=sys.stderr, flush=True)
   base = _by_env(results[baseline], metric)
   allsc = {}
   for res in results.values():
