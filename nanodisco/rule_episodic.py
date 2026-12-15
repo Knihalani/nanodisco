@@ -81,11 +81,13 @@ def initial_memory(memory: int = 24, batch_size: int | None = None,
   vec = jnp.zeros(shape, dtype=jnp.float32)
   if batch_size is None:
     return vec
+  if SLOT_NATIVE and SLOT_DTYPE != "fp32" and storage_dtype == jnp.float32:
+    storage_dtype = _HALF[SLOT_DTYPE]  # ND_SLOT_NATIVE: real half-precision slot tables
   return {
       "vec": vec,
       "slot_key": jnp.zeros((batch_size, slots, key_dim), dtype=storage_dtype),
       "slot_val": jnp.zeros((batch_size, slots, value_dim), dtype=storage_dtype),
-      "slot_mass": jnp.zeros((batch_size, slots), dtype=storage_dtype),
+      "slot_mass": jnp.zeros((batch_size, slots), dtype=jnp.float32 if SLOT_NATIVE else storage_dtype),
       "ptr": jnp.zeros((batch_size,), dtype=jnp.int32),
         "clock": jnp.zeros((batch_size,), dtype=jnp.float32),
       "key_mean": jnp.zeros((batch_size, key_dim), dtype=jnp.float32),
@@ -535,6 +537,13 @@ SLOT_DTYPE = _os.environ.get("ND_SLOT_DTYPE", "fp32")
 # Off by default; on CPU half GEMMs are slower, so this is a GPU-only switch.
 RETR_NATIVE = _os.environ.get("ND_RETR_NATIVE", "0") == "1"
 _HALF = {"bf16": jnp.bfloat16, "fp16": jnp.float16}
+# ND_SLOT_NATIVE=1 (with ND_SLOT_DTYPE=fp16|bf16): allocate slot_key/slot_val in that
+# dtype (initial_memory) instead of rounding into fp32 containers: half the slot-table
+# bytes and footprint.  Writes round by .astype(slot dtype), reads upcast to fp32.
+# Differs from the emulation in two ways, both toward fp32: fp16 subnormals (<6.1e-5)
+# are kept (reduce_precision flushes them to zero), and slot_mass stays fp32 (it is
+# 1/(K+V) of the table bytes, and flushing small decayed masses changes log-mass).
+SLOT_NATIVE = _os.environ.get("ND_SLOT_NATIVE", "0") == "1"
 
 
 def _rp(x, fmt):
@@ -543,7 +552,9 @@ def _rp(x, fmt):
 
 
 def _store_round(x):
-  return x if SLOT_DTYPE == "fp32" else _rp(x, SLOT_DTYPE)
+  # native storage rounds by the cast into the half container (keeping subnormals,
+  # which reduce_precision flushes) and keeps slot_mass fp32, so nothing to emulate
+  return x if SLOT_DTYPE == "fp32" or SLOT_NATIVE else _rp(x, SLOT_DTYPE)
 
 
 def _lowp_einsum(eq, a, b):

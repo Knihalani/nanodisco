@@ -989,3 +989,19 @@ The upper bound if the retrieval GEMMs speed up 4–8x is roughly 1.6–1.9x per
 **Tooling fix.** On the T4, `jax.profiler` segfaulted twice (exit 139 in `execute_sharded`) with XLA command buffers on. `gpu_profile.py` now adds `--xla_gpu_enable_command_buffer=` unless `XLA_FLAGS` already sets it.
 
 Pop 64 again ran out of memory at its 11.05 GiB temp arena. On CPU, pop 2 with 1 group has a 391 MiB arena: 2×90 MiB of (80, 1024) score/exp buffers per lane, plus 4–5 copies of the (1024, 64) slot tables.
+
+## 48. Native half-precision slot tables (`ND_SLOT_NATIVE=1`, opt-in, GPU-only)
+With `ND_SLOT_DTYPE=fp16|bf16`, `ND_SLOT_NATIVE=1` makes `initial_memory` allocate `slot_key`/`slot_val` in that dtype. It no longer rounds them into fp32 containers. This halves the bytes the retrieval GEMMs read from the 1024-slot tables, which are the largest buffers in the discovery program (§47).
+
+`slot_mass` stays fp32. Writes round through the `.astype(slot dtype)` that was already there, and reads upcast.
+
+**Not the same values as the emulation, by design.** `lax.reduce_precision(5, 10)` flushes fp16 subnormals to zero. For example 1e-6 → 0 and 3e-5 → 0, whereas `.astype(f16)` gives 1.01e-6 and 2.998e-5. Under the emulation, decayed slot masses below 6.1e-5 became exactly 0, which moves `log(mass + 1e-6)`.
+
+So the native path keeps subnormals, and keeps mass in fp32 (it is 1/128 of the table bytes). Both choices are closer to fp32 than the emulation. The same subnormal point applies to `ND_RETR_NATIVE` (§46): exp weights below 6.1e-5 survive natively.
+
+**Checks (CPU).**
+- Defaults: `check_cma_bitwise` sha f7e45a77, unchanged.
+- fp16 + native slots: finite; hist [−1.0438, −1.0826, −0.9543]. For comparison, fp32 gives [−1.0617, −1.0527, −1.0268] and emulated slots give [−1.0499, −1.0333, −1.0158]. At this toy shape (64 slots, K10) all three are within selection noise.
+- The CPU temp arena grows (391 → 459 MiB at pop 2) because CPU XLA upcasts fp16 operands to fp32 before its GEMMs. Footprint and speed have to be judged on the GPU.
+
+**Still to do:** a quality A/B before this is used for discovery. The N1 TOST covered the emulation, not this value class. Plus the T4 A/B (Devin job 4b).
