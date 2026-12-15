@@ -164,12 +164,17 @@ def run_bench_seeds(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", seeds=
   reset_cond: gymnax auto-reset behind lax.cond(any(done)).  Bitwise on the
   discrete MinAtar/bsuite/misc envs (every seed curve checked); on classic
   control (float rk4/Euler dynamics) the different fusion around step_env can
-  change rounding (Acrobot seed 2), so "auto" enables it only off that list.
+  change rounding (Acrobot seed 2), so "auto" enables it only off that list,
+  and only on CPU (on GPU each cond costs a host sync per env step).
   Returns a list of dicts with the same keys as run_bench (wall_time_s /
   throughput are the shared program's wall time, amortised over seeds).
   """
   if reset_cond == "auto":
-    reset_cond = env_name not in CONTINUOUS_DYNAMICS
+    # The gated reset saves work on CPU.  On an accelerator every lax.cond is a
+    # device->host predicate copy plus a host sync, i.e. one per env step of every
+    # train/eval rollout, which outweighs the skipped reset math: use the plain
+    # (always-reset) step there.  Bitwise either way on the discrete envs.
+    reset_cond = env_name not in CONTINUOUS_DYNAMICS and jax.default_backend() == "cpu"
   art = pickle.load(open(artifact, "rb")) if isinstance(artifact, str) else artifact
   rule_episodic.apply_artifact_arch(art)
   rp = art["rule"]; memconfig = art["memconfig"]
