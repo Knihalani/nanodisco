@@ -117,8 +117,7 @@ def cma_catchfocus(rule_impl, base_rule, memconfig,
       env.update({"batch_size": AB, "num_states": S, "num_actions": A, "horizon": H,
                   "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
 
-      def env_step(rng, state, action):
-        return mdps.step(rng, state, action, env)
+      env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
 
       def validation_fn(p):
         soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, hidden, stride=4)

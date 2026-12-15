@@ -38,8 +38,7 @@ def oracle_bootstrap(rule_impl, agent_params, rule_params, memconfig,
   B = env["batch_size"]; T = horizon; A = env["num_actions"]
   HID = int(agent_params["gru_h"]["w"].shape[0])
 
-  def env_step(rng, state, action):
-    return mdps.step(rng, state, action, env)
+  env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
 
   def rollout(ap, rng):
     es, obs, _, _ = mdps.reset(rng, env)

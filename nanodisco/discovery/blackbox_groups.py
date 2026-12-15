@@ -19,7 +19,7 @@ from jax.flatten_util import ravel_pytree
 
 from nanodisco import mdps, agent as compact_agent, meta_train
 from nanodisco.core import Adam
-from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns
+from nanodisco.mdp_validate import zero_hidden_regret_soft_hard, modal_returns, make_zero_hidden_regret_soft_hard, make_modal_returns
 from nanodisco.envgroups import GROUP_CONFIGS, make_group_batch, init_agent_for_group
 from nanodisco.discovery.blackbox_cma import HEAD_KEYS
 
@@ -216,12 +216,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       env.update({"batch_size": B, "num_states": S, "num_actions": A, "horizon": H,
                   "obs_dim": arrays["embed"].shape[-1] + 1, "transition": None})
 
-      def env_step(rng, state, action):
-        return mdps.step(rng, state, action, env)
+      env_step = mdps.Stepper(env)  # also exposes noise/given_noise: rollout RNG hoisted out of the scan
+
+      _soft_hard = make_zero_hidden_regret_soft_hard(env, qtab, vtab, A, HID, stride=4)
+      _modal_returns = make_modal_returns(env, A, HID)
 
       def validation_fn(p):
-        soft, hard = zero_hidden_regret_soft_hard(p, env, qtab, vtab, A, HID, stride=4)
-        mr = modal_returns(p, env, A, HID)
+        soft, hard = _soft_hard(p)
+        mr = _modal_returns(p)
         modal = jnp.mean(jnp.array(vtab)[:, 0, :] - mr) / env["horizon"]
         return -(0.25 * soft + 0.25 * hard + 0.5 * modal)
       finals, vals = meta_train.scan_online_inner_updates_adam_curve(
