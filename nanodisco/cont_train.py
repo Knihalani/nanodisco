@@ -64,7 +64,9 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     outs = agent_cont.heads(p, agent_cont.apply_mlp(observations, p["torso"]), hs, observations, act_dim)
 
     # encode executed continuous actions into the memory key space (concat exact+smooth)
-    taken_keys = agent_cont.encode_taken_key(p, outs["state_key"], outs["base_key"], actions)
+    # (state half, action half) of encode_taken_key: the state half is the same
+    # normalized state key the probe keys use (identical expression).
+    taken_keys = (outs["key_state"], agent_cont.encode_action(p, actions))
 
     outs_for_rule = jax.tree.map(jax.lax.stop_gradient, outs)
     meta_out, new_memory = rule_impl.apply_rule(

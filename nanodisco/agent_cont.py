@@ -130,7 +130,9 @@ def keys(params, obs, probes, act_dim: int):
   st = state_key / (jnp.linalg.norm(state_key, axis=-1, keepdims=True) + 1e-3)
   st_rep = jnp.repeat(st[..., None, :], num_probes, axis=-2)
   key = jnp.concatenate([st_rep, act_key], axis=-1)  # (...,P,2*key_dim)
-  return {"key": key, "state_key": state_key, "base_key": base_key}
+  # key_state/key_act: the two halves of `key` (state part shared by all probes),
+  # so consumers can apply a linear map to each half instead of the (...,P,2K) concat.
+  return {"key": key, "state_key": state_key, "base_key": base_key, "key_state": st, "key_act": act_key}
 
 
 def forward(params, state, obs, act_dim: int):

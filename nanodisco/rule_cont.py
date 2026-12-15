@@ -94,17 +94,25 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   centered = logits - jnp.mean(logits, axis=-1, keepdims=True)
   scaled = centered / (jnp.std(centered, axis=-1, keepdims=True) + 1e-5)
   taken = weights  # soft kernel weights replace the one-hot
-  rb = jnp.repeat(r[..., None, :], logits.shape[-1], axis=-2)
 
   key_source = agent_out.get("key", agent_out["z"])
   z_taken = klookup(agent_out["z"], weights)
-  if taken_keys is None:
-    key_taken = klookup(key_source, weights)
-  else:
-    key_taken = taken_keys
   key_scale = params.get("key_in_scale", 1.0)
   key_w = params["key_in"]["w"] * (key_scale[:, None] if getattr(key_scale, "ndim", 0) == 1 else key_scale)
-  write_key = jnp.tanh(jnp.einsum("...i,io->...o", key_taken, key_w) + params["key_in"]["b"])
+  # Split keys: key = [key_state (shared by all probes), key_act], so key @ W is
+  # key_state @ W_top (once per (T,B)) + key_act @ W_bot -- no (T,B,P,2K) operand.
+  split_keys = ("key_state" in agent_out and "key_act" in agent_out and "key" in agent_out
+                and (taken_keys is None or isinstance(taken_keys, tuple)))
+  if split_keys:
+    kd_s = agent_out["key_state"].shape[-1]
+    st_proj = jnp.einsum("...i,io->...o", agent_out["key_state"], key_w[:kd_s])
+  if isinstance(taken_keys, tuple):
+    tk_state, tk_act = taken_keys
+    write_pre = jnp.einsum("...i,io->...o", tk_state, key_w[:tk_state.shape[-1]]) + jnp.einsum("...i,io->...o", tk_act, key_w[tk_state.shape[-1]:])
+  else:
+    key_taken = klookup(key_source, weights) if taken_keys is None else taken_keys
+    write_pre = jnp.einsum("...i,io->...o", key_taken, key_w)
+  write_key = jnp.tanh(write_pre + params["key_in"]["b"])
   raw_write_key = write_key / (jnp.linalg.norm(write_key, axis=-1, keepdims=True) + 1e-3)
   write_key = raw_write_key
   if KEY_EMA and "key_mean" in memory:
@@ -136,7 +144,11 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   rank = r.shape[-1]
   latent = z_taken.shape[-1]
 
-  query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
+  if split_keys:
+    query = jnp.tanh(st_proj[..., None, :] + jnp.einsum("...i,io->...o", agent_out["key_act"], key_w[kd_s:])
+                     + params["key_in"]["b"])
+  else:
+    query = jnp.tanh(jnp.einsum("...i,io->...o", key_source, key_w) + params["key_in"]["b"])
   query = query / (jnp.linalg.norm(query, axis=-1, keepdims=True) + 1e-3)
   if KEY_EMA and "key_mean" in memory:
     kmq = memory["key_mean"].astype(query.dtype)
@@ -227,25 +239,37 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal, taken_keys
   retrieved_new, conf_new = retrieve(new_slot_key, new_slot_val, new_slot_mass)
   val_score_new = dense(retrieved_new, params.get("val_read", {"w": jnp.zeros((value_dim, 1), dtype=jnp.float32), "b": jnp.zeros((1,), dtype=jnp.float32)}))[..., 0]
 
+  pi_scale = params.get("pi_in_scale", 1.0)
+  pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
+  R = r.shape[-1]
+  # pi_in rows: [rb | taken*rb | (1-taken)*rb | action_feat].  rb is r broadcast over
+  # probes, so its three blocks are one (T,B,R)x(R,3O) GEMM, combined per probe with
+  # the kernel weight; with split keys the state-key rows are applied per (T,B) too.
+  r3 = jnp.einsum("...i,iko->...ko", r, pi_w[:3 * R].reshape(3, R, -1).transpose(1, 0, 2))
+  base_pre = r3[..., 0, :]
+  af_w = pi_w[3 * R:]
+  n_pre = 3 + agent_out["z"].shape[-1]  # probs, scaled, taken, z
+  if split_keys:
+    base_pre = base_pre + jnp.einsum("...i,io->...o", agent_out["key_state"], af_w[n_pre:n_pre + kd_s])
+    key_feat = agent_out["key_act"]
+    af_w = jnp.concatenate([af_w[:n_pre], af_w[n_pre + kd_s:]], axis=0)
+  else:
+    key_feat = key_source
   action_feat = jnp.concatenate([
       probs[..., None],
       scaled[..., None],
       taken[..., None],
       agent_out["z"],
-      key_source,
+      key_feat,
       retrieved_old,
       retrieved_new,
       conf_old,
       conf_new,
   ], axis=-1)
-  credit_feat = jnp.concatenate([
-      taken[..., None] * rb,
-      (1.0 - taken[..., None]) * rb,
-  ], axis=-1)
-  pi_input = jnp.concatenate([rb, credit_feat, action_feat], axis=-1)
-  pi_scale = params.get("pi_in_scale", 1.0)
-  pi_w = params["pi_in"]["w"] * (pi_scale[:, None] if getattr(pi_scale, "ndim", 0) == 1 else pi_scale)
-  pi_h = jax.nn.relu(jnp.einsum("...i,io->...o", pi_input, pi_w) + params["pi_in"]["b"])
+  pi_pre = (base_pre[..., None, :] + taken[..., None] * r3[..., None, 1, :]
+            + (1.0 - taken[..., None]) * r3[..., None, 2, :]
+            + jnp.einsum("...i,io->...o", action_feat, af_w))
+  pi_h = jax.nn.relu(pi_pre + params["pi_in"]["b"])
   mem_input = jnp.concatenate([retrieved_old, retrieved_new, conf_old, conf_new, val_score[..., None], val_score_new[..., None]], axis=-1)
   if params["pi_mem"]["w"].shape[0] in (2 * value_dim + 4, 2 * value_dim + 6):
     clk_conf = clk1[None, :, None, None]
