@@ -487,3 +487,23 @@ This is roadmap D6. Rebase note: the diag fitness twin is wrapped in INT's `_pro
 - Flag on: the suite runs end to end (Breakout-MinAtar, 100 steps, 2 seeds: 0.033 off vs 0.030 on). This is a smoke test only; the deployment A/B is §25.
 
 Discovery-side wiring (blackbox_groups, `ce_alpha` in the CMA vector) is not done yet.
+
+## 25. R30 wiring, discovery side: per-group CE memory + `ce_alpha` as an opt-in CMA key
+**What it is.**
+- `rule_episodic.ce_extend_memory(mem, B, agent, A)` adds zeroed CE leaves to the memory shared across groups. Groups differ in action count, so this is done per group: the MDP groups, catch, and pixel groups each get their own.
+- `cma_refine_groups` applies it to every fitness program. When `ND_CE_PLAN` is off it is the identity.
+- `SCALAR_DEFAULTS["ce_alpha"]` = `ND_CE_ALPHA`. Pass `train_keys=HEAD_KEYS + ("ce_alpha",)` and CMA co-adapts α with the heads.
+
+**Checks** (tiny adversarial groups CMA, `check_cma_bitwise` config):
+
+| run | hist | sha |
+|---|---|---|
+| flag off | −1.0617 / −1.0527 / −1.0268 | f7e45a77 (unchanged) |
+| `ND_CE_PLAN=1 ND_CE_ALPHA=0` | identical to flag off | f7e45a77 (planner adds 0·Q) |
+| `ND_CE_PLAN=1`, α=1 | −1.0396 / −1.0580 / −1.0704 | 9ae9fe07 |
+
+- With α=1 the run is finite and differs from flag off, as expected.
+- `ce_alpha` in `train_keys` (α0 = 3) runs, and α moves to 2.83 after 3 gens.
+- At this 3-generation tiny scale the hist is not evidence for or against CE.
+
+**Open (owner decision).** A rule trained with CE carries `ce_alpha`, but `apply_artifact_arch` does not yet switch `ND_CE_PLAN` on for such artifacts. Until then, deploy them with `ND_CE_PLAN=1` set explicitly. S3-2 meta records `CE_PLAN` among the module flags, so `load_parent` restores it.

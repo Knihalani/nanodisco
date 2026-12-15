@@ -112,7 +112,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     _meta0["keys_to_train"] = sorted(keys_to_train)
   # scalar trainables that may be absent from the base artifact: zero-init means
   # z=0 reproduces the base rule exactly, so adding them to a phase is risk-free.
-  SCALAR_DEFAULTS = {"nov_gain": 0.0}
+  def _with_ce(rm, nb, agent_p, n_act):
+    # R30 CE planner leaves (per group: action count differs); identity when ND_CE_PLAN is off.
+    ext = getattr(rule_impl, "ce_extend_memory", None)
+    return rm if ext is None else ext(rm, nb, agent_p, n_act)
+  SCALAR_DEFAULTS = {"nov_gain": 0.0, "ce_alpha": float(getattr(rule_impl, "CE_ALPHA", 1.0))}  # ce_alpha: train_keys opt-in (ND_CE_PLAN)
   init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule and k in keys_to_train}
   for k in keys_to_train:
     if k not in init_heads and k in base_rule:
@@ -247,7 +251,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
     def one_fitness(headv, c, ap, arrays, qtab, vtab, init_obs, rngs, return_vals=False):
       rp = with_head(headv, c)
-      rm = c["rm"]
+      rm = _with_ce(c["rm"], B, ap, A)
       es, obs = init_obs
       h0 = compact_agent.initial_state(B, HID)
       os0 = Adam.init(ap)
@@ -312,7 +316,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
 
     def catch_one(headv, c, cap, init_esobs, rngs):
       rp = with_head(headv, c)
-      crm = c["rm"]
+      crm = _with_ce(c["rm"], batch, cap, CA)
       env = catch_mod.init(batch, 8, 8)
       es, obs = init_esobs
       h0 = compact_agent.initial_state(batch, 64)
@@ -393,7 +397,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       def make_pixel_one(penv=penv, PA=PA, peval_env=peval_env, r0=r0, rt=rt):
         def pixel_one(headv, c, pap, init_carryobs, rngs):
           rp = with_head(headv, c)
-          prm = c["rm"]
+          prm = _with_ce(c["rm"], batch, pap, PA)
           carry, obs = init_carryobs
           h0 = compact_agent.initial_state(batch, 64)
           os0 = Adam.init(pap)

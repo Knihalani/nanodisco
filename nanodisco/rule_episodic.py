@@ -164,6 +164,15 @@ def ce_memconfig(agent_params, num_actions):
   return {"ce_num_actions": int(num_actions), "ce_desc_dim": int(num_actions) * kd}
 
 
+def ce_extend_memory(mem, batch_size, agent_params, num_actions):
+  """mem plus zero CE planner leaves for this agent/action count; mem itself when ND_CE_PLAN is off.
+  For callers that share one rule memory across groups with different action counts."""
+  kw = ce_memconfig(agent_params, num_actions)
+  if not kw:
+    return mem
+  return dict(mem) | _ce_initial_memory(batch_size, kw["ce_num_actions"], kw["ce_desc_dim"])
+
+
 def _ce_initial_memory(batch_size, num_actions, desc_dim):
   c = CE_SLOTS
   return {"ce_cent": jnp.zeros((batch_size, c, desc_dim), jnp.float32),
