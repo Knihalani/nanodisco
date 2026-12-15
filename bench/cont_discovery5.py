@@ -103,7 +103,8 @@ def main():
   scens.append(("halfcheetah", 0))
   scens.append(("hopper", 0))
 
-  art = pickle.load(open("artifacts/contbptt_final.pkl", "rb"))
+  art = pickle.load(open(sys.argv[6] if len(sys.argv) > 6 else "artifacts/contbptt_final.pkl", "rb"))
+  art = art if "rule" in art else {"rule": art.get("best", art)}
   base_rule = dict(art.get("rule", art.get("best", art)))
   base_rule.setdefault("kernel_tau", jnp.asarray(-1.2, dtype=jnp.float32))
   base_rule["td_weight"] = jnp.asarray(0.5, dtype=jnp.float32)
