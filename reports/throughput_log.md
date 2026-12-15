@@ -694,3 +694,17 @@ New M1 state (`adv_ref`, `term_spread`, `val_scale`, `last_rel`) is saved and re
 - `ND_CE_AUTO=0` opts out, for example for R33's "deployed without CE" ablation.
 - None of the 19 artifacts in `artifacts/` has a `ce_alpha` leaf or CE meta, so every existing deployment is unchanged.
 - `bench/check_ce_auto.py` covers the cases: v2 and v11exp untouched; leaf → on → reset; meta constants restored and reset; meta with CE_PLAN False; opt-out; a caller-set CE_PLAN preserved. 12/12 PASS.
+
+**Review fixes (two independent reviewers of e4b9a81; all findings addressed in the next commit).**
+
+| Finding | Fix |
+|---|---|
+| `package()` drops `meta`, so a CE-discovered rule with fixed α (no `ce_alpha` leaf) lost its marker and deployed without CE | The record now lives **in the rule**: static scalars `_ce_plan`, `_ce_slots`, `_ce_theta`, `_ce_h`, `_ce_sweeps`, `_ce_alpha0`, written by `cma_refine_groups` through `rule_episodic.ce_rule_static`. Packaging keeps them (checked) |
+| `meta.flags.module.CE_PLAN` reflects the process env, not whether CE memory was built (e.g. `blackbox_cma.cma_refine` never builds it) | The meta path is dropped. Only `cma_refine_groups` (CE memory through `_with_ce`) writes `_ce_plan: True`. `blackbox_cma` marks children of CE parents `_ce_plan: False` |
+| A CE-free refinement of a CE parent inherits the `ce_alpha` leaf and would auto-enable | `ce_rule_static(..., active=False)` writes `_ce_plan: False`, which overrides the leaf |
+| The restore snapshotted CE constants for every `contrast_dir` / `dirscale` artifact (v6–v11exp), reverting a caller's CE choice between applies. This changed behaviour for existing artifacts | CE is snapshotted and restored only around artifacts that switched it on |
+| `suite._arch_flags` (program-cache key) lacked the CE constants, which are read at trace time, so a later CE artifact could reuse an earlier one's compiled program | CE_PLAN / SLOTS / THETA / H / SWEEPS / ALPHA added to the key (in-memory key only) |
+| Thread race: `run_bench_seeds` re-applies per worker thread, and the restore-then-set briefly exposes the restored state | Re-applying the artifact already applied (`art is _ARCH_LAST`) is a no-op |
+| `check_ce_auto` v11exp contrast check was vacuous | Fixed. The script now covers 22 cases: record writing, packaging, cache key, idempotence, caller A/B preservation |
+
+**Known limitation (not fixed).** The ad-hoc probes `bench/fval_chain.py`, `fval_v4.py`, `fingerprint.py` (`_disc_prod`) and `initfactor_probe.py` build memory with plain `initial_memory` and never call `ce_memconfig`. A CE-trained rule run through them is evaluated **without** CE even when the flag is on. The production paths (`deploy.make_inner_trainer`, `suite`, `nanodisco_pixel_bench`, `cma_refine_groups`) do build CE memory.

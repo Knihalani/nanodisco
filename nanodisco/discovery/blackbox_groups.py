@@ -308,6 +308,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   # closed-over compile-time constants otherwise (see _program).
   _static = (bool, int, float, str, type(None))
   base_static = {k: v for k, v in base_rule.items() if isinstance(v, _static)}
+  if hasattr(rule_impl, "ce_rule_static"):
+    # record whether this run's candidates were evaluated with the CE planner (memory
+    # built through _with_ce), so deployment can switch it on (apply_artifact_arch).
+    # Identity on the default CE-free path.
+    base_static = rule_impl.ce_rule_static(base_static, base_rule, bool(getattr(rule_impl, "CE_PLAN", False)))
   consts = {"rule": {k: v for k, v in base_rule.items() if not isinstance(v, _static)},
             "rm": rule_impl.initial_memory(12, B, **memconfig)}
   if qrecon is not None:

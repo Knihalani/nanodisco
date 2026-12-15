@@ -131,6 +131,7 @@ import os as _os
 CONTRAST_DIR = _os.environ.get("ND_CONTRAST_DIR", "0") == "1"  # round-11: contrast-sensitive target direction
 
 _ARCH_RESTORE = None  # (CONTRAST_DIR, CE constants, env snapshot) to restore before the next apply_artifact_arch
+_ARCH_LAST = None  # the artifact applied last (re-applying it is a no-op)
 
 # R30 (flag-gated, default OFF => code path and memory pytree unchanged): certainty-
 # equivalent planning over inferred state clusters.  Each lane clusters a time-free
@@ -147,7 +148,10 @@ CE_SWEEPS = int(_os.environ.get("ND_CE_SWEEPS", "20"))  # used when CE_H == 0 (s
 CE_GAMMA = 0.99
 CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has no "ce_alpha"; 3 = R31 deploy choice
 _CE_CONSTS = {"CE_PLAN": bool, "CE_SLOTS": int, "CE_THETA": float, "CE_H": int, "CE_SWEEPS": int,
-              "CE_ALPHA": float}  # restored by apply_artifact_arch for CE-trained artifacts
+              "CE_ALPHA": float}  # snapshotted/restored by apply_artifact_arch around CE artifacts
+# static rule entries recording the CE configuration of a discovery run -> module constant
+_CE_RULE_KEYS = {"_ce_slots": ("CE_SLOTS", int), "_ce_theta": ("CE_THETA", float), "_ce_h": ("CE_H", int),
+                 "_ce_sweeps": ("CE_SWEEPS", int), "_ce_alpha0": ("CE_ALPHA", float)}
 
 
 def ce_memconfig(agent_params, num_actions):
@@ -239,28 +243,72 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
 
 
 
+def ce_rule_static(base_static, base_rule, active):
+  """Static rule entries a discovery run attaches to its output rule to record the CE planner.
+
+  base_static: the run's {key: python scalar} entries copied from the base rule; base_rule:
+  the base rule dict; active: whether this run actually evaluated candidates with CE memory.
+  Returns base_static with the parent's "_ce_*" entries replaced:
+    active          -> _ce_plan=True plus the CE constants in force (slots, theta, horizon,
+                       sweeps, default alpha), so a deployment can reproduce the planner;
+    not active, but the parent carried CE information ("_ce_*" entries or a trained
+                       "ce_alpha" leaf) -> _ce_plan=False, so the child is not auto-enabled;
+    otherwise       -> base_static unchanged (the default, CE-free path is untouched).
+  """
+  had = any(k.startswith("_ce_") for k in base_static) or (isinstance(base_rule, dict) and "ce_alpha" in base_rule)
+  if not active and not had:
+    return base_static
+  out = {k: v for k, v in base_static.items() if not k.startswith("_ce_")}
+  if not active:
+    return out | {"_ce_plan": False}
+  return out | {"_ce_plan": True} | {k: typ(globals()[name]) for k, (name, typ) in _CE_RULE_KEYS.items()}
+
+
+def _ce_from_rule(rule):
+  """(on, {CONST: value}) from a rule's CE record; on is None when the rule carries none."""
+  if not isinstance(rule, dict):
+    return None, {}
+  mark = rule.get("_ce_plan")
+  if isinstance(mark, (bool, int)):
+    if not mark:
+      return False, {}
+    return True, {name: typ(rule[k]) for k, (name, typ) in _CE_RULE_KEYS.items()
+                  if isinstance(rule.get(k), (int, float)) and not isinstance(rule.get(k), bool)}
+  if "ce_alpha" in rule:  # trained alpha leaf without a record (R33-era checkpoints)
+    return True, {}
+  return None, {}
+
+
 def apply_artifact_arch(art):
   """Apply architecture flags stored in an artifact's meta/rule to module state.
   Required because the contrast-direction scale lives in the traced computation:
-  envvar-backed module constants are the proven path."""
+  envvar-backed module constants are the proven path.
+
+  Re-applying the artifact that is already applied is a no-op (suite worker threads
+  call this per env; a restore+re-set there would briefly expose other threads to the
+  restored state)."""
   import os
+  global CONTRAST_DIR, _ARCH_RESTORE, _ARCH_LAST
   meta = art.get("meta", {}) if isinstance(art, dict) else {}
   rule = art.get("rule", {}) if isinstance(art, dict) else {}
   cd = meta.get("contrast_dir", rule.get("_contrast_dir") if isinstance(rule, dict) else None)
   ds = meta.get("dirscale", rule.get("_dirscale") if isinstance(rule, dict) else None)
+  if _ARCH_LAST is not None and art is _ARCH_LAST:
+    return cd, ds
   # R33: a rule discovered with the CE planner depends on it (+3.6 pp start regret when
-  # deployed without it), so such artifacts switch CE on themselves.  Detected by a trained
-  # "ce_alpha" leaf or by CE_PLAN=True in the S3-2 lineage meta, whose recorded CE constants
-  # (slots, theta, horizon, sweeps, alpha) are restored too.  Artifacts without either (all
-  # pre-R33 ones) leave CE state untouched.  ND_CE_AUTO=0 opts out (e.g. CE-off ablations).
-  mod_flags = meta.get("flags", {}).get("module", {}) if isinstance(meta.get("flags"), dict) else {}
-  ce = (_os.environ.get("ND_CE_AUTO", "1") == "1"
-        and ((isinstance(rule, dict) and "ce_alpha" in rule) or mod_flags.get("CE_PLAN") is True))
-  global CONTRAST_DIR, _ARCH_RESTORE
+  # deployed without it), so it switches CE on itself, with the CE constants it was
+  # discovered under.  The record is the rule's static "_ce_plan"/"_ce_*" entries written by
+  # cma_refine_groups (ce_rule_static), so it survives packaging; a bare trained "ce_alpha"
+  # leaf also counts.  "_ce_plan": False (a CE-free run from a CE parent) never auto-enables.
+  # A rule without any record (every pre-R33 artifact) leaves CE state exactly as the caller
+  # set it, including ND_CE_PLAN=1 bolted onto a CE-free rule.  ND_CE_AUTO=0 opts out.
+  ce_on, ce_consts = _ce_from_rule(rule)
+  ce = ce_on is True and _os.environ.get("ND_CE_AUTO", "1") == "1"
   # Undo whatever the PREVIOUS apply_artifact_arch call set, so flags from one
   # artifact cannot leak into the next artifact benched in the same process
   # (previously CONTRAST_DIR / ND_DIRSCALE were only ever set, never reset).
-  # Values set by the caller before any apply call are preserved.
+  # Values set by the caller before any apply call are preserved.  CE state is
+  # snapshotted/restored only around artifacts that switched it on.
   if _ARCH_RESTORE is not None:
     CONTRAST_DIR, prev_ce, prev_env = _ARCH_RESTORE
     globals().update(prev_ce)
@@ -271,19 +319,18 @@ def apply_artifact_arch(art):
         os.environ[k] = v
     _ARCH_RESTORE = None
   if cd or ds or ce:
-    _ARCH_RESTORE = (CONTRAST_DIR, {k: globals()[k] for k in _CE_CONSTS},
-                     {k: os.environ.get(k) for k in ("ND_CONTRAST_DIR", "ND_DIRSCALE", "ND_CE_PLAN")})
+    env_keys = ("ND_CONTRAST_DIR", "ND_DIRSCALE") + (("ND_CE_PLAN",) if ce else ())
+    _ARCH_RESTORE = (CONTRAST_DIR, {k: globals()[k] for k in _CE_CONSTS} if ce else {},
+                     {k: os.environ.get(k) for k in env_keys})
   if cd:
     CONTRAST_DIR = True
     os.environ["ND_CONTRAST_DIR"] = "1"
   if ds:
     os.environ["ND_DIRSCALE"] = str(ds)
   if ce:
-    globals()["CE_PLAN"] = True
+    globals().update({"CE_PLAN": True} | ce_consts)
     os.environ["ND_CE_PLAN"] = "1"
-    for k, typ in _CE_CONSTS.items():
-      if k != "CE_PLAN" and isinstance(mod_flags.get(k), (int, float)) and not isinstance(mod_flags.get(k), bool):
-        globals()[k] = typ(mod_flags[k])
+  _ARCH_LAST = art
   return cd, ds
 
 

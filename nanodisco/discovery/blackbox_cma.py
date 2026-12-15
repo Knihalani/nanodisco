@@ -128,6 +128,9 @@ def cma_refine(rule_impl, base_rule, agent_params, memconfig,
   # across artifacts/runs (small captured constants are embedded in the HLO).
   _static = (bool, int, float, str, type(None))
   base_static = {k: v for k, v in base_rule.items() if isinstance(v, _static)}
+  if hasattr(rule_impl, "ce_rule_static"):
+    # this loop never builds CE memory: a child of a CE parent is marked CE-free
+    base_static = rule_impl.ce_rule_static(base_static, base_rule, False)
   consts = {"rule": {k: v for k, v in base_rule.items() if not isinstance(v, _static)},
             "ap": agent_params, "rm": rm}
 

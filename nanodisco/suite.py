@@ -63,8 +63,11 @@ def split_rule(rp):
 
 def _arch_flags():
   re = rule_episodic
+  # CE constants are read at trace time and change no argument shapes, and
+  # apply_artifact_arch may switch them per artifact (R33): they must key the cache.
   return (re.TOPK, re.ACCUM_WRITE, re.ITER_READS, re.KEY_EMA, re.CONTRAST_DIR,
-          os.environ.get("ND_DIRSCALE", "1.0"))
+          os.environ.get("ND_DIRSCALE", "1.0"),
+          tuple(getattr(re, k, None) for k in ("CE_PLAN", "CE_SLOTS", "CE_THETA", "CE_H", "CE_SWEEPS", "CE_ALPHA")))
 
 
 def _gym(env_name):
