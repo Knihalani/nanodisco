@@ -890,7 +890,7 @@ R35's recommended patch (`reports/prototypes/R35/R35_recommended.diff`, written 
 **Verification.** `check_cma_bitwise` sha f7e45a77 (CE off); `check_ce_auto` ALL PASS; `ND_CE_PLAN=1` default descriptor: suite curves on FourRooms (2 seeds, K40) identical to HEAD (1898b8f2). exact / oracle / exact+FAST+WARM2+256 slots run and stay finite (FourRooms, Catch). R35 measured exact-64 +0.03 z vs CE-64 (n.s.) at ×1.085 compute: **not a default**; it is the base for the capacity work (Oracle-256 +0.29 z).
 
 ## 44. First T4 measurement: `perf_ab.py --platform cuda` (Tesla T4, jax 0.12.1, driver 580)
-This is the first GPU number in this log. It was run by a Devin session on a Tesla T4, with `perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048 --mem-fraction 0.5`. The script's default child cap of 0.1 ran out of memory at B2048. It compares the original baseline commit with the branch head at 6dc3978 and takes the median of 3 rounds. The baseline needed a temporary `mdps.Stepper` compatibility shim; Devin removed it after the run.
+This is the first GPU number in this log. It was run by a Devin session on a Tesla T4, with `perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048 --mem-fraction 0.5`. The script's default child cap of 0.1 ran out of memory at B2048. It compares the original baseline commit with the branch head as fetched at about 22:16 UTC (job 1) and takes the median of 3 rounds. The baseline needed a temporary `mdps.Stepper` compatibility shim; Devin removed it after the run.
 
 | batch | discrete tps base → cur | speedup | continuous tps base → cur | speedup |
 |---|---|---|---|---|
