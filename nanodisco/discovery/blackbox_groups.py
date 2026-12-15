@@ -380,8 +380,16 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   def make_rngs(sd, T):
     return jax.random.split(jax.random.PRNGKey(sd), (scen_per_group, K, T))
 
+  _gen_env_cache = {}
+
   def build_gen_envs(gen):
+    # Env batches are a pure function of rotate = gen // rotate_every: build them
+    # once per rotation instead of every generation (host numpy loops, q_tables,
+    # H2D copies).  Identical arrays; callers only read them.
     rotate = gen // rotate_every
+    if rotate in _gen_env_cache:
+      return _gen_env_cache[rotate]
+    _gen_env_cache.clear()
     out = {}
     for gi, g in enumerate(groups):
       arrays, qtab, vtab, init_obs = make_group_batch(
@@ -389,6 +397,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       T = g["horizon"]
       rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi), (scen_per_group, K, T))
       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
+    _gen_env_cache[rotate] = out
     return out
 
   def gen_catch_inputs(gen):

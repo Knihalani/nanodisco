@@ -300,3 +300,10 @@ The box was shared with a concurrent fingerprint run, so treat absolute times as
 - Determinism of the tooling (§12): `bench/fingerprint.py`, all 8 parts, run twice in separate processes. Result: 8/8 bitwise.
 
 **Measured, CPU.** Building 3 rotations × 7 groups (scen 6, B24, production shape) takes 2.41 s on base 8ef2c68 and 2.04 s here (**1.18x**). This is host time per env rotation in groups CMA, so it is small next to generation time. LL3 measured 1.37 → 1.25 s per rotation.
+
+## 15. Groups CMA: env batches built once per rotation (LL3 C2, re-ported onto INT)
+**Change.** `build_gen_envs(gen)` is a pure function of `rotate = gen // rotate_every`, so the result is now cached for the current rotation. The cache holds one entry and is cleared when the rotation changes. Before this, every generation rebuilt identical batches: host numpy, `q_tables` and the H2D copies. Callers only read the arrays. Class: exact.
+
+**Verification.** A 5-generation groups CMA run with `rotate_every=2`, which crosses two rotation boundaries (adversarial, catch on, 2 groups, pop 6, K10, seed 3, cache off). Pre- vs post-change, hist and best agree as float hex, and the final rule/best_rule sha is identical (48fdee57…).
+
+**Effect.** It saves (rotate_every−1)/rotate_every of the env builds. At production shape (7 groups, scen 6, B24) one rotation's build is ≈0.68 s of host time (§14). With the default `rotate_every=3` that is ≈0.45 s per generation. This figure is derived, not timed end to end; LL3 measured ≈0.16 s/gen at its config. The saving is small next to a T4 generation, but it is on the critical path between generations.
