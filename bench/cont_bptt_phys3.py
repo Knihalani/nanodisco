@@ -229,6 +229,7 @@ def main():
       # per-stream gradient normalization: without it, the largest-magnitude
       # stream dominates the update and streams oscillate instead of jointly
       # converging (measured: ant/hopper/humanoid trade off iteration to iteration)
+      g = jax.tree.map(lambda x: jnp.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0) if isinstance(x, jnp.ndarray) else x, g)
       gl = [x for x in jax.tree_util.tree_leaves(g) if isinstance(x, jnp.ndarray)]
       grms = max(sum(float(jnp.mean(x ** 2)) for x in gl) / max(len(gl), 1), 1e-24) ** 0.5
       scale = float(os.environ.get("STREAM_NORM", "1")) / (grms + 1e-12)

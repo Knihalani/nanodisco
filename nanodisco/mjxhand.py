@@ -50,7 +50,7 @@ def make_env(name: str = "LeapCubeRotateZAxis", batch: int = 256, horizon: int =
     rngs = jax.random.split(rng, batch)
     ns = jax.vmap(env.step)(state, action)
     done = ns.done.astype(jnp.float32) > 0.5
-    reward = ns.reward.astype(jnp.float32)
+    reward = ns.reward.astype(jnp.float32) * float(_os.environ.get("MJX_REWSCALE", "1"))
     obs_out = augment(ns.obs, jnp.mod(phase + 1.0 / horizon, 1.0))
     fresh = jax.vmap(env.reset)(rngs)
     ns2 = _where_done(done, fresh, ns)

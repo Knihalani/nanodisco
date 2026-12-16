@@ -35,7 +35,7 @@ def main():
     font = PIL.ImageFont.load_default()
   def step_fn(carry, r):
     st, ph = carry
-    obs = st.obs["state"] if isinstance(st.obs, dict) else st.obs
+    obs = (st.obs["privileged_state"] if "privileged_state" in st.obs else st.obs["state"]) if isinstance(st.obs, dict) else st.obs
     nobs = jnp.clip((obs - nrm["mean"]) / jnp.sqrt(nrm["var"] + 1e-6), -10.0, 10.0)
     mean = apply_net(params["pi"], nobs[None])[:, :act_dim][0]
     a = jnp.clip(mean, -1.0, 1.0)
