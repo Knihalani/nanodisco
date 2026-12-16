@@ -560,6 +560,13 @@ __device__ __forceinline__ void mma16816(float* c, u32 a0, u32 a1, u32 b0) {
   asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
                : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a0), "r"(a1), "r"(b0));
 }
+// One 64-bit shared store per thread (4 halves): a half-warp writes 128 contiguous bytes,
+// conflict-free, where two 32-bit stores per thread were 2-way bank-conflicted (ncu, Devin job 13).
+// The stored values are unchanged.
+__device__ __forceinline__ void st64(__half* p, u32 a, u32 b) {
+  uint2 v; v.x = a; v.y = b;
+  *reinterpret_cast<uint2*>(p) = v;
+}
 __device__ __forceinline__ void ldsm4(u32* r, const __half* p) {
   const unsigned a = (unsigned)__cvta_generic_to_shared(p);
   asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
@@ -705,11 +712,10 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
         u32 h0, l0, h1, l1;
         split2(f[0], f[1], h0, l0);
         split2(f[2], f[3], h1, l1);
-        reinterpret_cast<u32*>(dst)[0] = h0; reinterpret_cast<u32*>(dst)[1] = h1;
-        reinterpret_cast<u32*>(dsl)[0] = l0; reinterpret_cast<u32*>(dsl)[1] = l1;
+        st64(dst, h0, h1);
+        st64(dsl, l0, l1);
 #else
-        reinterpret_cast<u32*>(dst)[0] = pack2(f[0], f[1]);
-        reinterpret_cast<u32*>(dst)[1] = pack2(f[2], f[3]);
+        st64(dst, pack2(f[0], f[1]), pack2(f[2], f[3]));
 #endif
       }
     }
@@ -731,11 +737,10 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
         u32 h0, l0, h1, l1;
         split2(f[0], f[1], h0, l0);
         split2(f[2], f[3], h1, l1);
-        reinterpret_cast<u32*>(dv)[0] = h0; reinterpret_cast<u32*>(dv)[1] = h1;
-        reinterpret_cast<u32*>(dvl)[0] = l0; reinterpret_cast<u32*>(dvl)[1] = l1;
+        st64(dv, h0, h1);
+        st64(dvl, l0, l1);
 #else
-        reinterpret_cast<u32*>(dv)[0] = pack2(f[0], f[1]);
-        reinterpret_cast<u32*>(dv)[1] = pack2(f[2], f[3]);
+        st64(dv, pack2(f[0], f[1]), pack2(f[2], f[3]));
 #endif
 #else
 #pragma unroll
