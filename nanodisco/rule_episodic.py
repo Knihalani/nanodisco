@@ -544,6 +544,35 @@ _HALF = {"bf16": jnp.bfloat16, "fp16": jnp.float16}
 # are kept (reduce_precision flushes them to zero), and slot_mass stays fp32 (it is
 # 1/(K+V) of the table bytes, and flushing small decayed masses changes log-mass).
 SLOT_NATIVE = _os.environ.get("ND_SLOT_NATIVE", "0") == "1"
+# ND_RETR_FUSED=1: run the shared-QK memory reads through the fused flash-style
+# Pallas Triton kernel (nanodisco/fused_retrieval.py) instead of the
+# similarity-GEMM / softmax / readout-GEMM chain, so the (B,Q,M) score tensor never
+# touches HBM.  GPU only; "interpret" runs the same kernel through the Pallas
+# interpreter on any backend (correctness tests; slow).  Equal to the XLA read up to
+# float rounding (online softmax).  Combines with ND_RETR_DTYPE=fp16|bf16 +
+# ND_RETR_NATIVE=1 (half MMA inputs, fp32 accumulation).  Off by default.
+RETR_FUSED = _os.environ.get("ND_RETR_FUSED", "0")
+
+
+def _fused_mode():
+  """(use_fused, half, interpret) for the shared-QK reads; trace-time constants."""
+  if RETR_FUSED not in ("1", "interpret"):
+    return False, None, False
+  if RETR_DTYPE != "fp32" and not (RETR_NATIVE and RETR_ACC != "half"):
+    return False, None, False  # the emulated-rounding path stays on XLA
+  from nanodisco import fused_retrieval as _fr
+  if _fr.pl is None:
+    return False, None, False
+  interp = RETR_FUSED == "interpret"
+  if not interp and jax.default_backend() != "gpu":
+    return False, None, False
+  return True, (None if RETR_DTYPE == "fp32" else RETR_DTYPE), interp
+
+
+def _fused_read(q, keys, logmass, vals, half, interp):
+  from nanodisco.fused_retrieval import fused_softmax_read
+  outs, inv_z = fused_softmax_read(q, keys, logmass, tuple(vals), half=half, interpret=interp)
+  return outs, inv_z
 
 
 def _rp(x, fmt):
@@ -880,6 +909,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     # width: PROJ_READ would silently fall back to the plain read.  Static shapes: trace-time error.
     raise ValueError(f"initial_memory(proj_dim={memory['slot_proj'].shape[-1]}) must equal rule rank + 2 "
                      f"= {rank + 2} for ND_PROJ_READ")
+  _fz = _fused_mode() if shared_qk else (False, None, False)
   if shared_qk:
     n_act = query.shape[2]
     qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)
@@ -887,7 +917,22 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     qtemp = None if (TEMP_IN_QUERY or SIM_SCATTER or SIM_COLSCATTER) else temp
     if qtemp is None:
       qb = qb * temp
-    if SIM_COLSCATTER:
+    if SIM_COLSCATTER and _fz[0]:
+      # fused read: no (B,Q,M) similarity buffer; novelty takes the taken-query rows
+      # through a (B,T,K)x(B,M,K) GEMM instead of rows of that buffer.
+      sim_old = None
+      (_ro,), _co = _fused_read(qb, slot_key, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), (slot_val,), _fz[1], _fz[2])
+      if _defer_nov:
+        q_taken = jnp.transpose(jnp.arange(steps, dtype=jnp.int32)[:, None] * n_act + actions, (1, 0))  # (B,T)
+        qt = jnp.take_along_axis(qb, q_taken[:, :, None], axis=1)  # (B,T,K)
+        if RETR_DTYPE != "fp32":
+          wsim = _lowp_einsum("btk,bmk->btm", qt, slot_key) / temp
+        else:
+          wsim = jnp.einsum("btk,bmk->btm", qt, slot_key.astype(jnp.float32)) / temp  # (B,T,M)
+        live = (slot_mass.astype(jnp.float32) > 1e-6)[:, None, :]
+        novelty = jnp.transpose(1.0 - jnp.max(jnp.where(live, wsim, -1.0), axis=-1), (1, 0))  # (T,B)
+        _ro, novelty = jax.lax.optimization_barrier((_ro, novelty))
+    elif SIM_COLSCATTER:
       if RETR_DTYPE != "fp32":
         sim_old = _lowp_einsum("bqk,bmk->bqm", qb, slot_key)  # (B,Q,M)
       else:
@@ -1020,7 +1065,10 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   if shared_qk and ORDER_KEY_SCATTER:
     # Data-order the key scatter after the pre-write similarity GEMM so XLA can
     # update the slot-key table in place instead of copying all B*M*K floats.
-    slot_key, sim_old = jax.lax.optimization_barrier((slot_key, sim_old))
+    if sim_old is None:
+      slot_key, _ro = jax.lax.optimization_barrier((slot_key, _ro))
+    else:
+      slot_key, sim_old = jax.lax.optimization_barrier((slot_key, sim_old))
   new_slot_key = slot_key.reshape((-1, key_dim)).at[flat_pos].set(wk).reshape(slot_key.shape)
   new_slot_val = slot_val.reshape((-1, value_dim)).at[flat_pos].set(wv).reshape(slot_val.shape)
   new_slot_mass = decayed_mass.reshape(-1).at[flat_pos].set(wm).reshape(slot_mass.shape)
@@ -1031,7 +1079,20 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     wk_b = jnp.transpose(write_key, (1, 0, 2)).astype(slot_key.dtype).astype(jnp.float32)
     if SLOT_DTYPE != "fp32":
       wk_b = _store_round(wk_b)
-  if shared_qk and SIM_COLSCATTER:
+  if shared_qk and SIM_COLSCATTER and _fz[0]:
+    _lm_new = jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6)
+    if proj_read:
+      w_rn = _pi_af_weights(params, n_af_static, rank, value_dim)[n_af_static - (2 * value_dim + 2) + value_dim:n_af_static - 2]
+      wp = jnp.einsum("nv,vo->no", wv.astype(jnp.float32), w_rn)
+      new_slot_proj = memory["slot_proj"].reshape((-1, w_rn.shape[-1])).at[flat_pos].set(wp).reshape(memory["slot_proj"].shape)
+      (_pn,), _cn = _fused_read(qb, new_slot_key, _lm_new, (new_slot_proj,), _fz[1], _fz[2])
+      proj_new = _bm_to_tb(_pn, steps, n_act)  # (T,B,A,R+2)
+      # retrieved_new only reaches the output dict here (dead in the rule): its own call
+      (_rn,), _ = _fused_read(qb, new_slot_key, _lm_new, (new_slot_val,), _fz[1], _fz[2])
+    else:
+      (_rn,), _cn = _fused_read(qb, new_slot_key, _lm_new, (new_slot_val,), _fz[1], _fz[2])
+    retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
+  elif shared_qk and SIM_COLSCATTER:
     # (B,Q,M) layout: softmax reductions run over the contiguous slot axis; the
     # written slot columns are patched in place by a column scatter.
     if RETR_DTYPE != "fp32":
