@@ -1093,3 +1093,17 @@ Note: `bench/pixel_probe.py` and `bench/chain_probe.py` are unrelated older tool
 With fuse ≥ 1, `run_catch_many` now starts in a thread before the MDP block. It defaults on for CPU and off for GPU, which runs one stream.
 
 Check (CPU, v10): every k150/k300/catch JSON entry is identical. Wall 33/32 s → 31/30 s (about 1.07x; the sweep measured 1.13x). This is small; it was done because it was cheap.
+
+## 55. T4: half-precision retrieval/slot flags at the discovery shape (Devin job 4, step 9)
+`bench/gpu_width.py --bve 0` on the production discovery shape (scen 6 × batch 24, inner 150, slots 1024, groups base16+fewact+hidim, Catch on), Tesla T4, s/gen:
+
+| flags | pop 8 | pop 24 | pop 48 |
+|---|---|---|---|
+| fp32 (default) | 20.11 | 51.04 | (pop 64 OOM, §45) |
+| `ND_RETR_DTYPE=fp16 ND_RETR_NATIVE=1` | 19.42 (1.04x) | 48.68 (1.05x) | – |
+| + `ND_SLOT_DTYPE=fp16 ND_SLOT_NATIVE=1` | 21.96 (0.92x) | 53.63 (0.95x) | 100.15, fits |
+
+- **Native fp16 GEMMs alone are worth only about 4–5%.** The retrieval GEMMs are not FLOP-bound on the T4. They are bandwidth-bound on the (B,Q,M) score tensor that XLA writes and reads 3–4 times per read (§47: the 128x32_tn similarity GEMM is about 1 ms per call, and the exponential-reduce fusion runs at about 144 GB/s).
+- **Native half slot tables were a net loss here.** Half tables are not fp32, so they failed the `shared_qk` precondition. The read then fell back to the unshared path, which recomputes the full similarity GEMM for the post-write read. Commit dae3495 keeps them on the shared path when the fused kernel (§56) is on.
+- Half tables do cut memory: pop 48 runs at cost ratio 4.56 for 6x the population.
+- **FLOP attribution** (CPU HLO of `jit_popfitness`, dots weighted by loop trip counts): the two retrieval GEMM families are about 52% of discovery FLOPs (`bqm,bmv` 35%, `bqk,bmk` 17.5%). The agent/rollout dense layers (`...i,io->...o` and their jvp/transposes) are about 35%.
