@@ -47,7 +47,7 @@ def inner_segment(rparams, carry, rngs, env, inner_lr, epochs):
       out_t, new_h = agent_cont.forward(p, h_t, obs_t, act_d)
       act_rng, env_rng = jax.random.split(step_rng)
       action = agent_cont.sample_action(p, out_t, act_rng)
-      new_env_state, next_obs, reward, terminal = env["step"](env_rng, env_state_t, action)
+      new_env_state, next_obs, reward, terminal = jax.checkpoint(env["step"])(env_rng, env_state_t, action)
       new_h = jnp.where(terminal[:, None], jnp.zeros_like(new_h), new_h)
       return (new_env_state, next_obs, new_h), (obs_t, out_t, action, reward, terminal)
 
@@ -108,7 +108,7 @@ def make_meta_objective(env, batch, inner_steps, inner_lr, epochs, seglen):
       es, o, hh = carry2
       out_t, new_h = agent_cont.forward(p, hh, o, act_d)
       act_rng, env_rng = jax.random.split(step_rng)
-      nes, nobs, rew, term = env["step"](env_rng, es, out_t["mu"])
+      nes, nobs, rew, term = jax.checkpoint(env["step"])(env_rng, es, out_t["mu"])
       return (nes, nobs, new_h), rew
     vr = jax.random.split(jax.random.PRNGKey(123), HORIZON)
     _, rews = jax.lax.scan(vstep, (env_state, obs, astate), vr)

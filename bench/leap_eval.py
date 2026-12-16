@@ -8,13 +8,14 @@ from mujoco_playground import manipulation
 from nanodisco import agent_cont
 
 def rollout(params, batch, steps, seed=0):
-  env = manipulation.load("LeapCubeRotateZAxis", config_overrides={"impl": "jax"})
+  import os
+  env = manipulation.load(os.environ.get("EVAL_ENV", "LeapCubeRotateZAxis"), config_overrides={"impl": "jax"})
   act_dim = env.action_size
   sts = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(seed), batch))
   h0 = agent_cont.initial_state(batch, 96)
   def astep(carry, r):
     st, h, phase = carry
-    obs = st.obs["state"]
+    obs = st.obs["state"] if isinstance(st.obs, dict) else st.obs
     obs = jnp.concatenate([obs.reshape((batch, -1)), jnp.full((batch, 1), phase, dtype=jnp.float32)], axis=-1).astype(jnp.float32)
     out, nh = agent_cont.forward(params, h, obs, act_dim)
     a = out["mu"]
@@ -33,7 +34,11 @@ def main():
       art = pickle.load(open(path, "rb"))
       params = art["agent"] if isinstance(art, dict) and "agent" in art else art
     else:
-      params = agent_cont.init_params(jax.random.PRNGKey(0), 33, 16, num_probes=16, hidden=96, latent=8, rank=8, key_dim=32)
+      import os
+      env0 = manipulation.load(os.environ.get("EVAL_ENV", "LeapCubeRotateZAxis"), config_overrides={"impl": "jax"})
+      o0 = env0.reset(jax.random.PRNGKey(0)).obs
+      od = int((o0["state"] if isinstance(o0, dict) else o0).shape[-1]) + 1
+      params = agent_cont.init_params(jax.random.PRNGKey(0), od, env0.action_size, num_probes=16, hidden=96, latent=8, rank=8, key_dim=32)
     r = rollout(params, batch, steps)
     print(f"{label}: mean reward/step {r.mean():.4f} | first50 {r[:50].mean():.4f} last50 {r[-50:].mean():.4f}", flush=True)
 

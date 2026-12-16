@@ -14,7 +14,8 @@ def main():
   from mujoco_playground._src import mjx_env
   from nanodisco import agent_cont
 
-  env = manipulation.load("LeapCubeRotateZAxis", config_overrides={"impl": "jax"})
+  import os as _os
+  env = manipulation.load(_os.environ.get("VIDEO_ENV", "LeapCubeRotateZAxis"), config_overrides={"impl": "jax"})
   art = pickle.load(open(pkl_path, "rb"))
   params = art["agent"] if isinstance(art, dict) and "agent" in art else art
   act_dim = env.action_size
@@ -42,7 +43,12 @@ def main():
     renderer = mujoco.Renderer(env.mj_model, height=480, width=640)
     cam = mujoco.MjvCamera()
     cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
-    cam.fixedcamid = mujoco.mj_name2id(env.mj_model, mujoco.mjtObj.mjOBJ_CAMERA, "side")
+    camname = _os.environ.get("VIDEO_CAM", "side")
+    camid = mujoco.mj_name2id(env.mj_model, mujoco.mjtObj.mjOBJ_CAMERA, camname)
+    if camid >= 0:
+      cam.fixedcamid = camid
+    else:
+      cam.type = mujoco.mjtCamera.mjCAMERA_FREE
     for i in range(steps):
       st_i = jax.tree.map(lambda x: np.asarray(x[i]) if hasattr(x, 'ndim') and isinstance(x, (np.ndarray, jnp.ndarray)) and x.ndim >= 1 else x, states)
       d = mujoco.MjData(env.mj_model)
