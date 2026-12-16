@@ -255,6 +255,8 @@ def freeze_key_grads(grads):
 # -85 kernels/step discrete and -169 continuous at 4, but ~5-10% slower on CPU (continuous),
 # so off by default: enable for a GPU A/B with ND_GRU_BWD_UNROLL=4.
 GRU_BWD_UNROLL = int(os.environ.get("ND_GRU_BWD_UNROLL", "1"))
+# Same for the forward recurrence (replay): a GPU A/B knob; the default 1 keeps the loop as is.
+GRU_FWD_UNROLL = int(os.environ.get("ND_GRU_FWD_UNROLL", "1"))
 
 
 def _h_in(h0, H, rmask):
@@ -268,7 +270,7 @@ def _gru_scan_impl(wh, bh, xp, h0, rmask):
     hp = jnp.einsum("...i,io->...o", h, wh) + bh
     h_new = gru_from_pre(xp_t, hp, h)
     return jnp.where(r_t[:, None] > 0, jnp.zeros_like(h_new), h_new), h_new
-  _, H = jax.lax.scan(body, h0, (xp, rmask))
+  _, H = jax.lax.scan(body, h0, (xp, rmask), unroll=GRU_FWD_UNROLL)
   return H
 
 
