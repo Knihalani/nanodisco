@@ -567,7 +567,7 @@ def _fused_mode():
     return off  # the emulated-rounding path stays on XLA
   from nanodisco import fused_retrieval as _fr
   interp = RETR_FUSED.startswith("interpret")
-  if _fr.pl is None and (interp or not _fr._use_triton(False)):
+  if _fr.pl is None and (interp or not (_fr._use_triton(False) or _fr._use_wmma(False, RETR_DTYPE, 1024))):
     return off
   if not interp and jax.default_backend() != "gpu":
     return off

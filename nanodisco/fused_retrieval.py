@@ -54,6 +54,41 @@ def _use_triton(interpret):
   return _ft.available() and cc < 8.0
 
 
+def _use_wmma(interpret, half, m):
+  """Tensor-core CUDA backend (fused_retrieval_cuda) for fp16 reads on sm70+: Triton has
+  no MMA below sm80.  ND_RETR_FUSED_BACKEND=wmma forces it, =pallas/triton disable it."""
+  if interpret or half != "fp16":
+    return False
+  mode = _os.environ.get("ND_RETR_FUSED_BACKEND", "auto")
+  if mode in ("pallas", "triton"):
+    return False
+  from nanodisco import fused_retrieval_cuda as _fc
+  bmc = _wmma_bmc()
+  if m % bmc:
+    return False
+  if mode == "wmma":
+    return True
+  try:
+    cc = float(getattr(jax.devices()[0], "compute_capability", "8.0"))
+  except Exception:
+    cc = 8.0
+  return 7.0 <= cc < 8.0 and _fc.available()
+
+
+def _wmma_bmc():
+  return int(_os.environ.get("ND_RETR_WMMA_BMC", "32"))
+
+
+def _pad16(x, axis):
+  n = x.shape[axis]
+  p = -(-n // 16) * 16 - n
+  if not p:
+    return x
+  pads = [(0, 0)] * x.ndim
+  pads[axis] = (0, p)
+  return jnp.pad(x, pads)
+
+
 def _triton_cfg(half, block_m, num_warps, num_stages):
   """Turing has 48 KiB of static shared memory per block: 32-row fp16 / 16-row fp32 blocks."""
   bm = int(_os.environ.get("ND_RETR_TRITON_BM", "32" if half else "16"))
@@ -124,6 +159,14 @@ def fused_softmax_read(q, keys, logmass, vals, half=None, block_m=128, num_warps
   hdt = {None: None, "fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
   b, nq, kd = q.shape
   m = keys.shape[1]
+  if _use_wmma(interpret, half, m):
+    from nanodisco import fused_retrieval_cuda as _fc
+    qq, kk = _pad16(q, 2), _pad16(keys, 2)
+    res, iz = [], None
+    for v in vals:
+      oo, iz = _fc.run(qq, kk, _pad16(v, 2), logmass, bmc=_wmma_bmc())[:2]
+      res.append(oo[:, :nq, :v.shape[-1]])
+    return res, iz[:, :nq, None]
   bm = min(block_m, m)
   assert m % bm == 0, (m, bm)
   qp = max(16, _next_pow2(nq))
@@ -258,6 +301,13 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None
   b, nq, kd = q.shape
   m = keys.shape[1]
   vd = vals.shape[-1]
+  if _use_wmma(interpret, half, m):
+    from nanodisco import fused_retrieval_cuda as _fc
+    lm_new_m = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
+    oo, izo, mn, ln, an, mx = _fc.run(_pad16(q, 2), _pad16(keys, 2), _pad16(vals, 2), lm_old, lm_new_m,
+                                      live, bmc=_wmma_bmc())
+    res = (oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd]))
+    return res + ((mx[:, :nq],) if live is not None else ())
   bm = min(block_m, m)
   assert m % bm == 0, (m, bm)
   qp, kp, vp = (max(16, _next_pow2(x)) for x in (nq, kd, vd))

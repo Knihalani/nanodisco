@@ -1,0 +1,448 @@
+"""Tensor-core (WMMA) fused retrieval kernels for Turing and newer GPUs (T4 = sm75).
+
+Triton emits no tensor-core MMA below sm80 and XLA refuses Pallas-Triton there, so
+the fused reads of nanodisco/fused_retrieval.py would run on FMA units on a T4.
+These are the same two kernels (single read; dual read = pre-write read + post-write
+partial state + optional novelty max) hand-written in CUDA C++ with nvcuda::wmma
+fp16 m16n16k16 tiles (fp32 accumulation), compiled to PTX at first use with NVRTC
+(`pip install nvidia-cuda-nvrtc-cu12 nvidia-cuda-runtime-cu12`), and launched
+through jaxlib's `triton_kernel_call` custom call (it launches any PTX kernel whose
+parameters are the operand buffers followed by the result buffers).
+
+Layout: one thread block per memory instance b, one warp per 16 query rows (so Q is
+padded only to a multiple of 16), slot chunks of BMC rows staged in shared memory
+as fp16.  Per chunk: S = Q K^T on tensor cores -> shared; row-wise online softmax
+(2 lanes per row) writes P (fp16) and the rescale factors; accumulator fragments are
+rescaled through a row-index fragment, then O += P V on tensor cores.
+
+Value semantics: q, keys, values and the softmax weights enter the MMAs as fp16 with
+fp32 accumulation (ND_RETR_DTYPE=fp16 + ND_RETR_NATIVE=1 semantics); the softmax
+statistics are fp32.  Used by fused_retrieval when ND_RETR_FUSED_BACKEND=wmma (or
+auto on sm75-sm79 with NVRTC available) and the read is half precision.
+"""
+from __future__ import annotations
+
+import ctypes
+import functools
+import glob
+import os
+import re
+import zlib
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import jax.extend as jex
+from jax._src import core as _jcore
+from jax.interpreters import mlir
+
+CUDA_SRC = r"""
+#include <mma.h>
+#include <cuda_fp16.h>
+using namespace nvcuda;
+
+#ifndef KD
+#define KD 64
+#endif
+#ifndef VD
+#define VD 64
+#endif
+#ifndef NW
+#define NW 5
+#endif
+#ifndef BMC
+#define BMC 32
+#endif
+#ifndef MSLOTS
+#define MSLOTS 1024
+#endif
+#ifndef DUAL
+#define DUAL 1
+#endif
+#ifndef MAXSIM
+#define MAXSIM 0
+#endif
+#ifndef TIN
+#define TIN float
+#endif
+#define QP (16 * NW)
+#define NT (32 * NW)
+#define NEG_INF (-__int_as_float(0x7f800000))
+
+__device__ __forceinline__ __half to_h(float x) { return __float2half_rn(x); }
+__device__ __forceinline__ __half to_h(__half x) { return x; }
+
+extern "C" __global__ void __launch_bounds__(NT) nd_retr(
+    const __half* __restrict__ q, const TIN* __restrict__ keys, const TIN* __restrict__ vals,
+    const float* __restrict__ lmo, const float* __restrict__ lmn, const float* __restrict__ live,
+    float* __restrict__ oo, float* __restrict__ izo, float* __restrict__ mn_out,
+    float* __restrict__ ln_out, float* __restrict__ an_out, float* __restrict__ mx_out) {
+  __shared__ __align__(32) __half Ks[BMC][KD + 8];
+  __shared__ __align__(32) __half Vs[BMC][VD + 8];
+  __shared__ __align__(32) float Ss[NW][16][BMC + 4];
+  __shared__ __align__(32) __half Po[NW][16][BMC + 8];
+#if DUAL
+  __shared__ __align__(32) __half Pn[NW][16][BMC + 8];
+  __shared__ float lmn_s[BMC];
+  __shared__ float alpha_n[NW][16];
+#endif
+#if MAXSIM
+  __shared__ float live_s[BMC];
+#endif
+  __shared__ float lmo_s[BMC];
+  __shared__ float alpha_o[NW][16];
+  __shared__ __align__(32) float rowid[16][16];
+
+  const int b = blockIdx.x;
+  const int tid = threadIdx.x;
+  const int w = tid >> 5;
+  const int lane = tid & 31;
+  const int r = lane >> 1;          // row of this lane pair
+  const int c0 = (lane & 1) * (BMC / 2);
+
+  for (int e = tid; e < 256; e += NT) rowid[e >> 4][e & 15] = (float)(e >> 4);
+
+  wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> qf[KD / 16];
+  const __half* qw = q + ((size_t)b * QP + w * 16) * KD;
+#pragma unroll
+  for (int kk = 0; kk < KD / 16; ++kk) wmma::load_matrix_sync(qf[kk], qw + kk * 16, KD);
+
+  wmma::fragment<wmma::accumulator, 16, 16, 16, float> Oo[VD / 16];
+#pragma unroll
+  for (int t = 0; t < VD / 16; ++t) wmma::fill_fragment(Oo[t], 0.0f);
+#if DUAL
+  wmma::fragment<wmma::accumulator, 16, 16, 16, float> On[VD / 16];
+#pragma unroll
+  for (int t = 0; t < VD / 16; ++t) wmma::fill_fragment(On[t], 0.0f);
+  float m_n = NEG_INF, l_n = 0.0f;
+#endif
+  float m_o = NEG_INF, l_o = 0.0f;
+#if MAXSIM
+  float mx = NEG_INF;
+#endif
+  __syncthreads();
+  wmma::fragment<wmma::accumulator, 16, 16, 16, float> rowf;
+  wmma::load_matrix_sync(rowf, &rowid[0][0], 16, wmma::mem_row_major);
+
+  const TIN* kb = keys + (size_t)b * MSLOTS * KD;
+  const TIN* vb = vals + (size_t)b * MSLOTS * VD;
+  for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
+    __syncthreads();  // previous chunk fully consumed
+    for (int e = tid; e < BMC * KD; e += NT) Ks[e / KD][e % KD] = to_h(kb[(size_t)m0 * KD + e]);
+    for (int e = tid; e < BMC * VD; e += NT) Vs[e / VD][e % VD] = to_h(vb[(size_t)m0 * VD + e]);
+    for (int e = tid; e < BMC; e += NT) {
+      lmo_s[e] = lmo[(size_t)b * MSLOTS + m0 + e];
+#if DUAL
+      lmn_s[e] = lmn[(size_t)b * MSLOTS + m0 + e];
+#endif
+#if MAXSIM
+      live_s[e] = live[(size_t)b * MSLOTS + m0 + e];
+#endif
+    }
+    __syncthreads();
+
+    // S = Q K^T for this warp's 16 rows
+#pragma unroll
+    for (int j = 0; j < BMC / 16; ++j) {
+      wmma::fragment<wmma::accumulator, 16, 16, 16, float> sf;
+      wmma::fill_fragment(sf, 0.0f);
+#pragma unroll
+      for (int kk = 0; kk < KD / 16; ++kk) {
+        wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> kf;
+        wmma::load_matrix_sync(kf, &Ks[j * 16][kk * 16], KD + 8);
+        wmma::mma_sync(sf, qf[kk], kf, sf);
+      }
+      wmma::store_matrix_sync(&Ss[w][0][j * 16], sf, BMC + 4, wmma::mem_row_major);
+    }
+    __syncwarp();
+
+    // online softmax statistics, two lanes per row
+    float cmo = NEG_INF;
+#if DUAL
+    float cmn = NEG_INF;
+#endif
+#if MAXSIM
+    float cmx = NEG_INF;
+#endif
+    for (int c = c0; c < c0 + BMC / 2; ++c) {
+      const float s = Ss[w][r][c];
+      cmo = fmaxf(cmo, s + lmo_s[c]);
+#if DUAL
+      cmn = fmaxf(cmn, s + lmn_s[c]);
+#endif
+#if MAXSIM
+      if (live_s[c] > 0.0f) cmx = fmaxf(cmx, s);
+#endif
+    }
+    cmo = fmaxf(cmo, __shfl_xor_sync(0xffffffffu, cmo, 1));
+    const float mnew_o = fmaxf(m_o, cmo);
+    const float a_o = expf(m_o - mnew_o);
+    float so = 0.0f;
+#if DUAL
+    cmn = fmaxf(cmn, __shfl_xor_sync(0xffffffffu, cmn, 1));
+    const float mnew_n = fmaxf(m_n, cmn);
+    const float a_n = expf(m_n - mnew_n);
+    float sn = 0.0f;
+#endif
+    for (int c = c0; c < c0 + BMC / 2; ++c) {
+      const float s = Ss[w][r][c];
+      const float po = expf(s + lmo_s[c] - mnew_o);
+      Po[w][r][c] = __float2half_rn(po);
+      so += po;
+#if DUAL
+      const float pn = expf(s + lmn_s[c] - mnew_n);
+      Pn[w][r][c] = __float2half_rn(pn);
+      sn += pn;
+#endif
+    }
+    so += __shfl_xor_sync(0xffffffffu, so, 1);
+    l_o = l_o * a_o + so;
+    m_o = mnew_o;
+#if DUAL
+    sn += __shfl_xor_sync(0xffffffffu, sn, 1);
+    l_n = l_n * a_n + sn;
+    m_n = mnew_n;
+#endif
+#if MAXSIM
+    cmx = fmaxf(cmx, __shfl_xor_sync(0xffffffffu, cmx, 1));
+    mx = fmaxf(mx, cmx);
+#endif
+    if ((lane & 1) == 0) {
+      alpha_o[w][r] = a_o;
+#if DUAL
+      alpha_n[w][r] = a_n;
+#endif
+    }
+    __syncwarp();
+
+    // rescale the accumulators, then O += P V
+#pragma unroll
+    for (int t = 0; t < VD / 16; ++t) {
+#pragma unroll
+      for (int i = 0; i < Oo[t].num_elements; ++i) {
+        const int rr = (int)rowf.x[i];
+        Oo[t].x[i] *= alpha_o[w][rr];
+#if DUAL
+        On[t].x[i] *= alpha_n[w][rr];
+#endif
+      }
+    }
+#pragma unroll
+    for (int kk = 0; kk < BMC / 16; ++kk) {
+      wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> pof;
+      wmma::load_matrix_sync(pof, &Po[w][0][kk * 16], BMC + 8);
+#if DUAL
+      wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> pnf;
+      wmma::load_matrix_sync(pnf, &Pn[w][0][kk * 16], BMC + 8);
+#endif
+#pragma unroll
+      for (int t = 0; t < VD / 16; ++t) {
+        wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::row_major> vf;
+        wmma::load_matrix_sync(vf, &Vs[kk * 16][t * 16], VD + 8);
+        wmma::mma_sync(Oo[t], pof, vf, Oo[t]);
+#if DUAL
+        wmma::mma_sync(On[t], pnf, vf, On[t]);
+#endif
+      }
+    }
+  }
+
+  // epilogue
+  const float inv_o = 1.0f / l_o;
+  __syncwarp();
+  if ((lane & 1) == 0) alpha_o[w][r] = inv_o;
+  __syncwarp();
+  float* oow = oo + ((size_t)b * QP + w * 16) * VD;
+#pragma unroll
+  for (int t = 0; t < VD / 16; ++t) {
+#pragma unroll
+    for (int i = 0; i < Oo[t].num_elements; ++i) Oo[t].x[i] *= alpha_o[w][(int)rowf.x[i]];
+    wmma::store_matrix_sync(oow + t * 16, Oo[t], VD, wmma::mem_row_major);
+  }
+  const size_t row = (size_t)b * QP + w * 16 + r;
+  if ((lane & 1) == 0) {
+    izo[row] = inv_o;
+#if DUAL
+    mn_out[row] = m_n;
+    ln_out[row] = l_n;
+#endif
+#if MAXSIM
+    mx_out[row] = mx;
+#endif
+  }
+#if DUAL
+  float* anw = an_out + ((size_t)b * QP + w * 16) * VD;
+#pragma unroll
+  for (int t = 0; t < VD / 16; ++t) wmma::store_matrix_sync(anw + t * 16, On[t], VD, wmma::mem_row_major);
+#endif
+}
+"""
+
+_PTX_VERSION = os.environ.get("ND_WMMA_PTX_VERSION", "7.0")  # lowered so older drivers can JIT it
+
+
+def _find_lib(names):
+  cands = []
+  try:
+    import nvidia  # type: ignore
+    for base in nvidia.__path__:
+      for n in names:
+        cands += glob.glob(os.path.join(base, "**", n), recursive=True)
+  except Exception:
+    pass
+  for d in ("/usr/local/cuda/lib64", "/usr/lib/x86_64-linux-gnu"):
+    for n in names:
+      cands += glob.glob(os.path.join(d, n))
+  return cands
+
+
+def _include_dirs():
+  """CUDA header dirs for NVRTC: mma.h + crt/mma.h + cuda_fp16.h (pip CUDA packages split
+  them; the triton wheel also bundles a full set)."""
+  cands = []
+  try:
+    import nvidia  # type: ignore
+    for base in nvidia.__path__:
+      cands += glob.glob(os.path.join(base, "*", "include"))
+  except Exception:
+    pass
+  try:
+    import triton  # type: ignore
+    cands.append(os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia", "include"))
+  except Exception:
+    pass
+  cands.append("/usr/local/cuda/include")
+  dirs = [d for d in cands if os.path.isdir(d) and any(
+      os.path.exists(os.path.join(d, f)) for f in ("mma.h", "crt/mma.h", "cuda_fp16.h"))]
+  need = ("mma.h", "crt/mma.h", "cuda_fp16.h")
+  if not all(any(os.path.exists(os.path.join(d, f)) for d in dirs) for f in need):
+    return []
+  return dirs
+
+
+@functools.lru_cache(maxsize=None)
+def _nvrtc():
+  for path in _find_lib(["libnvrtc.so.12", "libnvrtc.so", "libnvrtc.so.*"]):
+    try:
+      return ctypes.CDLL(path)
+    except OSError:
+      continue
+  return None
+
+
+def available():
+  return _nvrtc() is not None and bool(_include_dirs())
+
+
+@functools.lru_cache(maxsize=None)
+def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75):
+  """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
+  lib = _nvrtc()
+  if lib is None:
+    raise RuntimeError("NVRTC not found: pip install nvidia-cuda-nvrtc-cu12 nvidia-cuda-runtime-cu12")
+  prog = ctypes.c_void_p()
+  src = CUDA_SRC.encode()
+  rc = lib.nvrtcCreateProgram(ctypes.byref(prog), src, b"nd_retr.cu", 0, None, None)
+  if rc != 0:
+    raise RuntimeError(f"nvrtcCreateProgram failed: {rc}")
+  opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
+          f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
+          f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}"]
+  opts += [f"--include-path={d}" for d in _include_dirs()]
+  copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
+  rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
+  logsize = ctypes.c_size_t()
+  lib.nvrtcGetProgramLogSize(prog, ctypes.byref(logsize))
+  log = ctypes.create_string_buffer(logsize.value)
+  lib.nvrtcGetProgramLog(prog, log)
+  if rc != 0:
+    raise RuntimeError("NVRTC compile failed:\n" + log.value.decode(errors="replace"))
+  size = ctypes.c_size_t()
+  lib.nvrtcGetPTXSize(prog, ctypes.byref(size))
+  buf = ctypes.create_string_buffer(size.value)
+  lib.nvrtcGetPTX(prog, buf)
+  lib.nvrtcDestroyProgram(ctypes.byref(prog))
+  ptx = buf.value.decode()
+  if _PTX_VERSION:
+    ptx = re.sub(r"^\.version\s+\d+\.\d+", f".version {_PTX_VERSION}", ptx, count=1, flags=re.M)
+  return ptx
+
+
+# ---------------------------------------------------------------------------- JAX glue
+_p = jex.core.Primitive("nd_wmma_retrieval")
+_p.multiple_results = True
+
+
+def _abstract(*avals, cfg):
+  b = avals[0].shape[0]
+  qp, vd = cfg["qp"], cfg["vd"]
+  f32 = jnp.float32
+  return [_jcore.ShapedArray((b, qp, vd), f32), _jcore.ShapedArray((b, qp), f32),
+          _jcore.ShapedArray((b, qp), f32), _jcore.ShapedArray((b, qp), f32),
+          _jcore.ShapedArray((b, qp, vd), f32), _jcore.ShapedArray((b, qp), f32)]
+
+
+def _abstract_eval(*avals, cfg):
+  return _abstract(*avals, cfg=dict(cfg))
+
+
+_p.def_abstract_eval(_abstract_eval)
+
+
+def _lowering(ctx, *args, cfg):
+  from jaxlib import gpu_triton as gt
+  cfg = dict(cfg)
+  b = ctx.avals_in[0].shape[0]
+  ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
+                    cfg["tin"], cfg["arch"])
+  kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
+  params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
+  call = gt.TritonKernelCall(kernel, b, 1, 1, params)
+  proto = call.to_proto("nd_wmma_retrieval", b"")
+  rule = jax.ffi.ffi_lowering("triton_kernel_call_ffi", api_version=4)
+  return rule(ctx, *args, opaque=zlib.compress(proto))
+
+
+mlir.register_lowering(_p, _lowering, platform="cuda")
+
+
+@functools.lru_cache(maxsize=None)
+def _call(cfg_items):
+  cfg = dict(cfg_items)
+
+  def call(q, keys, vals, lmo, lmn, live):
+    return list(_p.bind(q, keys, vals, lmo, lmn, live, cfg=cfg_items))
+
+  from nanodisco.fused_retrieval_triton import _flat_vmap
+  return _flat_vmap(call)
+
+
+def _arch():
+  try:
+    return int(round(float(getattr(jax.devices()[0], "compute_capability", "7.5")) * 10))
+  except Exception:
+    return 75
+
+
+def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=32):
+  """q (B,Q,K) any float; keys (B,M,K), vals (B,M,V) fp32 or fp16; K, V multiples of 16;
+  M % bmc == 0.  Returns (oo (B,Q,V), izo (B,Q), mn, ln, an, mx) with Q padded to 16*nw
+  (callers slice); mn/ln/an only meaningful when lm_new is given, mx when live is."""
+  b, nq, kd = q.shape
+  m, vd = keys.shape[1], vals.shape[-1]
+  nw = -(-nq // 16)
+  qp = 16 * nw
+  qh = jnp.pad(q.astype(jnp.float16), ((0, 0), (0, qp - nq), (0, 0)))
+  tin = "__half" if keys.dtype == jnp.float16 else "float"
+  if tin == "float":
+    keys, vals = keys.astype(jnp.float32), vals.astype(jnp.float32)
+  else:
+    vals = vals.astype(jnp.float16)
+  dual = lm_new is not None
+  maxsim = live is not None
+  lmo = lm_old.astype(jnp.float32)
+  lmn = lm_new.astype(jnp.float32) if dual else lmo
+  lv = live.astype(jnp.float32) if maxsim else lmo
+  cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
+         ("tin", tin), ("arch", _arch()), ("qp", qp))
+  return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
