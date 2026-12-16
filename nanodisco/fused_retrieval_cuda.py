@@ -1003,6 +1003,7 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   else:
     vals = vals.astype(jnp.float16)
   dual = lm_new is not None
+  impl = os.environ.get("ND_RETR_WMMA_IMPL", "mma")
   maxsim = live is not None
   lmo = lm_old.astype(jnp.float32)
   lmn = lm_new.astype(jnp.float32) if dual else lmo
@@ -1010,8 +1011,9 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
          ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)),
          ("vec4", os.environ.get("ND_RETR_WMMA_VEC4", "1") == "1"),
-         # T4 (job 7): prefetch 2.97 vs 3.67 ms for the single read, but 7.63 vs 5.77 ms for the
-         # dual read (its extra registers cost occupancy) -> default on for single, off for dual
-         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if dual else "1") == "1"),
-         ("impl", os.environ.get("ND_RETR_WMMA_IMPL", "wmma")))
+         # T4 (job 7, B=1152 Q=80 M=1024): the mma kernel wins every kind (dual 4.92 ms vs
+         # wmma 5.78 ms vs XLA 29.7 ms; single 2.65 vs 2.84 vs 13.7 ms), with prefetch on at BMC16.
+         # The wmma kernel keeps prefetch off for dual reads (5.77 vs 7.63 ms).
+         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if (dual and impl == "wmma") else "1") == "1"),
+         ("impl", impl))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))

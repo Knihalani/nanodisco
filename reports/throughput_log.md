@@ -1188,3 +1188,19 @@ The half flags are a regression at the gate's small-batch shape. The job 4 step 
 - the fp16 cutlass/turing GEMMs total about 19%.
 
 So the half flags must not be enabled on their own. Their only use is as storage for the fused kernels; the fused-path e2e numbers are pending (job 7 step 19, job 8 profile).
+
+**The register-resident mma.sync kernel (`ND_RETR_WMMA_IMPL=mma`), T4 job 7 at ace545d.** It was correct on its first run, with errors identical to the wmma kernel's. The probe is the same as above, against XLA at the same precision:
+
+| impl / cfg | single | proj28 | dual |
+|---|---|---|---|
+| wmma fp16, BMC16, prefetch off | 3.60 ms, 3.8x | 4.25 ms, 2.9x | 5.78 ms, 5.1x |
+| **mma fp16, BMC16, prefetch on** | **2.65 ms, 5.2x** | **3.35 ms, 3.7x** | **4.92 ms, 6.0x** |
+| mma fp16, BMC32, prefetch on | 2.74 ms, 5.0x | 3.30 ms, 3.7x | 7.40 ms, 4.0x |
+| mma fp16, BMC32 / BMC64, prefetch off | 3.14 / 3.49 ms | 3.38 / 3.38 ms | 6.97 / 8.53 ms |
+| wmma fp32 split, BMC16, prefetch on | 4.86 ms, 3.3x | 5.27 ms, 2.8x | 10.2 ms, 3.1x |
+| **mma fp32 split, BMC16, prefetch on** | **4.05 ms, 4.0x** | **3.89 ms, 3.8x** | **8.40 ms, 3.8x** |
+
+- The fp32 split lines still carry the Q-lo bug (fixed in aadbab8, re-measure queued). The timing is valid; the error is not.
+- The S→P register handoff removes the shared-memory round trips. Shared memory per block drops from 20.5 KB to 5.5 KB, so more blocks are resident.
+- **The mma kernel is now the default implementation**, with prefetch on at BMC16 (`ND_RETR_WMMA_IMPL=wmma` selects the older kernel).
+- Roofline check: the dual read moves about 302 MB of fp16 K/V per call, 0.94 ms at the T4's 320 GB/s. At 4.92 ms it is about 5x off the bandwidth floor, so there is headroom left.
