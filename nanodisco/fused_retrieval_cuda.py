@@ -986,9 +986,13 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   nw = -(-nq // 16)
   qp = 16 * nw
   if split:  # fp32 operands as fp16 hi+lo pairs (near-fp32 accuracy on tensor cores)
+    # hi = q with the low 13 mantissa bits cleared (exact in fp16), lo = q - hi.  Not written
+    # as q - f32(f16(q)): XLA's GPU pipeline folds that convert round trip to 0 under
+    # excess precision (T4 job 7: the lo half vanished, fp16-level error).
     q32 = q.astype(jnp.float32)
-    qhi = q32.astype(jnp.float16)
-    qh = jnp.concatenate([qhi, (q32 - qhi.astype(jnp.float32)).astype(jnp.float16)], axis=-1)
+    hi32 = jax.lax.bitcast_convert_type(
+        jax.lax.bitcast_convert_type(q32, jnp.uint32) & jnp.uint32(0xFFFFE000), jnp.float32)
+    qh = jnp.concatenate([hi32.astype(jnp.float16), (q32 - hi32).astype(jnp.float16)], axis=-1)
     keys = keys.astype(jnp.float32)
   else:
     qh = q.astype(jnp.float16)
@@ -1006,6 +1010,8 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
          ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)),
          ("vec4", os.environ.get("ND_RETR_WMMA_VEC4", "1") == "1"),
-         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "1") == "1"),
+         # T4 (job 7): prefetch 2.97 vs 3.67 ms for the single read, but 7.63 vs 5.77 ms for the
+         # dual read (its extra registers cost occupancy) -> default on for single, off for dual
+         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if dual else "1") == "1"),
          ("impl", os.environ.get("ND_RETR_WMMA_IMPL", "wmma")))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
