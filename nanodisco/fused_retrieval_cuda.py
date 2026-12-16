@@ -506,6 +506,14 @@ CUDA_SRC_MMA = r"""
 #define EXPF expf
 #endif
 #define NLK ((BMC * KD / 4 + NT - 1) / NT)
+// DBUF: double-buffered shared chunks (needs PREFETCH): one barrier per chunk instead of two
+#ifndef DBUF
+#define DBUF 0
+#endif
+#if DBUF && !PREFETCH
+#error "DBUF needs PREFETCH"
+#endif
+#define NBUF (DBUF ? 2 : 1)
 #define NLV ((BMC * VD / 4 + NT - 1) / NT)
 #define KST (KD + 8)
 #define VST (BMC + 8)
@@ -554,18 +562,18 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
     const float* __restrict__ lmo, const float* __restrict__ lmn, const float* __restrict__ live,
     float* __restrict__ oo, float* __restrict__ izo, float* __restrict__ mn_out,
     float* __restrict__ ln_out, float* __restrict__ an_out, float* __restrict__ mx_out) {
-  __shared__ __align__(16) __half Ks[BMC * KST];   // [slot][dim]
-  __shared__ __align__(16) __half Vt[VD * VST];    // [vdim][slot] (transposed)
+  __shared__ __align__(16) __half Ks_[NBUF * BMC * KST];   // [buf][slot][dim]
+  __shared__ __align__(16) __half Vt_[NBUF * VD * VST];    // [buf][vdim][slot] (transposed)
 #if SPLIT
-  __shared__ __align__(16) __half Ksl[BMC * KST];
-  __shared__ __align__(16) __half Vtl[VD * VST];
+  __shared__ __align__(16) __half Ksl_[NBUF * BMC * KST];
+  __shared__ __align__(16) __half Vtl_[NBUF * VD * VST];
 #endif
-  __shared__ float lmo_s[BMC];
+  __shared__ float lmo_[NBUF * BMC];
 #if DUAL
-  __shared__ float lmn_s[BMC];
+  __shared__ float lmn_[NBUF * BMC];
 #endif
 #if MAXSIM
-  __shared__ float live_s[BMC];
+  __shared__ float live_[NBUF * BMC];
 #endif
   const int b = blockIdx.x;
   const int tid = threadIdx.x;
@@ -609,19 +617,37 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
   const TIN* vb = vals + (size_t)b * MSLOTS * VD;
 #if PREFETCH
   tin4 kreg[NLK], vreg[NLV];
-#pragma unroll
-  for (int i = 0; i < NLK; ++i) {
-    const int e = 4 * (tid + i * NT);
-    if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + e);
-  }
-#pragma unroll
-  for (int i = 0; i < NLV; ++i) {
-    const int e = 4 * (tid + i * NT);
-    if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + e);
-  }
 #endif
-  for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
-    __syncthreads();  // previous chunk fully consumed
+  // global -> registers for chunk ms (PREFETCH only)
+  auto fetch = [&](int ms) {
+#if PREFETCH
+#pragma unroll
+    for (int i = 0; i < NLK; ++i) {
+      const int e = 4 * (tid + i * NT);
+      if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + (size_t)ms * KD + e);
+    }
+#pragma unroll
+    for (int i = 0; i < NLV; ++i) {
+      const int e = 4 * (tid + i * NT);
+      if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + (size_t)ms * VD + e);
+    }
+#endif
+  };
+  // registers (PREFETCH) or global -> shared buffer BUF for chunk ms
+  auto stage = [&](int ms, int BUF) {
+    __half* Ks = Ks_ + BUF * (BMC * KST);
+    __half* Vt = Vt_ + BUF * (VD * VST);
+#if SPLIT
+    __half* Ksl = Ksl_ + BUF * (BMC * KST);
+    __half* Vtl = Vtl_ + BUF * (VD * VST);
+#endif
+    float* lmo_s = lmo_ + BUF * BMC;
+#if DUAL
+    float* lmn_s = lmn_ + BUF * BMC;
+#endif
+#if MAXSIM
+    float* live_s = live_ + BUF * BMC;
+#endif
 #pragma unroll
     for (int i = 0; i < NLK; ++i) {
       const int e = 4 * (tid + i * NT);
@@ -630,7 +656,7 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 #if PREFETCH
         unpack4(kreg[i], f);
 #else
-        unpack4(*reinterpret_cast<const tin4*>(kb + (size_t)m0 * KD + e), f);
+        unpack4(*reinterpret_cast<const tin4*>(kb + (size_t)ms * KD + e), f);
 #endif
         __half* dst = Ks + (e / KD) * KST + (e % KD);
 #if SPLIT
@@ -654,7 +680,7 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 #if PREFETCH
         unpack4(vreg[i], f);
 #else
-        unpack4(*reinterpret_cast<const tin4*>(vb + (size_t)m0 * VD + e), f);
+        unpack4(*reinterpret_cast<const tin4*>(vb + (size_t)ms * VD + e), f);
 #endif
         const int slot = e / VD, c = e % VD;
 #pragma unroll
@@ -668,29 +694,30 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
       }
     }
     for (int e = tid; e < BMC; e += NT) {
-      lmo_s[e] = lmo[(size_t)b * MSLOTS + m0 + e];
+      lmo_s[e] = lmo[(size_t)b * MSLOTS + ms + e];
 #if DUAL
-      lmn_s[e] = lmn[(size_t)b * MSLOTS + m0 + e];
+      lmn_s[e] = lmn[(size_t)b * MSLOTS + ms + e];
 #endif
 #if MAXSIM
-      live_s[e] = live[(size_t)b * MSLOTS + m0 + e];
+      live_s[e] = live[(size_t)b * MSLOTS + ms + e];
 #endif
     }
-#if PREFETCH
-    if (m0 + BMC < MSLOTS) {
-#pragma unroll
-      for (int i = 0; i < NLK; ++i) {
-        const int e = 4 * (tid + i * NT);
-        if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + (size_t)(m0 + BMC) * KD + e);
-      }
-#pragma unroll
-      for (int i = 0; i < NLV; ++i) {
-        const int e = 4 * (tid + i * NT);
-        if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + (size_t)(m0 + BMC) * VD + e);
-      }
-    }
+  };
+  // one chunk of S, online softmax and P V on shared buffer BUF
+  auto compute = [&](int BUF) {
+    __half* Ks = Ks_ + BUF * (BMC * KST);
+    __half* Vt = Vt_ + BUF * (VD * VST);
+#if SPLIT
+    __half* Ksl = Ksl_ + BUF * (BMC * KST);
+    __half* Vtl = Vtl_ + BUF * (VD * VST);
 #endif
-    __syncthreads();
+    float* lmo_s = lmo_ + BUF * BMC;
+#if DUAL
+    float* lmn_s = lmn_ + BUF * BMC;
+#endif
+#if MAXSIM
+    float* live_s = live_ + BUF * BMC;
+#endif
 
     // S = Q K^T: tile j covers slots 8j..8j+7; s[j][0..1] row g, s[j][2..3] row g+8, cols 2tg, 2tg+1
     float s[BMC / 8][4];
@@ -796,7 +823,31 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 #endif
       }
     }
+  };
+#if DBUF
+  fetch(0);
+  stage(0, 0);
+  if (BMC < MSLOTS) fetch(BMC);
+  __syncthreads();
+  for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
+    const int cur = (m0 / BMC) & 1;
+    compute(cur);
+    if (m0 + BMC < MSLOTS) {
+      stage(m0 + BMC, cur ^ 1);   // buffer cur^1 was last read before the previous barrier
+      if (m0 + 2 * BMC < MSLOTS) fetch(m0 + 2 * BMC);
+    }
+    __syncthreads();
   }
+#else
+  fetch(0);
+  for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
+    __syncthreads();  // previous chunk fully consumed
+    stage(m0, 0);
+    if (m0 + BMC < MSLOTS) fetch(m0 + BMC);
+    __syncthreads();
+    compute(0);
+  }
+#endif
 
   // epilogue
   lo0 = qsum(lo0); lo1 = qsum(lo1);
@@ -899,7 +950,7 @@ def available():
 
 @functools.lru_cache(maxsize=None)
 def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True,
-                impl="wmma", minb=1, fastexp=False):
+                impl="wmma", minb=1, fastexp=False, dbuf=False):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -912,7 +963,7 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
-          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}", f"-DFASTEXP={int(fastexp)}"]
+          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}", f"-DFASTEXP={int(fastexp)}", f"-DDBUF={int(dbuf and prefetch)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -961,7 +1012,7 @@ def _lowering(ctx, *args, cfg):
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
                     cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
                     cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1),
-                    cfg.get("fastexp", False))
+                    cfg.get("fastexp", False), cfg.get("dbuf", False))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, cfg.get("tiles", 1), 1, params)
@@ -1035,5 +1086,6 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          ("impl", impl),
          # __launch_bounds__ min blocks/SM (mma kernel): 3 fits the fp16 dual kernel in 128 regs
          ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "1"))),
-         ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"))
+         ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"),
+         ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
