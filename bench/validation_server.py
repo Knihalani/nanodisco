@@ -146,7 +146,14 @@ def run_grid(rules, groups=AUDIT_GROUPS, families=AUDIT_FAMILIES, reps=(0,), K=1
   chunk: runs per launch, fixed (padded) so results are reproducible across batching; keep it constant
   within an experiment.  Default 6 = one rep of the six families (CPU-optimal; raise on GPU, e.g. 48).
   """
-  rp_list = [_split_static(r) for r in rules]
+  # "_ce_*" entries are the CE planner's provenance record (read by apply_artifact_arch, never by
+  # apply_rule): drop them so a CE-discovered rule and a CE-free one can share a grid.  Whether CE
+  # runs is the module state (rule_episodic.CE_PLAN), the same for every rule in the grid.
+  rp_list = [_split_static({k: v for k, v in r.items() if not str(k).startswith("_ce_")}) for r in rules]
+  if any("ce_gate" in r for r, _ in rp_list):
+    # a rule without the learned CE gate == the same rule with a zero gate (bitwise, test_ce_gate)
+    gdim = next(np.shape(r["ce_gate"]) for r, _ in rp_list if "ce_gate" in r)
+    rp_list = [(r if "ce_gate" in r else r | {"ce_gate": np.zeros(gdim, np.float32)}, st) for r, st in rp_list]
   rule_static = rp_list[0][1]
   if any(st != rule_static for _, st in rp_list):
     raise ValueError("rules differ in static fields; evaluate them in separate grids")
@@ -181,7 +188,9 @@ def run_grid(rules, groups=AUDIT_GROUPS, families=AUDIT_FAMILIES, reps=(0,), K=1
     g, start, n_units, part, built = job
     split = [_split_static(b[0]) for b in built]
     env_static = split[0][1]
-    vals = _grid_program(rstack, mem, _stack([b[3] for b in built]), _stack([e for e, _ in split]),
+    # CE planner leaves for this group's agent and action count (identity when ND_CE_PLAN is off)
+    mem_g = rule_episodic.ce_extend_memory(mem, batch, built[0][3], _GCFG[g]["num_actions"])
+    vals = _grid_program(rstack, mem_g, _stack([b[3] for b in built]), _stack([e for e, _ in split]),
                          _stack([b[1] for b in built]), _stack([b[2] for b in built]),
                          jnp.asarray([b[4] for b in built], dtype=jnp.int32), jnp.float32(inner_lr),
                          rule_static=rule_static, env_static=env_static, inner_steps=int(K),
