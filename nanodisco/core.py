@@ -7,8 +7,61 @@ small and makes fusion/scan behaviour predictable.
 
 from __future__ import annotations
 
+import os
+
 import jax
 import jax.numpy as jnp
+
+# ND_DENSE_SPLIT=1 (opt-in, every dense layer in the process; the T4 A/B knob): fp32 dense
+# layers as three fp16 tensor-core products with fp32 accumulation.  Each fp32 operand is
+# scaled by a power of two to max|.| <= 1 (exact), split into hi = fp16(a) and lo = fp16(a - hi),
+# and a @ b = hi@hi + (hi@lo + lo@hi) (the lo@lo term is below fp32 resolution).  About 21
+# mantissa bits per operand: float-rounding-level error (test: bench/test_dense_split.py).
+# Gradients use the same split products (custom VJP), so cotangents never round to fp16.
+DENSE_SPLIT = os.environ.get("ND_DENSE_SPLIT", "0") == "1"
+
+
+def _pow2_scale(a):
+  m = jnp.max(jnp.abs(a))
+  e = jnp.ceil(jnp.log2(jnp.maximum(m, jnp.float32(1e-30))))
+  return jnp.exp2(e).astype(jnp.float32)
+
+
+def _split16(a):
+  s = jax.lax.stop_gradient(_pow2_scale(a))
+  an = a / s
+  hi = an.astype(jnp.float16)
+  lo = (an - hi.astype(jnp.float32)).astype(jnp.float16)
+  return hi, lo, s
+
+
+def _mm3(eq, a, b):
+  ah, al, sa = _split16(a)
+  bh, bl, sb = _split16(b)
+  f = lambda x, y: jnp.einsum(eq, x, y, preferred_element_type=jnp.float32)
+  return (f(ah, bh) + (f(ah, bl) + f(al, bh))) * (sa * sb)
+
+
+@jax.custom_vjp
+def split_matmul(x, w):
+  """x (..., i) @ w (i, o) in split fp16 (see DENSE_SPLIT)."""
+  return _mm3("...i,io->...o", x, w)
+
+
+def _split_matmul_fwd(x, w):
+  return _mm3("...i,io->...o", x, w), (x, w)
+
+
+def _split_matmul_bwd(res, g):
+  x, w = res
+  dx = _mm3("...o,io->...i", g, w)
+  xf = x.reshape(-1, x.shape[-1])
+  gf = g.reshape(-1, g.shape[-1])
+  dw = _mm3("ni,no->io", xf, gf)
+  return dx, dw
+
+
+split_matmul.defvjp(_split_matmul_fwd, _split_matmul_bwd)
 
 
 def init_dense(rng, in_dim: int, out_dim: int, scale: float | None = None):
@@ -19,7 +72,10 @@ def init_dense(rng, in_dim: int, out_dim: int, scale: float | None = None):
 
 
 def dense(x, p, activation=None):
-  y = jnp.einsum("...i,io->...o", x, p["w"]) + p["b"]
+  if DENSE_SPLIT and x.dtype == jnp.float32 and p["w"].dtype == jnp.float32:
+    y = split_matmul(x, p["w"]) + p["b"]
+  else:
+    y = jnp.einsum("...i,io->...o", x, p["w"]) + p["b"]
   return y if activation is None else activation(y)
 
 
