@@ -1,5 +1,12 @@
 """Final breadth benchmark: all envs x seeds for one artifact. JSON + table output."""
 import sys, os, json, time
+
+
+def _suite_default_exact():
+  # ND_SUITE_FAST unset: exact on CPU, fast (vmapped seeds) on GPU; see nanodisco.suite.default_exact
+  from nanodisco.suite import default_exact
+  return default_exact()
+
 sys.path.insert(0, "/home/ubuntu/repos/nanodisco")
 sys.path.insert(0, "/home/ubuntu/repos/nanodisco/bench")
 import nanodisco.compilecache as _cc
@@ -52,7 +59,7 @@ if not LEGACY:
 
     suite.run_suite(ENVS, art, seeds=range(nseeds), workers=int(os.environ.get("ND_SUITE_WORKERS", "2")),
                     on_result=record, inner_steps=400, timings=timings,
-                    exact=os.environ.get("ND_SUITE_FAST", "0") != "1")
+                    exact=_suite_default_exact())
     print(f"suite wall {time.time() - T0:.0f}s", flush=True)
 for env in (ENVS if LEGACY else []):
     for seed in range(nseeds):

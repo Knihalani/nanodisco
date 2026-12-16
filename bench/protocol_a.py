@@ -24,6 +24,13 @@ import os
 import sys
 import time
 
+
+def _suite_default_exact():
+  # ND_SUITE_FAST unset: exact on CPU, fast (vmapped seeds) on GPU; see nanodisco.suite.default_exact
+  from nanodisco.suite import default_exact
+  return default_exact()
+
+
 import numpy as np
 
 DEAD_ENVS = ["DiscountingChain-bsuite", "SimpleBandit-bsuite", "CartPole-v1", "Acrobot-v1", "MountainCar-v0"]
@@ -130,7 +137,7 @@ def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFA
       # differs from run_bench, seed distribution unchanged), as in final_bench.
       suite.run_suite(group, art, seeds=tuple(seeds), workers=workers, on_result=on_result,
                       inner_steps=inner_steps, eval_seeds=evs,
-                      exact=os.environ.get("ND_SUITE_FAST", "0") != "1")
+                      exact=_suite_default_exact())
     runs = {f"{e}|{s}": runs[f"{e}|{s}"] for e in envs for s in seed_block(round_, _n_seeds(e, seeds_per_env))}
   else:
     from nanodisco_pixel_bench import run_bench
@@ -147,7 +154,7 @@ def bench_rule(artifact, round_, envs=None, seeds_per_env=None, inner_steps=DEFA
           fail(env, seed, ex)
   return {"protocol": "A", "artifact": artifact, "round": int(round_), "inner_steps": int(inner_steps),
           "fresh_eval_key": bool(fresh_eval_key), "engine": engine,
-          "suite_fast": engine == "suite" and os.environ.get("ND_SUITE_FAST", "0") == "1", "envs": envs, "runs": runs}
+          "suite_fast": engine == "suite" and (not _suite_default_exact()), "envs": envs, "runs": runs}
 
 
 def _by_env(result, metric):

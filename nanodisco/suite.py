@@ -157,6 +157,18 @@ def _seed_inputs(tenv, seed, inner_steps, batch, horizon, hidden, memconfig, key
   return agent, mem, carry, obs, h, rngs
 
 
+def default_exact():
+  """Execution mode for the deploy-suite callers (final_bench, protocol_a, wave_pixel_probe,
+  pixel_multiseed).  ND_SUITE_FAST=1 -> fast (False), =0 -> exact (True).  Unset: exact on CPU
+  (bitwise == run_bench, and as fast), fast on GPU (T4: 2.74x warm wall, max |final diff|
+  0.053, per-seed curves differ by rounding, seed distribution unchanged; throughput_log §45).
+  Compare rules only within one mode: protocol_a records the mode and warns on mixed pairs."""
+  v = os.environ.get("ND_SUITE_FAST", "")
+  if v in ("0", "1"):
+    return v == "0"
+  return jax.default_backend() == "cpu"
+
+
 def run_bench_seeds(env_name, artifact="artifacts/nanodisco_rule_v2.pkl", seeds=(0,), inner_steps=400,
                     batch=32, horizon=20, eval_stride=25, key_src="obs", key_center=False,
                     reset_cond="auto", exact=True, timings=None, eval_seeds=None):

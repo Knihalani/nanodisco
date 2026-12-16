@@ -20,6 +20,13 @@ import os
 import pickle
 import sys
 
+
+def _suite_default_exact():
+  # ND_SUITE_FAST unset: exact on CPU, fast (vmapped seeds) on GPU; see nanodisco.suite.default_exact
+  from nanodisco.suite import default_exact
+  return default_exact()
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "bench"))
@@ -55,7 +62,7 @@ def main():
   # what the chain heredoc pickles for run_bench: rule + memconfig only
   art = {"rule": d.get("best_rule") or d["rule"], "memconfig": d["memconfig"]}
   envs = parse_envs(a.envs)
-  exact = os.environ.get("ND_SUITE_FAST", "0") != "1"
+  exact = _suite_default_exact()
 
   results = {}
   by_seeds = {}
