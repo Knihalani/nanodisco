@@ -1322,3 +1322,34 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
 - XLA `while_loop_double_buffering`: discrete B64 0.81x, B512 1.00x. Command buffers (+WHILE,+CONDITIONAL): 0.81–0.87x. Latency-hiding scheduler: mixed (1.11x / 0.88x / 0.90x). `autotune_level=0`: mixed. **None of these XLA flags is a win**, which matches §60.
 - Discovery (`disco`, t4_confirm shape): 8.70 s/gen. The `exact_engine=False` rounding check gives hist max-abs 0. **`batch_val_evals`: 8.40 s/gen (1.04x), hist max-abs 4.7e-5.**
 - fp16 slot storage vs fp32: 0.89x (B64 and B256), consistent with §57.
+
+**Jobs 15–17 (T4, heads 6fd122a/7d7bccc; full lines in the Devin thread).**
+
+*Discovery width A/B, pop 8, fused split read* (`gpu_width --bve 0`, s/gen, two passes):
+
+| run | pass 1 | pass 2 | hist |
+|---|---|---|---|
+| (a) base | 11.26 | 11.17 | −0.8302 −0.7831 −0.7617 −0.8225 |
+| (b) GRU fwd+bwd unroll 4 | 11.31 | 11.19 | Δ ≤ 5e-5 |
+| **(c) GRU fwd+bwd unroll 8** | **10.56** | **10.76** | −0.8294 −0.7830 −0.7611 −0.8233 (Δ ≤ 8e-4) |
+| (d) `--bve 1` | 11.30 | 10.06 | −0.8293 −0.7830 −0.7600 −0.8227 |
+| (e) `--xla_gpu_enable_cublaslt=true` | 11.59 | 12.11 | identical |
+| (f) `--xla_gpu_enable_while_loop_double_buffering=true` | 12.34 | 11.76 | identical |
+
+- GRU unroll 8 is 1.05x in both passes. On the GPU it changes training rounding (XLA fuses across the unrolled steps); hist stays in band. On CPU it is bitwise (`perf_gate` quality PASS) and tps-neutral (discrete 86k/93k vs 91k/79k, interleaved). Job 18 repeats it at the new kernel defaults.
+- `batch_val_evals`: one pass neutral, one 1.11x (t4_confirm: 1.04x). It changes the selection path's rounding, so it stays an owner decision.
+- cublasLt and while-loop double buffering lose. XLA already emits `cublas-lt-matmul` for these GEMMs (job 8 HLO).
+
+*The e2e read shapes* (job 16, from the job 8 HLO): every fused read in discovery is **B=1152 (`jit_popfitness`) or B=144 (`jit_fitness`), Q=32, M=1024, K=V=64**, not the probe's Q=80. Q=32 means 2 warps per block. A popfitness dual read moves B·M·(K+V)·4 B ≈ 604 MB of fp32 K/V. At the measured ≈2 ms per call that is about 290 GB/s, roughly 90% of the T4's DRAM peak. **The fp32 dual read in discovery is at the bandwidth roofline**, so occupancy and kernel tuning cannot speed it up further. Only fewer bytes would, either fp16 storage (§58: 1.13x more e2e, with the §57 caveats) or fewer reads.
+
+*Fused probe at a7f8b8a, Q=80 (job 17), ms (x XLA), max err:*
+
+| kind | old default | best | best cfg |
+|---|---|---|---|
+| fp32 split dual | 8.20 (3.99x), 2.15e-5 | **7.02 (4.66x)**, 1.75e-5 | LDSM+SACC |
+| fp32 split single | 4.39 (3.96x) | **3.44 (5.05x)** | LDSM, MINB3 |
+| fp16 dual | 10.65 (2.75x) at MINB1 | **4.40 (6.65x)**, 5.2e-4 | LDSM, MINB3, prefetch off |
+| fp16 single | 2.72 (4.98x) | **2.62 (5.17x)** | LDSM, MINB3, prefetch off |
+
+- With prefetch off and LDSM+SACC, ncu shows **no local-memory spill** in the split dual (was 2.1M requests). Occupancy is register-limited at 31%.
+- **New defaults (61844ff):** LDSM on wherever it applies; SACC on for split. At 5 warps/block: MINB3 for split single and for fp16 (prefetch off). Split dual keeps MINB2. With fewer warps (discovery's Q=32) only LDSM/SACC change. Job 18 checks the shipped defaults at Q=80 and Q=32, plus e2e and quality.
