@@ -1318,3 +1318,9 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
 - The default (non-LDSM) V path stores 2-byte values into a transposed layout and is 8-way conflicted. Padding cannot fix that without breaking the conflict-free fragment reads, which happen 5x as often (once per warp). The LDSM layout (row-major V, `ldmatrix.trans` reads) removes it, so LDSM is the candidate default.
 - **Spills.** ptxas sm_75 shows the split dual spill (24 B at MINB2) comes from the prefetch registers. With prefetch off, MINB2 has no spill, with or without LDSM+SACC. fp16 dual with LDSM, MINB3 and prefetch off fits 128 registers with no spill (3 blocks/SM, against 1). These are in the probe for job 17.
 - Job 14 (probe at 5e8f694, before the store change): the fastest fp32 split dual was **LDSM+SACC at 6.94 ms (4.54x XLA)**, against 7.14 ms for the MINB2 default. The fastest fp16 dual was the old wmma kernel at 5.84 ms (5.02x).
+
+**`t4_confirm` rerun at 5e8f694 (Devin, T4; full log in the Devin thread).** The only FAIL is the brax/mujoco environment pin (brax 0.14.2 needs `mujoco<3.4`), which is unrelated to this work. New INFO lines:
+- `ND_ROLLOUT_UNROLL=4` vs 1: 1.03–1.10x across B24–B256 (4 is already the default).
+- XLA `while_loop_double_buffering`: discrete B64 0.81x, B512 1.00x. Command buffers (+WHILE,+CONDITIONAL): 0.81–0.87x. Latency-hiding scheduler: mixed (1.11x / 0.88x / 0.90x). `autotune_level=0`: mixed. **None of these XLA flags is a win**, which matches §60.
+- Discovery (`disco`, t4_confirm shape): 8.70 s/gen. The `exact_engine=False` rounding check gives hist max-abs 0. **`batch_val_evals`: 8.40 s/gen (1.04x), hist max-abs 4.7e-5.**
+- fp16 slot storage vs fp32: 0.89x (B64 and B256), consistent with §57.
