@@ -76,7 +76,7 @@ def _use_wmma(interpret, half, m):
 
 
 def _wmma_bmc():
-  return int(_os.environ.get("ND_RETR_WMMA_BMC", "32"))
+  return int(_os.environ.get("ND_RETR_WMMA_BMC", "16"))
 
 
 def _pad16(x, axis):

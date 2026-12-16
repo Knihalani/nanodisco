@@ -442,7 +442,7 @@ def _arch():
     return 75
 
 
-def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=32):
+def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16):
   """q (B,Q,K) any float; keys (B,M,K), vals (B,M,V) fp32 or fp16; K, V multiples of 16;
   M % bmc == 0.  Returns (oo (B,Q,V), izo (B,Q), mn, ln, an, mx) with Q padded to 16*nw
   (callers slice); mn/ln/an only meaningful when lm_new is given, mx when live is."""

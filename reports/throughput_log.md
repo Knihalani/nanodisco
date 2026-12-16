@@ -1144,3 +1144,16 @@ A fused kernel keeps the scores on chip. It streams the slot table once per memo
 - `bench/test_fused_retrieval.py` runs apply_rule for 8 steps covering dead, mixed and live slots, with novelty on and KEY_EMA. Both fused modes match the XLA reads: fp32 to ≤1.2e-6, fp16 to 2.4e-4. The novelty branch is exercised.
 - The fp16 fused-dual CMA hist [−1.0499, −0.9748, −0.9771] matches the XLA native-fp16 hist [−1.0499, −1.0446, −1.0695] at gen 0. Later gens differ because fp16 rounding changes elite selection. `perf_gate --quality-only` with all half flags and the fused dual read gives PASS quality=ok.
 - The T4 microbenchmark (`bench/t4_fused_probe.py`) and the discovery-shape A/B are queued on Devin (job 6).
+
+**T4 microbenchmark (job 6, Tesla T4, B=1152, Q=80, M=1024, K=V=64, fp16 tables, two runs).** `ref` is the XLA native-fp16 path on the same device.
+
+| kind | XLA ref | wmma BMC=32 | wmma BMC=16 | best speedup |
+|---|---|---|---|---|
+| single read | 13.6 ms | 3.87 ms | 3.55–3.60 ms | **3.8x** |
+| proj28 (two value tables) | 12.25 ms | 4.56 ms | 4.17 ms | **2.9x** |
+| dual (pre- and post-write reads plus novelty max) | 29.7 ms | 8.6 ms | 6.2–7.5 ms | **4.0–4.8x** |
+
+- Error against the fp32 reference: reads 5.2e-4 max (fp16-level), inv_z 4e-6 relative, novelty max similarity 4.8e-6.
+- So the hand-written tensor-core kernel compiled, launched and matched on the first T4 run.
+- BMC=16 was faster in both runs: smaller chunks fit more resident blocks. `ND_RETR_WMMA_BMC` now defaults to 16.
+- The Triton backend failed in this run with a TypeError: jax-triton 0.5 renamed `out_shape` to `out_type`. Fixed in the next commit; re-measure pending.
