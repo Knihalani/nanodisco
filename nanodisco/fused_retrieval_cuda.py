@@ -514,6 +514,12 @@ CUDA_SRC_MMA = r"""
 #error "DBUF needs PREFETCH"
 #endif
 #define NBUF (DBUF ? 2 : 1)
+// LDSM: K and V fragments via ldmatrix (x4: 4 k-/n-steps per instruction); V staged row-major
+// [slot][vdim] and read with ldmatrix.trans (no bank-conflicted transposed 2-byte stores)
+#ifndef LDSM
+#define LDSM 0
+#endif
+#define VSR (VD + 8)
 #define NLV ((BMC * VD / 4 + NT - 1) / NT)
 #define KST (KD + 8)
 #define VST (BMC + 8)
@@ -545,6 +551,16 @@ __device__ __forceinline__ void mma16816(float* c, u32 a0, u32 a1, u32 b0) {
   asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
                : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a0), "r"(a1), "r"(b0));
 }
+__device__ __forceinline__ void ldsm4(u32* r, const __half* p) {
+  const unsigned a = (unsigned)__cvta_generic_to_shared(p);
+  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(a));
+}
+__device__ __forceinline__ void ldsm4t(u32* r, const __half* p) {
+  const unsigned a = (unsigned)__cvta_generic_to_shared(p);
+  asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(a));
+}
 __device__ __forceinline__ float qmax(float x) {
   x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 1));
   return fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 2));
@@ -563,10 +579,18 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
     float* __restrict__ oo, float* __restrict__ izo, float* __restrict__ mn_out,
     float* __restrict__ ln_out, float* __restrict__ an_out, float* __restrict__ mx_out) {
   __shared__ __align__(16) __half Ks_[NBUF * BMC * KST];   // [buf][slot][dim]
+#if LDSM
+  __shared__ __align__(16) __half Vt_[NBUF * BMC * VSR];   // [buf][slot][vdim] (row-major)
+#else
   __shared__ __align__(16) __half Vt_[NBUF * VD * VST];    // [buf][vdim][slot] (transposed)
+#endif
 #if SPLIT
   __shared__ __align__(16) __half Ksl_[NBUF * BMC * KST];
+#if LDSM
+  __shared__ __align__(16) __half Vtl_[NBUF * BMC * VSR];
+#else
   __shared__ __align__(16) __half Vtl_[NBUF * VD * VST];
+#endif
 #endif
   __shared__ float lmo_[NBUF * BMC];
 #if DUAL
@@ -636,10 +660,18 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
   // registers (PREFETCH) or global -> shared buffer BUF for chunk ms
   auto stage = [&](int ms, int BUF) {
     __half* Ks = Ks_ + BUF * (BMC * KST);
+#if LDSM
+    __half* Vt = Vt_ + BUF * (BMC * VSR);
+#else
     __half* Vt = Vt_ + BUF * (VD * VST);
+#endif
 #if SPLIT
     __half* Ksl = Ksl_ + BUF * (BMC * KST);
+#if LDSM
+    __half* Vtl = Vtl_ + BUF * (BMC * VSR);
+#else
     __half* Vtl = Vtl_ + BUF * (VD * VST);
+#endif
 #endif
     float* lmo_s = lmo_ + BUF * BMC;
 #if DUAL
@@ -683,6 +715,20 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
         unpack4(*reinterpret_cast<const tin4*>(vb + (size_t)ms * VD + e), f);
 #endif
         const int slot = e / VD, c = e % VD;
+#if LDSM
+        __half* dv = Vt + slot * VSR + c;
+#if SPLIT
+        __half* dvl = Vtl + slot * VSR + c;
+        u32 h0, l0, h1, l1;
+        split2(f[0], f[1], h0, l0);
+        split2(f[2], f[3], h1, l1);
+        reinterpret_cast<u32*>(dv)[0] = h0; reinterpret_cast<u32*>(dv)[1] = h1;
+        reinterpret_cast<u32*>(dvl)[0] = l0; reinterpret_cast<u32*>(dvl)[1] = l1;
+#else
+        reinterpret_cast<u32*>(dv)[0] = pack2(f[0], f[1]);
+        reinterpret_cast<u32*>(dv)[1] = pack2(f[2], f[3]);
+#endif
+#else
 #pragma unroll
         for (int u = 0; u < 4; ++u) {
           const __half h = __float2half_rn(f[u]);
@@ -691,6 +737,7 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
           Vtl[(c + u) * VST + slot] = __float2half_rn(f[u] - __half2float(h));
 #endif
         }
+#endif
       }
     }
     for (int e = tid; e < BMC; e += NT) {
@@ -706,10 +753,18 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
   // one chunk of S, online softmax and P V on shared buffer BUF
   auto compute = [&](int BUF) {
     __half* Ks = Ks_ + BUF * (BMC * KST);
+#if LDSM
+    __half* Vt = Vt_ + BUF * (BMC * VSR);
+#else
     __half* Vt = Vt_ + BUF * (VD * VST);
+#endif
 #if SPLIT
     __half* Ksl = Ksl_ + BUF * (BMC * KST);
+#if LDSM
+    __half* Vtl = Vtl_ + BUF * (BMC * VSR);
+#else
     __half* Vtl = Vtl_ + BUF * (VD * VST);
+#endif
 #endif
     float* lmo_s = lmo_ + BUF * BMC;
 #if DUAL
@@ -724,6 +779,27 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 #pragma unroll
     for (int j = 0; j < BMC / 8; ++j) {
       s[j][0] = s[j][1] = s[j][2] = s[j][3] = 0.0f;
+#if LDSM
+      // ldmatrix x4: lanes 8m..8m+7 address rows (slots 8j..8j+7) of the 8x8 block at dims 8(4d4+m)
+#pragma unroll
+      for (int d4 = 0; d4 < KD / 32; ++d4) {
+        u32 kf[4];
+        ldsm4(kf, Ks + (8 * j + (lane & 7)) * KST + 8 * (4 * d4 + (lane >> 3)));
+#if SPLIT
+        u32 kl[4];
+        ldsm4(kl, Ksl + (8 * j + (lane & 7)) * KST + 8 * (4 * d4 + (lane >> 3)));
+#endif
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+          const int d = 4 * d4 + m;
+          mma16816(s[j], qa[d][0], qa[d][1], kf[m]);
+#if SPLIT
+          mma16816(s[j], qla[d][0], qla[d][1], kf[m]);
+          mma16816(s[j], qa[d][0], qa[d][1], kl[m]);
+#endif
+        }
+      }
+#else
 #pragma unroll
       for (int d = 0; d < KD / 8; ++d) {
         const u32 kf = *reinterpret_cast<const u32*>(Ks + (8 * j + g) * KST + 8 * d + 2 * tg);
@@ -734,6 +810,7 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
         mma16816(s[j], qa[d][0], qa[d][1], kl);
 #endif
       }
+#endif
     }
 
     // online softmax in registers
@@ -805,16 +882,39 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
       const u32 na0 = pack2(q00, q01), na1 = pack2(q10, q11);
 #endif
 #endif
+#if LDSM
+      // ldmatrix x4 .trans: lanes 8m..8m+7 address rows (slots 8j..8j+7) of the row-major V block
+      // at vdims 8(4t4+m); each lane receives V[8j+2tg..+1][8t+g], the m16n8k8 B fragment
+      u32 vfs[VD / 8];
+#if SPLIT
+      u32 vls[VD / 8];
+#endif
+#pragma unroll
+      for (int t4 = 0; t4 < VD / 32; ++t4) {
+        ldsm4t(vfs + 4 * t4, Vt + (8 * j + (lane & 7)) * VSR + 8 * (4 * t4 + (lane >> 3)));
+#if SPLIT
+        ldsm4t(vls + 4 * t4, Vtl + (8 * j + (lane & 7)) * VSR + 8 * (4 * t4 + (lane >> 3)));
+#endif
+      }
+#endif
 #pragma unroll
       for (int t = 0; t < VD / 8; ++t) {
+#if LDSM
+        const u32 vf = vfs[t];
+#else
         const u32 vf = *reinterpret_cast<const u32*>(Vt + (8 * t + g) * VST + 8 * j + 2 * tg);
+#endif
         mma16816(ao[t], pa0, pa1, vf);
 #if DUAL
         mma16816(an[t], na0, na1, vf);
 #endif
 #if SPLIT
         mma16816(ao[t], pl0, pl1, vf);
+#if LDSM
+        const u32 vl = vls[t];
+#else
         const u32 vl = *reinterpret_cast<const u32*>(Vtl + (8 * t + g) * VST + 8 * j + 2 * tg);
+#endif
         mma16816(ao[t], pa0, pa1, vl);
 #if DUAL
         mma16816(an[t], nl0, nl1, vf);
@@ -950,7 +1050,7 @@ def available():
 
 @functools.lru_cache(maxsize=None)
 def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True,
-                impl="wmma", minb=1, fastexp=False, dbuf=False):
+                impl="wmma", minb=1, fastexp=False, dbuf=False, ldsm=False):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -963,7 +1063,8 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
-          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}", f"-DFASTEXP={int(fastexp)}", f"-DDBUF={int(dbuf and prefetch)}"]
+          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}", f"-DFASTEXP={int(fastexp)}", f"-DDBUF={int(dbuf and prefetch)}",
+          f"-DLDSM={int(ldsm)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -1012,7 +1113,7 @@ def _lowering(ctx, *args, cfg):
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
                     cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
                     cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1),
-                    cfg.get("fastexp", False), cfg.get("dbuf", False))
+                    cfg.get("fastexp", False), cfg.get("dbuf", False), cfg.get("ldsm", False))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, cfg.get("tiles", 1), 1, params)
@@ -1090,5 +1191,7 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "")  # empty = per-kind default
                       or ("2" if (dual and split and impl == "mma") else "1"))),
          ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"),
-         ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"))
+         ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"),
+         # ldmatrix fragment loads, V staged row-major (mma impl only)
+         ("ldsm", impl == "mma" and os.environ.get("ND_RETR_WMMA_LDSM", "0") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
