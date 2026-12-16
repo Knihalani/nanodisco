@@ -1084,8 +1084,11 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          # The wmma kernel keeps prefetch off for dual reads (5.77 vs 7.63 ms).
          ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if (dual and impl == "wmma") else "1") == "1"),
          ("impl", impl),
-         # __launch_bounds__ min blocks/SM (mma kernel): 3 fits the fp16 dual kernel in 128 regs
-         ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "1"))),
+         # __launch_bounds__ min blocks/SM (mma kernel).  T4 job 9 (B=1152 Q=80 M=1024): 2 takes the
+         # fp32 split dual read from 8.29 to 7.14 ms (4.42x XLA; errors unchanged); single reads and
+         # fp16 dual show no clear gain (fp16 dual MINB4 spills: 18.4 ms), so they keep 1.
+         ("minb", int(os.environ.get("ND_RETR_WMMA_MINB",
+                                     "2" if (dual and split and impl == "mma") else "1"))),
          ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"),
          ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))

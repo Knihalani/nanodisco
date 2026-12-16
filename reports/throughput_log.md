@@ -1225,3 +1225,36 @@ Discovery width probe (`scen 6, batch 24, inner 150, slots 1024`, groups base16/
 - The fix wraps both reads in `custom_jvp`, like `_attend_fused_core`. Tangents come from an XLA reference (`reference_softmax_read`, and a new `reference_dual_read`). Under `jax.grad` the primal is the reference too, so gradients equal the XLA path's.
 - A pure forward pass still runs the kernel.
 - New `check_rule_grad` in `bench/test_fused_retrieval.py`: the gradient through 3 `apply_rule` steps, fused (interpret) vs XLA, matches within 1e-4 relative; it fails on the old module. Full test: PASS.
+
+## 59. T4 jobs 9–10: split precision confirmed, launch-bounds tuning, Q tiling, gate-shape A/B
+**Kernel probe at f0506b3** (B=1152, Q=80, M=1024; mma kernel, BMC16, prefetch on). Speedups are against XLA at the same precision.
+
+| mode / knob | single | proj28 | dual | tiled Q=200 (B=288, 3 grid-y tiles) |
+|---|---|---|---|---|
+| fp32 split, MINB1 | 4.41 ms, 3.56x | 3.85 ms, 3.81x | 8.29 ms, 3.80x | 3.14 ms, 2.73x |
+| **fp32 split, MINB2** | 4.39 ms | 3.90 ms | **7.14 ms, 4.42x** | 3.14 ms |
+| fp32 split, FASTEXP | 4.21 ms | 3.78 ms | 8.05 ms | 3.09 ms |
+| fp32 split, DBUF | 4.35 ms | 4.23 ms | 8.17 ms | 3.14 ms |
+| fp16, MINB1 | 2.69 ms, 5.07x | 3.31 ms | 5.57 ms, 5.33x | 2.13 ms |
+| fp16, MINB3 + FASTEXP | 2.64 ms | 3.31 ms | **5.25 ms, 5.65x** | 2.16 ms |
+| fp16, MINB3 / MINB4 | 2.66 / 2.70 ms | 3.33 / 3.34 ms | 5.63 / **18.4 ms (spills)** | 2.14 / 2.12 ms |
+| fp16, FASTEXP / DBUF / BMC32+DBUF / BMC8 | 2.64 / 2.68 / 2.77 / 3.16 ms | — | 6.52 / 7.28 / 8.36 / 6.64 ms | — |
+
+- **The split-precision fix works on the GPU.** fp32 split max error is about 2e-5 on every kind (invz relative error 1.2e-5, maxsim 2e-5), against 5e-4 for fp16. Before the aadbab8 fix it was 2.9e-3.
+  - It is not bitwise fp32. Turing tensor cores accumulate fp32 with truncation, which costs about 5x the 4e-6 the numpy emulation predicted.
+  - `perf_gate --quality-only` passes with it (§58).
+- The Q-tiled launch (Q=200 over 3 grid-y tiles) matches the reference on both precisions.
+- **New default: `MINB=2` for the fp32 split dual read**, 8.29 → 7.14 ms (14%). Everything else keeps `MINB=1`:
+  - the fp16 knobs move within the run-to-run noise (fp16 dual MINB1 was 4.92 ms in job 7 and 5.57 ms here);
+  - fp16 dual at MINB4 spills, 3.5x slower;
+  - DBUF and FASTEXP are not adopted. FASTEXP also changes the exp rounding, so it would not be the fp32 path's semantics anyway.
+
+**`perf_gate` A/B at the gate shape (job 10, 3 runs each, T4).**
+
+| mode | discrete tps | continuous tps | verdict |
+|---|---|---|---|
+| base (XLA fp32) | 112.0k / 112.6k / 113.7k | 43.6k / 39.2k / 38.9k | PASS ok |
+| fused dual, fp32 split | 112.7k / 105.9k / 115.1k | 37.8k / 38.5k / 38.7k | PASS ok |
+| fused dual + fp16 storage flags | 67.3k / 58.7k / 63.6k | 41.9k / 40.3k / 40.0k | PASS ok |
+
+At the gate's small shape (B=64), the fused fp32 read is neutral and the fp16 storage flags cost about 43% on discrete (§57). The fused kernels pay off at the discovery shape (§58: 1.7x per generation).
