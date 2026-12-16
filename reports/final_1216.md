@@ -59,3 +59,7 @@ Direct torso-position tracking (the only honest measurement — qd means oscilla
 - **ant**: real continuous translation — 5+ meters accumulated in-video, monotone.
 - **humanoid: EXPOSED AS FAKE — zero net displacement over 400 steps.** The "0.39 m/s walking" was in-place oscillation: torso x oscillates 0→0.4→0, episodes reset. qd[0]-based speed claims were oscillation artifacts. Humanoid correctly excluded from the demo. This exactly re-validates the measurement discipline: never trust velocity means without displacement verification.
 - **PPO humanoid**: learned the standing-still alive-bonus trap (0.0 m/s, reward 4.66/step) — visually upright but stationary by its own reward design.
+
+## Ant displacement-verified (06:45)
+
+Direct torso tracking: 5.14m continuous x-displacement over 400 video steps, monotone, zero resets — a single continuous episode of learned quadruped locomotion. The ant demo claim is displacement-verified real.
