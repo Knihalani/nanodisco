@@ -51,3 +51,11 @@ The iter-140-era holdout-best artifact deploys WORSE than the iter-60 one (ant 0
 3. **Humanoid reward-structure attack**: the alive-bonus trap is a reward-specification problem the rule must learn to see through — DiscoRL's premise says learned losses can. Requires (1) solved first: deployment-regime validation is the only way meta-training can know whether it's working.
 4. **bf16 memory attention + inner-loop distillation**: the next 3-10x throughput tier (fp32 quadratic-in-slots attention is the remaining compute hog).
 5. **Artifact selection by deployment validation**: since meta-validation isn't predictive, select checkpoints by small-scale deployment probes instead.
+
+## Displacement-verified final numbers (06:30 — post-deadline-approach audit)
+
+Direct torso-position tracking (the only honest measurement — qd means oscillate):
+- **hopper**: real forward hopping within episodes — 0.5-0.9m displacement per episode at ~0.6-0.7 m/s mean rate (instantaneous peak 1.4+), episodes 50-150 steps then falls. qd-mean "1.26 m/s" overestimates: it counts oscillation and pre-reset flight phases.
+- **ant**: real continuous translation — 5+ meters accumulated in-video, monotone.
+- **humanoid: EXPOSED AS FAKE — zero net displacement over 400 steps.** The "0.39 m/s walking" was in-place oscillation: torso x oscillates 0→0.4→0, episodes reset. qd[0]-based speed claims were oscillation artifacts. Humanoid correctly excluded from the demo. This exactly re-validates the measurement discipline: never trust velocity means without displacement verification.
+- **PPO humanoid**: learned the standing-still alive-bonus trap (0.0 m/s, reward 4.66/step) — visually upright but stationary by its own reward design.
