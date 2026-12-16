@@ -165,6 +165,20 @@ def _flat_vmap(fn):
   return f
 
 
+def _out_kw():
+  """jax-triton renamed triton_call's out_shape to out_type (0.5)."""
+  if jt is None:
+    return "out_type"
+  import inspect
+  try:
+    return "out_type" if "out_type" in inspect.signature(jt.triton_call).parameters else "out_shape"
+  except (TypeError, ValueError):
+    return "out_type"
+
+
+_OUT_KW = _out_kw()
+
+
 @functools.lru_cache(maxsize=None)
 def _single_call(half, block_m, num_warps, num_stages):
   def call(q, keys, vals, logmass):
@@ -172,7 +186,7 @@ def _single_call(half, block_m, num_warps, num_stages):
     m, vp = keys.shape[1], vals.shape[-1]
     return list(jt.triton_call(
         q, keys, vals, logmass, kernel=_single_kernel,
-        out_shape=[jax.ShapeDtypeStruct((b, qp, vp), jnp.float32), jax.ShapeDtypeStruct((b, qp), jnp.float32)],
+        **{_OUT_KW: [jax.ShapeDtypeStruct((b, qp, vp), jnp.float32), jax.ShapeDtypeStruct((b, qp), jnp.float32)]},
         grid=(b,), num_warps=num_warps, num_stages=num_stages,
         QP=qp, KP=kp, VP=vp, M=m, BM=block_m, HALF=half is not None))
   return _flat_vmap(call)
@@ -186,9 +200,9 @@ def _dual_call(half, block_m, num_warps, num_stages, maxsim):
     f32 = jnp.float32
     return list(jt.triton_call(
         q, keys, vals, lm_old, lm_new, live_arr, kernel=_dual_kernel,
-        out_shape=[jax.ShapeDtypeStruct((b, qp, vp), f32), jax.ShapeDtypeStruct((b, qp), f32),
+        **{_OUT_KW: [jax.ShapeDtypeStruct((b, qp, vp), f32), jax.ShapeDtypeStruct((b, qp), f32),
                    jax.ShapeDtypeStruct((b, qp), f32), jax.ShapeDtypeStruct((b, qp), f32),
-                   jax.ShapeDtypeStruct((b, qp, vp), f32), jax.ShapeDtypeStruct((b, qp), f32)],
+                   jax.ShapeDtypeStruct((b, qp, vp), f32), jax.ShapeDtypeStruct((b, qp), f32)]},
         grid=(b,), num_warps=num_warps, num_stages=num_stages,
         QP=qp, KP=kp, VP=vp, M=m, BM=block_m, HALF=half is not None, MAXSIM=maxsim))
   return _flat_vmap(call)
