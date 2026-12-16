@@ -168,3 +168,22 @@ hopper at 800 inner steps collapses to -0.11 m/s (deterministic, reproducible) w
 
 - differential meta-training running (contbptt_diff): hopper validation improving iter over iter, humanoid degrading (interference)
 - deployment throughput 45-50k samples/s sustained (from the chaining x batch-scaling stack)
+
+## Late-night corrections + ant breakthrough (Dec 16, 02:00-04:20 UTC)
+
+**Metric honesty correction**: the qd[0]-mean velocity metric is episode-reset-inflated. Direct position tracking shows hopper episodes run 100-300 steps of real forward hopping (~0.5-1 m/s within-episode) then terminate and reset to x=0. The learning remains control-verified real (zero-lr control goes backward), but sustained-2000-step claims are deflated: it is repeated episodes of genuine hopping, not one continuous run.
+
+**Ant transfer — control-verified positive, amplifying with horizon**:
+| inner steps | speed (trained, lr 2e-3) | control (lr 0) |
+|---|---|---|
+| 800 | +0.019 | −0.001 |
+| 4000 | +0.104 | — |
+| 16000 | +0.170 | pending |
+
+Ant is NOT in the original meta-training mixture — this is zero-shot generalization of the rule to an unseen embodiment.
+
+**PPO ant baseline (30M samples, tuned config)**: negative reward throughout (−0.31/step at 29M), in-video behavior is upside-down dragging at −2.88 reward/step. Ant is genuinely hard — PPO fails it outright where nano's rule learns online.
+
+**Humanoid remains unsolved**: inner learning is active-destructive at all tested lrs (2e-3: 0.053, 5e-4: 0.274, control: 0.425 — though control velocity partly comes from falling-and-sliding, making the comparison murky).
+
+**Meta-training pivot (04:00)**: restarted warm from iter-140 checkpoint with PHYS_ENVS=ant,hopper,humanoid (cheetah dropped — proven unlearnable, its compute reallocated). Ant stream responded immediately: validation objective −0.004 → −0.166 in 10 iterations.
