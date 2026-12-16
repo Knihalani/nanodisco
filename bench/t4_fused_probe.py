@@ -32,6 +32,13 @@ def _w(impl, bmc, prefetch, split=0, minb=1, fastexp=0, dbuf=0, ldsm=0, sacc=0):
            "ND_RETR_WMMA_LDSM": str(ldsm), "ND_RETR_WMMA_SACC": str(sacc)}, None)
 
 
+def _d(split):
+  """The shipped per-kind defaults: every tunable knob empty (= its default)."""
+  return ({"ND_RETR_WMMA_IMPL": "mma", "ND_RETR_WMMA_BMC": "16", "ND_RETR_WMMA_PREFETCH": "",
+           "ND_RETR_WMMA_SPLIT": str(split), "ND_RETR_WMMA_MINB": "", "ND_RETR_WMMA_FASTEXP": "0",
+           "ND_RETR_WMMA_DBUF": "0", "ND_RETR_WMMA_LDSM": "", "ND_RETR_WMMA_SACC": ""}, None)
+
+
 # backend -> half -> list of (env overrides, triton tcfg)
 CONFIGS = {
     "pallas": {None: [({}, None)], "fp16": [({}, None)]},
@@ -40,13 +47,13 @@ CONFIGS = {
     # fp32 via hi/lo split.  ptxas sm_75 (5 warps): single 153 regs (MINB3 -> 128, no spill: 3 blocks/SM),
     # dual 202 regs = 1 block/SM (MINB2 -> 168, 24 B spill; MINB3 -> 128, 160 B spill)
     # LDSM (ldmatrix fragments, V row-major): split single 139 regs, dual 213 (MINB2 -> 168)
-    "wmma": {None: [_w("mma", 16, 1, split=1, minb=""), _w("mma", 16, 0, split=1, minb=""),
+    "wmma": {None: [_d(1), _w("mma", 16, 1, split=1, minb=""), _w("mma", 16, 0, split=1, minb=""),
                     _w("mma", 16, 0, split=1, minb="", ldsm=1, sacc=1), _w("mma", 16, 1, split=1, minb=1),
                     _w("mma", 16, 1, split=1, minb=3), _w("mma", 16, 1, split=1, minb=3, fastexp=1),
                     _w("mma", 16, 1, split=1, minb=2, dbuf=1), _w("mma", 16, 1, split=1, minb="", ldsm=1),
                     _w("mma", 16, 1, split=1, minb=3, ldsm=1), _w("mma", 16, 1, split=1, minb=2, ldsm=1, dbuf=1),
                     _w("mma", 16, 1, split=1, minb="", ldsm=1, sacc=1), _w("mma", 16, 1, split=1, minb="", sacc=1)],
-             "fp16": [_w("mma", 16, 0, minb=3, ldsm=1), _w("mma", 16, 1, minb=2, ldsm=1), _w("mma", 16, 0, minb=2, ldsm=1),
+             "fp16": [_d(0), _w("mma", 16, 0, minb=3, ldsm=1), _w("mma", 16, 1, minb=2, ldsm=1), _w("mma", 16, 0, minb=2, ldsm=1),
                       _w("mma", 16, 1, ldsm=1), _w("mma", 16, 1, minb=3, ldsm=1), _w("mma", 32, 1, ldsm=1),
                       _w("mma", 16, 1), _w("mma", 16, 1, minb=3), _w("mma", 16, 1, minb=4), _w("mma", 16, 1, fastexp=1),
                       _w("mma", 16, 1, minb=3, fastexp=1), _w("mma", 16, 1, dbuf=1), _w("mma", 16, 1, dbuf=1, fastexp=1),

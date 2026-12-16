@@ -1205,24 +1205,35 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   lmo = lm_old.astype(jnp.float32)
   lmn = lm_new.astype(jnp.float32) if dual else lmo
   lv = live.astype(jnp.float32) if maxsim else lmo
+  # Per-kind defaults (an empty env value means the default).  T4 jobs 14 and 17 (B=1152 Q=80
+  # M=1024, i.e. 5 warps/block; errors unchanged or lower):
+  # - LDSM (ldmatrix fragments, row-major V: conflict-free staging) is never slower and gives
+  #   identical errors; on by default wherever it applies (mma, KD and VD multiples of 32).
+  # - SACC (split S correction products in their own accumulator): the fastest split dual
+  #   (7.02 ms, 4.66x XLA; LDSM alone 8.31) and more accurate (max err 1.75e-5 vs 2.15e-5).
+  # - MINB: split dual 2 (job 9).  With LDSM at 5 warps: MINB3 for split single (3.44 ms, 5.05x;
+  #   128 regs, no spill) and for fp16 single and dual with prefetch off (dual 4.40 ms, 6.65x
+  #   vs 10.65 at MINB1; prefetch on spills 88 B at MINB3).  Fewer warps (discovery's Q=32 is
+  #   2 warps/block) keep MINB1 and prefetch: there MINB does not cap registers, and that read
+  #   is DRAM-bound (about 600 MB per fp32 call).
+  ldsm = (impl == "mma" and kd % 32 == 0 and vd % 32 == 0
+          and (os.environ.get("ND_RETR_WMMA_LDSM", "") or "1") == "1")
+  sacc = impl == "mma" and bool(split) and (os.environ.get("ND_RETR_WMMA_SACC", "") or "1") == "1"
+  minb = int(os.environ.get("ND_RETR_WMMA_MINB", "")
+             or ("2" if (dual and split and impl == "mma") else
+                 "3" if (impl == "mma" and ldsm and nw >= 5) else "1"))
+  prefetch = (os.environ.get("ND_RETR_WMMA_PREFETCH", "")
+              or ("0" if ((dual and impl == "wmma") or (impl == "mma" and not split and minb >= 3)) else "1")) == "1"
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
          ("tin", tin), ("arch", _arch()), ("qp", qp), ("tiles", tiles), ("split", bool(split)),
          ("vec4", os.environ.get("ND_RETR_WMMA_VEC4", "1") == "1"),
          # T4 (job 7, B=1152 Q=80 M=1024): the mma kernel wins every kind (dual 4.92 ms vs
          # wmma 5.78 ms vs XLA 29.7 ms; single 2.65 vs 2.84 vs 13.7 ms), with prefetch on at BMC16.
          # The wmma kernel keeps prefetch off for dual reads (5.77 vs 7.63 ms).
-         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if (dual and impl == "wmma") else "1") == "1"),
+         ("prefetch", prefetch),
          ("impl", impl),
-         # __launch_bounds__ min blocks/SM (mma kernel).  T4 job 9 (B=1152 Q=80 M=1024): 2 takes the
-         # fp32 split dual read from 8.29 to 7.14 ms (4.42x XLA; errors unchanged); single reads and
-         # fp16 dual show no clear gain (fp16 dual MINB4 spills: 18.4 ms), so they keep 1.
-         ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "")  # empty = per-kind default
-                      or ("2" if (dual and split and impl == "mma") else "1"))),
+         ("minb", minb),  # __launch_bounds__ min blocks/SM (mma kernel)
          ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"),
          ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"),
-         # ldmatrix fragment loads, V staged row-major (mma impl only)
-         ("ldsm", impl == "mma" and kd % 32 == 0 and vd % 32 == 0
-          and os.environ.get("ND_RETR_WMMA_LDSM", "0") == "1"),
-         # split S correction products in separate accumulators (mma impl, split only)
-         ("sacc", impl == "mma" and bool(split) and os.environ.get("ND_RETR_WMMA_SACC", "0") == "1"))
+         ("ldsm", ldsm), ("sacc", sacc))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
