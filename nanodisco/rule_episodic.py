@@ -567,11 +567,12 @@ def _fused_mode():
     return off  # the emulated-rounding path stays on XLA
   from nanodisco import fused_retrieval as _fr
   interp = RETR_FUSED.startswith("interpret")
-  if _fr.pl is None and (interp or not (_fr._use_triton(False) or _fr._use_wmma(False, RETR_DTYPE, 1024))):
-    return off
-  if not interp and jax.default_backend() != "gpu":
-    return off
-  return True, (None if RETR_DTYPE == "fp32" else RETR_DTYPE), interp, RETR_FUSED.endswith("dual")
+  half = None if RETR_DTYPE == "fp32" else RETR_DTYPE
+  if interp:
+    return (True, half, True, RETR_FUSED.endswith("dual")) if _fr.pl is not None else off
+  if jax.default_backend() != "gpu" or not _fr.backend_ok(half, 1024):
+    return off  # no fused backend that beats XLA here: keep the XLA reads
+  return True, half, False, RETR_FUSED.endswith("dual")
 
 
 def _fused_read(q, keys, logmass, vals, half, interp):

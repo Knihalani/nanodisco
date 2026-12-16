@@ -36,22 +36,28 @@ import os as _os
 
 
 def _use_triton(interpret):
-  """Backend for a GPU call: Pallas-Triton needs sm80+ (XLA refuses older GPUs); the
-  jax-triton backend (fused_retrieval_triton) runs on sm75 too.
-  ND_RETR_FUSED_BACKEND = auto (default: triton below sm80 when available) | pallas | triton."""
+  """jax-triton backend (fused_retrieval_triton): only when forced with
+  ND_RETR_FUSED_BACKEND=triton.  It runs on sm75, but Triton emits no tensor-core MMA
+  below sm80 and it measured 0.4-0.8x of XLA on a T4 (log §57), so auto never picks it."""
   if interpret:
     return False
-  mode = _os.environ.get("ND_RETR_FUSED_BACKEND", "auto")
-  if mode == "pallas":
-    return False
-  from nanodisco import fused_retrieval_triton as _ft
-  if mode == "triton":
-    return True
+  return _os.environ.get("ND_RETR_FUSED_BACKEND", "auto") == "triton"
+
+
+def _cc():
   try:
-    cc = float(getattr(jax.devices()[0], "compute_capability", "8.0"))
+    return float(getattr(jax.devices()[0], "compute_capability", "8.0"))
   except Exception:
-    cc = 8.0
-  return _ft.available() and cc < 8.0
+    return 8.0
+
+
+def backend_ok(half, m):
+  """True when a GPU fused read of these tables has a backend that beats XLA:
+  wmma (sm7x, fp16, or fp32 with the split mode), Pallas-Triton (sm80+), or a forced one."""
+  mode = _os.environ.get("ND_RETR_FUSED_BACKEND", "auto")
+  if mode in ("triton", "pallas", "wmma"):
+    return True
+  return _use_wmma(False, half, m) or (pl is not None and _cc() >= 8.0)
 
 
 def _use_wmma(interpret, half, m):
@@ -70,11 +76,7 @@ def _use_wmma(interpret, half, m):
     return False
   if mode == "wmma":
     return True
-  try:
-    cc = float(getattr(jax.devices()[0], "compute_capability", "8.0"))
-  except Exception:
-    cc = 8.0
-  return 7.0 <= cc < 8.0 and _fc.available()
+  return 7.0 <= _cc() < 8.0 and _fc.available()
 
 
 def _wmma_split():
