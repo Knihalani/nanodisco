@@ -1556,3 +1556,30 @@ The arms are judged on three things, all run with CE on at deploy constants:
 | MemoryChain_0 | .0073 | .165 |
 
 **Reading.** The old objective buys faster early learning (auc) at the cost of end-of-run regret: final trends negative, and one group regresses with its CI below 0. The gate, which weights the end of the curve, rejects the wave. This matches the round-11 diagnosis that the legacy objective rewards early speed and Catch. It is a mixed result, not a win.
+
+### `new` (M1 objective, no Catch, CE α3 with warm 2 sweeps during search)
+
+**Wave:** 7216 s.
+- It reached only about 45 generations of the planned 100. Generation 30 came at 4591 s, about 150 s per generation with CE on and per-scenario agent inits.
+- The best rule's objective was −29.34 on the frozen z scale. The "initial −0.23" is printed before the scale exists, so the two are not comparable.
+- The CE record was written into the rule.
+
+**Launcher interruption.** The Devin session was suspended for inactivity at 16:29, during the scoreboard. The wave and checkpoint had completed, so the scoreboard, gate and probe were rerun by hand.
+
+**Scoreboard** (97 s):
+
+| metric | verdict | change | wins/losses |
+|---|---|---|---|
+| auc | REGRESSION-IN-GROUP | **+2.51% [+1.09, +3.94]** | 121/47 |
+| final | REGRESSION-IN-GROUP | −1.96% [−7.94, +3.72] | 99/69 |
+| late | REGRESSION-IN-GROUP | −2.40% [−7.25, +2.49] | 104/64 |
+
+**Gate:** REJECT. No bound was crossed after 4 looks (240 runs, 63 s).
+
+**Pixel probe:** byte-identical to the `old` arm's. That is expected, not a bug. Both gates rejected, so the launcher probes the gated seed, which falls back to the start rule (v11exp) in both arms. When a gate rejects, the probe says nothing about the wave.
+
+**Reading, old vs new so far:**
+- `new` roughly doubles the overall auc gain: +2.51% vs +1.25%. Its paired win rate is 72% vs 57%.
+- Both arms trade end-of-run regret for early speed, so neither is a win under the rule set for step 5 (a held-out CI above 0 with no group regression).
+- `new` also ran under half its intended generations, so it is under-searched relative to `old`.
+- Which group regresses is pending: the per-group scoreboard lines have been requested.
