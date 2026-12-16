@@ -162,6 +162,12 @@ Throughput is reported in **transitions/s (tps)**. Discovery cost is reported in
 
 Pure-JAX merged single-AV read (P4 family): rounding class, T4-model 1.05–1.07x [L5].
 
+**Measured since (throughput_log §56–§61, T4):** the fused dual read was built as hand-written CUDA (mma.sync, NVRTC, through the jaxlib Triton FFI). Opt-in `ND_RETR_FUSED=dual`; `ND_RETR_WMMA_SPLIT=1` gives near-fp32 accuracy.
+- The read itself: 4.0–4.7x XLA (split fp32), 5.5–6.8x (fp16).
+- **Discovery: 20.1 → 11.1 s/gen at pop 8 (1.82x, interleaved same-session A/B), quality PASS.**
+- At discovery's shape (Q=32, M=1024) the fp32 read is near the DRAM roofline (≈600 MB per call), so further gains need fewer bytes or reads, not kernel tuning.
+- XLA GPU flags (command buffers, while-loop double buffering, cublasLt, latency-hiding scheduler) measured ≤1.0x at discovery.
+
 ### 2.5 Caveats
 - **COLSCATTER can flip a greedy argmax.** disc_v1 modal regret Δ3.7e-3 [INT/BUILD item 2]; groups hist Δ5–7e-5 [INT/PERF]. Both are inside perf_gate tolerance. Expect more flips on long evaluations.
 - **PROJ_READ footgun.** A wrong `proj_dim` is silently ignored, and no production caller passes it. LL1's +4% does not apply to production. T4P's default `T4C_PROJ_DIM=16` would time a no-op; use 34 [INT/BUILD item 3].
