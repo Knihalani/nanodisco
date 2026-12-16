@@ -83,6 +83,24 @@ __device__ __forceinline__ void load4(const __half* __restrict__ src, __half* ds
 #ifndef VEC4
 #define VEC4 1
 #endif
+// SPLIT: fp32 operands as fp16 hi+lo pairs, 3 MMAs per product (hh + hl + lh): ~2^-22
+// relative error, i.e. near-fp32 reads on fp16 tensor cores.  P is scaled by PSCALE before
+// the split so small probabilities stay out of the fp16 subnormal range.
+#ifndef SPLIT
+#define SPLIT 0
+#endif
+#define NSPL (SPLIT ? 2 : 1)
+#define QLD (KD * NSPL)
+#define PSCALE 16384.0f
+__device__ __forceinline__ void split4(const float* __restrict__ src, __half* hi, __half* lo) {
+  const float4 v = *reinterpret_cast<const float4*>(src);
+  const __half2 h0 = __floats2half2_rn(v.x, v.y), h1 = __floats2half2_rn(v.z, v.w);
+  const float2 f0 = __half22float2(h0), f1 = __half22float2(h1);
+  reinterpret_cast<__half2*>(hi)[0] = h0;
+  reinterpret_cast<__half2*>(hi)[1] = h1;
+  reinterpret_cast<__half2*>(lo)[0] = __floats2half2_rn(v.x - f0.x, v.y - f0.y);
+  reinterpret_cast<__half2*>(lo)[1] = __floats2half2_rn(v.z - f1.x, v.w - f1.y);
+}
 
 extern "C" __global__ void __launch_bounds__(NT) nd_retr(
     const __half* __restrict__ q, const TIN* __restrict__ keys, const TIN* __restrict__ vals,
@@ -93,8 +111,16 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   __shared__ __align__(32) __half Vs[BMC][VD + 8];
   __shared__ __align__(32) float Ss[NW][16][BMC + 4];
   __shared__ __align__(32) __half Po[NW][16][BMC + 8];
+#if SPLIT
+  __shared__ __align__(32) __half Ksl[BMC][KD + 8];
+  __shared__ __align__(32) __half Vsl[BMC][VD + 8];
+  __shared__ __align__(32) __half Pol[NW][16][BMC + 8];
+#endif
 #if DUAL
   __shared__ __align__(32) __half Pn[NW][16][BMC + 8];
+#if SPLIT
+  __shared__ __align__(32) __half Pnl[NW][16][BMC + 8];
+#endif
   __shared__ float lmn_s[BMC];
   __shared__ float alpha_n[NW][16];
 #endif
@@ -115,9 +141,14 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   for (int e = tid; e < 256; e += NT) rowid[e >> 4][e & 15] = (float)(e >> 4);
 
   wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> qf[KD / 16];
-  const __half* qw = q + ((size_t)b * QP + w * 16) * KD;
+  const __half* qw = q + ((size_t)b * QP + w * 16) * QLD;
 #pragma unroll
-  for (int kk = 0; kk < KD / 16; ++kk) wmma::load_matrix_sync(qf[kk], qw + kk * 16, KD);
+  for (int kk = 0; kk < KD / 16; ++kk) wmma::load_matrix_sync(qf[kk], qw + kk * 16, QLD);
+#if SPLIT
+  wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> qfl[KD / 16];
+#pragma unroll
+  for (int kk = 0; kk < KD / 16; ++kk) wmma::load_matrix_sync(qfl[kk], qw + KD + kk * 16, QLD);
+#endif
 
   wmma::fragment<wmma::accumulator, 16, 16, 16, float> Oo[VD / 16];
 #pragma unroll
@@ -140,7 +171,12 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   const TIN* vb = vals + (size_t)b * MSLOTS * VD;
   for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
     __syncthreads();  // previous chunk fully consumed
-#if VEC4
+#if SPLIT
+    for (int e = 4 * tid; e < BMC * KD; e += 4 * NT)
+      split4(kb + (size_t)m0 * KD + e, &Ks[e / KD][e % KD], &Ksl[e / KD][e % KD]);
+    for (int e = 4 * tid; e < BMC * VD; e += 4 * NT)
+      split4(vb + (size_t)m0 * VD + e, &Vs[e / VD][e % VD], &Vsl[e / VD][e % VD]);
+#elif VEC4
     for (int e = 4 * tid; e < BMC * KD; e += 4 * NT) load4(kb + (size_t)m0 * KD + e, &Ks[e / KD][e % KD]);
     for (int e = 4 * tid; e < BMC * VD; e += 4 * NT) load4(vb + (size_t)m0 * VD + e, &Vs[e / VD][e % VD]);
 #else
@@ -168,6 +204,11 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
         wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> kf;
         wmma::load_matrix_sync(kf, &Ks[j * 16][kk * 16], KD + 8);
         wmma::mma_sync(sf, qf[kk], kf, sf);
+#if SPLIT
+        wmma::mma_sync(sf, qfl[kk], kf, sf);
+        wmma::load_matrix_sync(kf, &Ksl[j * 16][kk * 16], KD + 8);
+        wmma::mma_sync(sf, qf[kk], kf, sf);
+#endif
       }
       wmma::store_matrix_sync(&Ss[w][0][j * 16], sf, BMC + 4, wmma::mem_row_major);
     }
@@ -204,11 +245,29 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
     for (int c = c0; c < c0 + BMC / 2; ++c) {
       const float s = Ss[w][r][c];
       const float po = expf(s + lmo_s[c] - mnew_o);
+#if SPLIT
+      {
+        const float ps = po * PSCALE;
+        const __half h = __float2half_rn(ps);
+        Po[w][r][c] = h;
+        Pol[w][r][c] = __float2half_rn(ps - __half2float(h));
+      }
+#else
       Po[w][r][c] = __float2half_rn(po);
+#endif
       so += po;
 #if DUAL
       const float pn = expf(s + lmn_s[c] - mnew_n);
+#if SPLIT
+      {
+        const float ps = pn * PSCALE;
+        const __half h = __float2half_rn(ps);
+        Pn[w][r][c] = h;
+        Pnl[w][r][c] = __float2half_rn(ps - __half2float(h));
+      }
+#else
       Pn[w][r][c] = __float2half_rn(pn);
+#endif
       sn += pn;
 #endif
     }
@@ -252,6 +311,14 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
       wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> pnf;
       wmma::load_matrix_sync(pnf, &Pn[w][0][kk * 16], BMC + 8);
 #endif
+#if SPLIT
+      wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> polf;
+      wmma::load_matrix_sync(polf, &Pol[w][0][kk * 16], BMC + 8);
+#if DUAL
+      wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> pnlf;
+      wmma::load_matrix_sync(pnlf, &Pnl[w][0][kk * 16], BMC + 8);
+#endif
+#endif
 #pragma unroll
       for (int t = 0; t < VD / 16; ++t) {
         wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::row_major> vf;
@@ -260,6 +327,17 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
 #if DUAL
         wmma::mma_sync(On[t], pnf, vf, On[t]);
 #endif
+#if SPLIT
+        wmma::mma_sync(Oo[t], polf, vf, Oo[t]);
+#if DUAL
+        wmma::mma_sync(On[t], pnlf, vf, On[t]);
+#endif
+        wmma::load_matrix_sync(vf, &Vsl[kk * 16][t * 16], VD + 8);
+        wmma::mma_sync(Oo[t], pof, vf, Oo[t]);
+#if DUAL
+        wmma::mma_sync(On[t], pnf, vf, On[t]);
+#endif
+#endif
       }
     }
   }
@@ -267,7 +345,11 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   // epilogue
   const float inv_o = 1.0f / l_o;
   __syncwarp();
+#if SPLIT
+  if ((lane & 1) == 0) alpha_o[w][r] = inv_o * (1.0f / PSCALE);
+#else
   if ((lane & 1) == 0) alpha_o[w][r] = inv_o;
+#endif
   __syncwarp();
   float* oow = oo + ((size_t)b * QP + w * 16) * VD;
 #pragma unroll
@@ -290,7 +372,13 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
 #if DUAL
   float* anw = an_out + ((size_t)b * QP + w * 16) * VD;
 #pragma unroll
-  for (int t = 0; t < VD / 16; ++t) wmma::store_matrix_sync(anw + t * 16, On[t], VD, wmma::mem_row_major);
+  for (int t = 0; t < VD / 16; ++t) {
+#if SPLIT
+#pragma unroll
+    for (int i = 0; i < On[t].num_elements; ++i) On[t].x[i] *= (1.0f / PSCALE);
+#endif
+    wmma::store_matrix_sync(anw + t * 16, On[t], VD, wmma::mem_row_major);
+  }
 #endif
 }
 """
@@ -352,7 +440,7 @@ def available():
 
 
 @functools.lru_cache(maxsize=None)
-def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75):
+def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -365,7 +453,7 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75):
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
-          f"-DVEC4={os.environ.get('ND_RETR_WMMA_VEC4', '1')}"]
+          f"-DVEC4={os.environ.get('ND_RETR_WMMA_VEC4', '1')}", f"-DSPLIT={int(split)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -412,7 +500,7 @@ def _lowering(ctx, *args, cfg):
   cfg = dict(cfg)
   b = ctx.avals_in[0].shape[0]
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
-                    cfg["tin"], cfg["arch"])
+                    cfg["tin"], cfg["arch"], cfg.get("split", False))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, 1, 1, params)
@@ -442,7 +530,7 @@ def _arch():
     return 75
 
 
-def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16):
+def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   """q (B,Q,K) any float; keys (B,M,K), vals (B,M,V) fp32 or fp16; K, V multiples of 16;
   M % bmc == 0.  Returns (oo (B,Q,V), izo (B,Q), mn, ln, an, mx) with Q padded to 16*nw
   (callers slice); mn/ln/an only meaningful when lm_new is given, mx when live is."""
@@ -450,7 +538,14 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16):
   m, vd = keys.shape[1], vals.shape[-1]
   nw = -(-nq // 16)
   qp = 16 * nw
-  qh = jnp.pad(q.astype(jnp.float16), ((0, 0), (0, qp - nq), (0, 0)))
+  if split:  # fp32 operands as fp16 hi+lo pairs (near-fp32 accuracy on tensor cores)
+    q32 = q.astype(jnp.float32)
+    qhi = q32.astype(jnp.float16)
+    qh = jnp.concatenate([qhi, (q32 - qhi.astype(jnp.float32)).astype(jnp.float16)], axis=-1)
+    keys = keys.astype(jnp.float32)
+  else:
+    qh = q.astype(jnp.float16)
+  qh = jnp.pad(qh, ((0, 0), (0, qp - nq), (0, 0)))
   tin = "__half" if keys.dtype == jnp.float16 else "float"
   if tin == "float":
     keys, vals = keys.astype(jnp.float32), vals.astype(jnp.float32)
@@ -462,5 +557,5 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16):
   lmn = lm_new.astype(jnp.float32) if dual else lmo
   lv = live.astype(jnp.float32) if maxsim else lmo
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
-         ("tin", tin), ("arch", _arch()), ("qp", qp))
+         ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))

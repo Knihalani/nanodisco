@@ -2,7 +2,8 @@
 
 Discovery shape per call: B memory instances x Q=T*A queries x M=1024 slots, K=V=64.
 Backends (ND_RETR_FUSED_BACKEND): pallas (sm80+), triton (jax-triton; FMA dots below
-sm80), wmma (hand-written tensor-core CUDA via NVRTC; fp16 reads, sm70+).
+sm80), wmma (hand-written tensor-core CUDA via NVRTC; fp16 reads, and fp32 reads as fp16 hi/lo
+splits, sm70+).
 Prints one FUSED line per (kind, half, backend, config):
   FUSED {"kind": single|proj28|dual, "half": ..., "backend": ..., "cfg": ..., "ms": ..., "ref_ms": ...,
          "speedup": ..., "max_err...": ...}
@@ -27,7 +28,8 @@ CONFIGS = {
     "pallas": {None: [({}, None)], "fp16": [({}, None)]},
     "triton": {None: [({}, (16, 4, 1)), ({}, (16, 8, 1)), ({}, (32, 4, 1))],
                "fp16": [({}, (32, 4, 1)), ({}, (32, 8, 1)), ({}, (16, 4, 1))]},
-    "wmma": {"fp16": [({"ND_RETR_WMMA_BMC": "32"}, None), ({"ND_RETR_WMMA_BMC": "16"}, None)]},
+    "wmma": {None: [({"ND_RETR_WMMA_SPLIT": "1", "ND_RETR_WMMA_BMC": "16"}, None)],  # fp32 via hi/lo split
+             "fp16": [({"ND_RETR_WMMA_BMC": "16"}, None), ({"ND_RETR_WMMA_BMC": "32"}, None)]},
 }
 
 

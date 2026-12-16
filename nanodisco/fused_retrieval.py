@@ -57,11 +57,13 @@ def _use_triton(interpret):
 def _use_wmma(interpret, half, m):
   """Tensor-core CUDA backend (fused_retrieval_cuda) for fp16 reads on sm70+: Triton has
   no MMA below sm80.  ND_RETR_FUSED_BACKEND=wmma forces it, =pallas/triton disable it."""
-  if interpret or half != "fp16":
+  if interpret or half not in ("fp16", None):
     return False
   mode = _os.environ.get("ND_RETR_FUSED_BACKEND", "auto")
   if mode in ("pallas", "triton"):
     return False
+  if half is None and mode != "wmma" and not _wmma_split():
+    return False  # fp32 reads: hi/lo-split tensor-core kernel only when asked (ND_RETR_WMMA_SPLIT=1)
   from nanodisco import fused_retrieval_cuda as _fc
   bmc = _wmma_bmc()
   if m % bmc:
@@ -73,6 +75,10 @@ def _use_wmma(interpret, half, m):
   except Exception:
     cc = 8.0
   return 7.0 <= cc < 8.0 and _fc.available()
+
+
+def _wmma_split():
+  return _os.environ.get("ND_RETR_WMMA_SPLIT", "0") == "1"
 
 
 def _wmma_bmc():
@@ -164,7 +170,7 @@ def fused_softmax_read(q, keys, logmass, vals, half=None, block_m=128, num_warps
     qq, kk = _pad16(q, 2), _pad16(keys, 2)
     res, iz = [], None
     for v in vals:
-      oo, iz = _fc.run(qq, kk, _pad16(v, 2), logmass, bmc=_wmma_bmc())[:2]
+      oo, iz = _fc.run(qq, kk, _pad16(v, 2), logmass, bmc=_wmma_bmc(), split=half is None)[:2]
       res.append(oo[:, :nq, :v.shape[-1]])
     return res, iz[:, :nq, None]
   bm = min(block_m, m)
@@ -305,7 +311,7 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None
     from nanodisco import fused_retrieval_cuda as _fc
     lm_new_m = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
     oo, izo, mn, ln, an, mx = _fc.run(_pad16(q, 2), _pad16(keys, 2), _pad16(vals, 2), lm_old, lm_new_m,
-                                      live, bmc=_wmma_bmc())
+                                      live, bmc=_wmma_bmc(), split=half is None)
     res = (oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd]))
     return res + ((mx[:, :nq],) if live is not None else ())
   bm = min(block_m, m)
