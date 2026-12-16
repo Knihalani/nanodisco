@@ -819,8 +819,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # (scaled by temp).  Computed after that GEMM (see below).
   _defer_nov = (_need_nov and NOV_FROM_SIM and _query_c is not None and SHARED_QK and SIM_COLSCATTER
                 and not TOPK and ITER_READS == 1 and not ACCUM_WRITE
-                and slot_key.dtype not in (jnp.float16, jnp.bfloat16)
-                and slot_val.dtype not in (jnp.float16, jnp.bfloat16)
+                and ((slot_key.dtype not in (jnp.float16, jnp.bfloat16)
+                      and slot_val.dtype not in (jnp.float16, jnp.bfloat16)) or _fused_mode()[0])
                 and write_key.shape[0] <= slot_key.shape[1])
   if _defer_nov:
     novelty = None
@@ -937,12 +937,23 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
           _dm = _store_round(_dm)
         _pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots
         _written = jnp.zeros((batch, slots), bool).at[jnp.arange(batch, dtype=jnp.int32)[:, None], _pos].set(True)
-        _ro, _co, _dstate = fused_dual_read(qb, slot_key, slot_val, jnp.log(slot_mass.astype(jnp.float32) + 1e-6),
-                                            jnp.log(_dm.astype(jnp.float32) + 1e-6), _written,
-                                            half=_fz[1], interpret=_fz[2])
+        _live = slot_mass.astype(jnp.float32) > 1e-6  # (B,M)
+        _dres = fused_dual_read(qb, slot_key, slot_val, jnp.log(slot_mass.astype(jnp.float32) + 1e-6),
+                                jnp.log(_dm.astype(jnp.float32) + 1e-6), _written,
+                                live=_live if _defer_nov else None, half=_fz[1], interpret=_fz[2])
+        _ro, _co, _dstate = _dres[:3]
       else:
         (_ro,), _co = _fused_read(qb, slot_key, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), (slot_val,), _fz[1], _fz[2])
-      if _defer_nov:
+      if _defer_nov and _dual:
+        # novelty from the kernel's per-query max over live slots: max(x/temp) ==
+        # max(x)/temp (monotone, correctly rounded); dead slots contribute -1.
+        q_taken = jnp.transpose(jnp.arange(steps, dtype=jnp.int32)[:, None] * n_act + actions, (1, 0))  # (B,T)
+        mx_t = jnp.take_along_axis(_dres[3], q_taken, axis=1) / temp  # (B,T)
+        any_dead = jnp.logical_not(jnp.all(_live, axis=-1))[:, None]
+        mx_t = jnp.where(any_dead, jnp.maximum(mx_t, -1.0), mx_t)
+        novelty = jnp.transpose(1.0 - mx_t, (1, 0))  # (T,B)
+        _ro, novelty = jax.lax.optimization_barrier((_ro, novelty))
+      elif _defer_nov:
         q_taken = jnp.transpose(jnp.arange(steps, dtype=jnp.int32)[:, None] * n_act + actions, (1, 0))  # (B,T)
         qt = jnp.take_along_axis(qb, q_taken[:, :, None], axis=1)  # (B,T,K)
         if RETR_DTYPE != "fp32":

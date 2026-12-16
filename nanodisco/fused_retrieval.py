@@ -160,8 +160,11 @@ def reference_softmax_read(q, keys, logmass, vals, half=None):
 _NEG = -1e30
 
 
-def _dual_kernel(q_ref, k_ref, v_ref, lmo_ref, lmn_ref, oo_ref, izo_ref, mn_ref, ln_ref, an_ref,
-                 *, block_m, n_blocks, half):
+def _dual_kernel(q_ref, k_ref, v_ref, lmo_ref, lmn_ref, *refs, block_m, n_blocks, half, maxsim):
+  if maxsim:
+    live_ref, oo_ref, izo_ref, mn_ref, ln_ref, an_ref, mx_ref = refs
+  else:
+    oo_ref, izo_ref, mn_ref, ln_ref, an_ref = refs
   q = q_ref[...]
   if half is not None:
     q = q.astype(half)
@@ -177,20 +180,24 @@ def _dual_kernel(q_ref, k_ref, v_ref, lmo_ref, lmn_ref, oo_ref, izo_ref, mn_ref,
     return m_new, l_new, acc
 
   def body(i, carry):
-    mo, lo, ao, mn, ln, an = carry
+    mo, lo, ao, mn, ln, an, mx = carry
     sl = pl.ds(i * block_m, block_m)
     k = cast(k_ref[sl, :])
     v = cast(v_ref[sl, :])
     sim = plgpu.dot(q, k, trans_b=True, allow_tf32=False)  # (QP, BM) fp32
     mo, lo, ao = online(mo, lo, ao, sim + lmo_ref[sl][None, :], v)
     mn, ln, an = online(mn, ln, an, sim + lmn_ref[sl][None, :], v)
-    return mo, lo, ao, mn, ln, an
+    if maxsim:  # max similarity over the live slots (novelty)
+      mx = jnp.maximum(mx, jnp.max(jnp.where(live_ref[sl][None, :] > 0, sim, -jnp.inf), axis=1))
+    return mo, lo, ao, mn, ln, an, mx
 
   vp = oo_ref.shape[-1]
   m0 = jnp.full((qp,), -jnp.inf, jnp.float32)
   l0 = jnp.zeros((qp,), jnp.float32)
   a0 = jnp.zeros((qp, vp), jnp.float32)
-  mo, lo, ao, mn, ln, an = jax.lax.fori_loop(0, n_blocks, body, (m0, l0, a0, m0, l0, a0))
+  mo, lo, ao, mn, ln, an, mx = jax.lax.fori_loop(0, n_blocks, body, (m0, l0, a0, m0, l0, a0, m0))
+  if maxsim:
+    mx_ref[...] = mx
   inv_o = 1.0 / lo
   oo_ref[...] = ao * inv_o[:, None]
   izo_ref[...] = inv_o
@@ -200,7 +207,7 @@ def _dual_kernel(q_ref, k_ref, v_ref, lmo_ref, lmn_ref, oo_ref, izo_ref, mn_ref,
 
 
 @functools.partial(jax.jit, static_argnames=("half", "block_m", "num_warps", "num_stages", "interpret"))
-def fused_dual_read(q, keys, vals, lm_old, lm_new, written, half=None, block_m=128,
+def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None, block_m=128,
                     num_warps=4, num_stages=2, interpret=False):
   """Pre-write read + post-write partial softmax state, one pass over the table.
 
@@ -208,6 +215,8 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, half=None, block_m=1
   pre-/post-write log masses; written (B,M) bool: slots overwritten this step.
   Returns (val_old (B,Q,V), inv_z_old (B,Q,1), state) where state = (m, l, acc) is
   the post-write online-softmax state over the unwritten slots, for merge_written.
+  live (B,M) bool, optional: also return the per-query max of q.k over the live
+  slots (-inf if none), (B,Q), as a 4th result.
   """
   hdt = {None: None, "fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
   b, nq, kd = q.shape
@@ -222,26 +231,29 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, half=None, block_m=1
   vals = jnp.pad(vals, ((0, 0), (0, 0), (0, vp - vd))) if vp != vd else vals
   lm_old = lm_old.astype(jnp.float32)
   lm_new = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
-  kernel = functools.partial(_dual_kernel, block_m=bm, n_blocks=m // bm, half=hdt)
+  maxsim = live is not None
+  kernel = functools.partial(_dual_kernel, block_m=bm, n_blocks=m // bm, half=hdt, maxsim=maxsim)
+  row = pl.BlockSpec((None, m), lambda i: (i, 0))
   in_specs = [pl.BlockSpec((None, qp, kp), lambda i: (i, 0, 0)),
               pl.BlockSpec((None, m, kp), lambda i: (i, 0, 0)),
               pl.BlockSpec((None, m, vp), lambda i: (i, 0, 0)),
-              pl.BlockSpec((None, m), lambda i: (i, 0)),
-              pl.BlockSpec((None, m), lambda i: (i, 0))]
+              row, row] + ([row] if maxsim else [])
   vec = pl.BlockSpec((None, qp), lambda i: (i, 0))
   mat = pl.BlockSpec((None, qp, vp), lambda i: (i, 0, 0))
-  out_specs = [mat, vec, vec, vec, mat]
+  out_specs = [mat, vec, vec, vec, mat] + ([vec] if maxsim else [])
   f32 = jnp.float32
   out_shape = [jax.ShapeDtypeStruct((b, qp, vp), f32), jax.ShapeDtypeStruct((b, qp), f32),
                jax.ShapeDtypeStruct((b, qp), f32), jax.ShapeDtypeStruct((b, qp), f32),
-               jax.ShapeDtypeStruct((b, qp, vp), f32)]
+               jax.ShapeDtypeStruct((b, qp, vp), f32)] + ([jax.ShapeDtypeStruct((b, qp), f32)] if maxsim else [])
   kw = {}
   if not interpret:
     kw["compiler_params"] = plgpu.CompilerParams(num_warps=num_warps, num_stages=num_stages)
-  oo, izo, mn, ln, an = pl.pallas_call(kernel, grid=(b,), in_specs=in_specs, out_specs=out_specs,
-                                       out_shape=out_shape, interpret=interpret, **kw)(
-      q, keys, vals, lm_old, lm_new)
-  return oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd])
+  args = (q, keys, vals, lm_old, lm_new) + ((live.astype(f32),) if maxsim else ())
+  outs = pl.pallas_call(kernel, grid=(b,), in_specs=in_specs, out_specs=out_specs,
+                        out_shape=out_shape, interpret=interpret, **kw)(*args)
+  oo, izo, mn, ln, an = outs[:5]
+  res = (oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd]))
+  return res + ((outs[5][:, :nq],) if maxsim else ())
 
 
 def merge_written(state, sim_w, wlm, wvals, half=None):
