@@ -1620,3 +1620,13 @@ A CPU decomposition at small shape shows no 2x from either component (CE warm-2 
 - Rule, fixed before any result is seen: take the largest t whose auc, final and late group CIs are all ≥ 0 or straddle 0. If several qualify, take the one with the highest overall auc lower bound; if none qualify, take nothing.
 - Confirmation: the chosen t only, on reps 40–43. It is a WIN only if the verdict there is WIN.
 - Hypothesis: the low-dimensional gains are spread over directions the hidim groups barely depend on, so a partial step keeps most of them while hidim stays within noise.
+
+**New opt-in: `best_floor` in `cma_refine_groups`.**
+- What: a non-compensatory best-rule choice. A center or elite candidate can become the wave's best only if no term's validation fitness is more than `best_floor` frozen val scales below the start rule's. If no candidate qualifies, the wave returns its start rule.
+- Why: it targets the round-12 failure directly. The best choice used the uniform z-mean, under which five improving groups outvote collapsing hidim/hidimlong (R29's observation, now on held-out data).
+- Default `None` stays bitwise: `check_cma_bitwise` sha f7e45a77.
+- `bench/test_best_floor.py` PASS:
+  - a non-binding floor (1e9) is bitwise identical to None;
+  - `best_floor=0` leaves the CMA mean path untouched and rejected every candidate in the tiny run, returning the start rule.
+- For real waves use a tolerance such as 0.5, since validation noise alone can put some term below the start.
+- How to set it: `NANODISCO_FIDELITY='{"best_floor": 0.5}'`.

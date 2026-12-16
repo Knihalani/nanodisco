@@ -81,8 +81,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       adv_scale_invariant=False,
                       train_scen_per_group=None, train_inner_steps=None,
                       sh_schedule=None, sh_chunk=None, guard_every=1, eval_hook=None,
-                      group_agg=None, group_agg_temp=1.0, sigma0=0.08):
+                      group_agg=None, group_agg_temp=1.0, sigma0=0.08, best_floor=None):
   # Objective-correctness flags (defaults reproduce the legacy objective bitwise):
+  #   best_floor: None (legacy) or a float f >= 0.  A center/elite candidate may become the
+  #     wave's best only if no term's validation fitness falls more than f frozen val scales
+  #     (val_scale; term_spread / 1 without term_norm) below the start rule's.  Round 12: a
+  #     uniform z-mean let five improving groups outvote collapsing hidim/hidimlong in the
+  #     best-rule choice (held-out -14/-23% auc); this makes that choice non-compensatory.
+  #     If no candidate qualifies the wave returns its start rule.
   #   sigma0: initial CMA step size (0.08 = legacy; R29 recommends 0.15 together
   #     with a hidim-protecting group_agg / gate).
   #   group_agg: None (weighted mean of the standardized terms) | "softmin" |
@@ -837,6 +843,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   adv_ema = np.zeros(nterms)  # EMA of per-group validation fitness of the mean
   adv_initialized = False
   adv_ref = None        # per-term reference level (initial val fitness) for adv_scale_invariant
+  floor_ref = None      # per-term start-rule val fitness for best_floor
   term_spread = None    # EMA of per-term population std (adv_scale_invariant)
   val_scale = None      # frozen gen-0 per-term population std (term_norm val combine)
 
@@ -1097,6 +1104,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     center_fg = None if st["center_fg"] is None else np.array(st["center_fg"])
     # objective-flag running statistics (present only if they were set)
     adv_ref = None if st.get("adv_ref") is None else np.array(st["adv_ref"])
+    floor_ref = None if st.get("floor_ref") is None else np.array(st["floor_ref"])
     term_spread = None if st.get("term_spread") is None else np.array(st["term_spread"])
     val_scale = None if st.get("val_scale") is None else np.array(st["val_scale"])
     last_rel[0] = None if st.get("last_rel") is None else np.array(st["last_rel"])
@@ -1104,7 +1112,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     if log:
       print("resume groups cma dim", D, "pop", pop, "at gen", gen0, "sigma", round(sigma, 4),
             "best", round(float(best), 4), flush=True)
-  elif log or adversarial:
+  elif log or adversarial or best_floor is not None:
     if log:
       print("compile groups cma dim", D, "pop", pop, "groups", len(groups),
             "scen/group", scen_per_group, flush=True)
@@ -1120,12 +1128,25 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       adv_ema = init_fg.copy(); adv_initialized = True
       if adv_scale_invariant:
         adv_ref = init_fg.copy()
+    if best_floor is not None:
+      floor_ref = np.array(init_fg, dtype=np.float64)
 
   next_gen = gen0
   diag_tail = []  # diag: last 3 generations of (y, within-gen z-scored fits)
   diag_rows = []
   if diag and resume_state is not None:
     diag_tail = [(np.array(a), np.array(b)) for a, b in resume_state.get("cma_state", resume_state).get("diag_tail", [])]
+
+  def _floor_ok(fg):
+    # best_floor eligibility (always True when best_floor is None: the legacy choice)
+    if best_floor is None or floor_ref is None:
+      return True
+    fg = np.asarray(fg, dtype=np.float64)
+    sc = val_scale if val_scale is not None else (term_spread if term_spread is not None else np.ones_like(fg))
+    ok = bool(np.all((fg - floor_ref) / np.asarray(sc, np.float64) >= -float(best_floor)))
+    if not ok and log:
+      print("   best_floor: candidate rejected, worst term z", round(float(np.min((fg - floor_ref) / sc)), 3), flush=True)
+    return ok
 
   def cma_state():
     st = {"mean": mean.copy(), "C": np.array(C), "sigma": sigma, "ps": ps.copy(), "pc": np.array(pc),
@@ -1135,7 +1156,8 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
           "t_elapsed": time.time() - t0, "D": D, "pop": pop, "seed": seed}
     if diag:
       st["diag_tail"] = [(a.copy(), b.copy()) for a, b in diag_tail]
-    for k_, v_ in (("adv_ref", adv_ref), ("term_spread", term_spread), ("val_scale", val_scale), ("last_rel", last_rel[0])):
+    for k_, v_ in (("adv_ref", adv_ref), ("term_spread", term_spread), ("val_scale", val_scale), ("last_rel", last_rel[0]),
+                 ("floor_ref", floor_ref)):
       if v_ is not None:  # objective-flag statistics, needed for an exact resume
         st[k_] = np.array(v_)
     return st
@@ -1274,11 +1296,11 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
         center, elite = val_combine(center_fg, wu), val_combine(elite_fg, wu)
       else:
         center, center_fg = full_fitness(head_in(mean), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
-        elite, _ = full_fitness(head_in(x[order[0]]), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
+        elite, elite_fg = full_fitness(head_in(x[order[0]]), val_envs, catch_val_inputs if include_catch else None, pixel_inputs=pixel_val_inputs)
       hist.append(center)
-      if elite > best:
+      if elite > best and _floor_ok(elite_fg):
         best = elite; bestmean = x[order[0]].copy()
-      if center > best:
+      if center > best and _floor_ok(center_fg):
         best = center; bestmean = mean.copy()
     else:
       # no val eval of the new mean this generation: the adversarial weights
