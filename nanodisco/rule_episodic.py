@@ -494,16 +494,16 @@ def _attend_fused_core_jvp(half, interp, primals, tangents):
   return jax.jvp(_attend_ref, primals, tangents)
 
 
-def _attend_fused(qb, keys, vals, logmass, temp):
+def _attend_fused(qb, keys, vals, logmass, temp, allow_auto=False):
   """ND_RETR_FUSED single read for attend_fp32 / rule_cont.attend_bm, or None when off.
   Returns (val (B,Q,V), conf (B,Q)); temp (a scalar) is folded into the query."""
-  fz = _fused_mode()
+  fz = _fused_mode(allow_auto)
   if not fz[0] or jnp.ndim(temp) != 0:
     return None
   return _attend_fused_core(qb * temp, keys, vals, logmass.astype(jnp.float32), fz[1], fz[2])
 
 
-def attend_fp32(query, keys, vals, logmass, temp):
+def attend_fp32(query, keys, vals, logmass, temp, allow_auto=False):
   """Exact softmax retrieval in batch-major layout.
 
   Same math as the (T,B,A,M) einsum pair, but the per-lane queries are folded into
@@ -513,7 +513,7 @@ def attend_fp32(query, keys, vals, logmass, temp):
   """
   t, b, a, k = query.shape
   qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(b, t * a, k)
-  fused = _attend_fused(qb, keys, vals, logmass, temp)
+  fused = _attend_fused(qb, keys, vals, logmass, temp, allow_auto)
   if fused is not None:
     val, conf = fused
     val = jnp.transpose(val.reshape(b, t, a, -1), (1, 0, 2, 3))
@@ -591,12 +591,31 @@ SLOT_NATIVE = _os.environ.get("ND_SLOT_NATIVE", "0") == "1"
 # and the post-write softmax state over the unwritten slots; the T written rows are
 # merged afterwards (fused_retrieval.merge_written).  Halves the table traffic of
 # =1.  "interpret" / "interpret_dual": the same through the Pallas interpreter.
-RETR_FUSED = _os.environ.get("ND_RETR_FUSED", "0")
+# Unset (or empty) = "auto": the discrete rule's reads (allow_auto=True call sites in
+# this module) use the dual read with the fp32 hi/lo-split tensor-core kernel on sm7x
+# GPUs (T4: 1.82x per discovery generation at pop 8, 1.91x at pop 24, quality gate
+# PASS; throughput_log §61), and XLA everywhere else.  rule_cont's reads ignore auto
+# (continuous behaviour is unchanged unless ND_RETR_FUSED is set).  ND_RETR_FUSED=0
+# turns it off.
+RETR_FUSED = _os.environ.get("ND_RETR_FUSED", "") or "auto"
 
 
-def _fused_mode():
-  """(use_fused, half, interpret, dual) for the shared-QK reads; trace-time constants."""
+def _auto_fused_ok():
+  """auto mode: fp32 tables, a GPU of compute capability 7.x, and the CUDA kernel available."""
+  if RETR_DTYPE != "fp32" or jax.default_backend() != "gpu":
+    return False
+  from nanodisco import fused_retrieval as _fr
+  if not (7.0 <= _fr._cc() < 8.0):
+    return False
+  return _fr.backend_ok(None, 1024)
+
+
+def _fused_mode(allow_auto=False):
+  """(use_fused, half, interpret, dual) for the shared-QK reads; trace-time constants.
+  allow_auto: this call site is the discrete rule's (see RETR_FUSED)."""
   off = (False, None, False, False)
+  if RETR_FUSED == "auto":
+    return (True, None, False, True) if (allow_auto and _auto_fused_ok()) else off
   if RETR_FUSED not in ("1", "dual", "interpret", "interpret_dual"):
     return off
   if RETR_DTYPE != "fp32" and not (RETR_NATIVE and RETR_ACC != "half"):
@@ -857,7 +876,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   _defer_nov = (_need_nov and NOV_FROM_SIM and _query_c is not None and SHARED_QK and SIM_COLSCATTER
                 and not TOPK and ITER_READS == 1 and not ACCUM_WRITE
                 and ((slot_key.dtype not in (jnp.float16, jnp.bfloat16)
-                      and slot_val.dtype not in (jnp.float16, jnp.bfloat16)) or _fused_mode()[0])
+                      and slot_val.dtype not in (jnp.float16, jnp.bfloat16)) or _fused_mode(True)[0])
                 and write_key.shape[0] <= slot_key.shape[1])
   if _defer_nov:
     novelty = None
@@ -887,7 +906,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   temp = jnp.exp(jnp.clip(params["assoc_temp"], 0.0, 5.0))
   def retrieve(keys, vals, mass):
     if keys.dtype not in (jnp.float16, jnp.bfloat16) and vals.dtype not in (jnp.float16, jnp.bfloat16) and not TOPK:
-      return attend_fp32(query, keys, vals, jnp.log(mass.astype(jnp.float32) + 1e-6), temp)
+      return attend_fp32(query, keys, vals, jnp.log(mass.astype(jnp.float32) + 1e-6), temp, allow_auto=True)
     # Low-precision storage also computes the attention GEMMs in low precision
     # with fp32 accumulation: on tensor-core hardware this is the dominant cost
     # of the rule and fp16/bf16 keys are several times cheaper.  fp32 storage is
@@ -940,7 +959,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # rounding.  The mass term is NOT reused (log(decay*m+1e-6) != log(decay)+log(m+1e-6)).
   _fp32 = lambda x: x.dtype not in (jnp.float16, jnp.bfloat16)
   shared_qk = (SHARED_QK and not TOPK and ITER_READS == 1 and not ACCUM_WRITE
-               and ((_fp32(slot_key) and _fp32(slot_val)) or _fused_mode()[0]) and steps <= slots)
+               and ((_fp32(slot_key) and _fp32(slot_val)) or _fused_mode(True)[0]) and steps <= slots)
   n_af_static = 3 + agent_out["z"].shape[-1] + key_source.shape[-1] + 2 * value_dim + 2
   proj_read = (PROJ_READ and shared_qk and SIM_COLSCATTER and PI_BLOCK and "slot_proj" in memory
                and params["pi_in"]["w"].shape[0] == 3 * rank + n_af_static
@@ -951,7 +970,7 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     # width: PROJ_READ would silently fall back to the plain read.  Static shapes: trace-time error.
     raise ValueError(f"initial_memory(proj_dim={memory['slot_proj'].shape[-1]}) must equal rule rank + 2 "
                      f"= {rank + 2} for ND_PROJ_READ")
-  _fz = _fused_mode() if shared_qk else (False, None, False, False)
+  _fz = _fused_mode(True) if shared_qk else (False, None, False, False)
   _dual = _fz[0] and _fz[3] and not proj_read and SIM_COLSCATTER
   _dstate = None
   if shared_qk:

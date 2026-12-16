@@ -80,7 +80,10 @@ def _use_wmma(interpret, half, m):
 
 
 def _wmma_split():
-  return _os.environ.get("ND_RETR_WMMA_SPLIT", "0") == "1"
+  # Unset ND_RETR_WMMA_SPLIT follows ND_RETR_FUSED: with ND_RETR_FUSED unset, the only
+  # route into a fused read is rule_episodic's auto mode, which uses the fp32 split kernel.
+  v = _os.environ.get("ND_RETR_WMMA_SPLIT", "")
+  return v == "1" or (v == "" and not _os.environ.get("ND_RETR_FUSED", ""))
 
 
 def _wmma_bmc():
