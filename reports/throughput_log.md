@@ -15,11 +15,9 @@ Cumulative, CPU, from `bench/perf_ab.py` (interleaved, same harness, base-vs-cur
 T4-proxy kernel counts per inner step (launch-bound small-batch GPU regime) vs the original:
 discrete 2650 -> 1057 (2.5x fewer), cbandit 6108 -> 1757 (3.5x), cmemory 6435 -> 2066 (3.1x).
 Discrete FLOPs/transition -16% (1.419M -> 1.191M).
-**None of this has been measured on a GPU.** On the T4, run
-`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` to get real numbers, and
-`bench/perf_profile.py` to see where the remaining time goes.
+These CPU-side numbers were not re-run as a base-vs-branch A/B on a GPU (`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` does that). The T4 measurements that do exist are in the next paragraph and §44–§61.
 
-**On the T4 (Devin, §44–§60).** The hand-written tensor-core retrieval kernels (`ND_RETR_FUSED=dual`, `nanodisco/fused_retrieval_cuda.py`; mma.sync, online softmax in registers, NVRTC) are opt-in.
+**On the T4 (Devin, §44–§61).** The hand-written tensor-core retrieval kernels (`ND_RETR_FUSED=dual`, `nanodisco/fused_retrieval_cuda.py`; mma.sync, online softmax in registers, NVRTC) are opt-in.
 - **Discovery generation:** 20.0 → 11.5 s/gen in fp32 with the split precision mode (**1.74x**; pop 24: 51.7 → 30.4, **1.70x**). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
 - **The read itself:** dual read 3.8–4.4x faster than XLA at fp32 split precision (error about 2e-5), 5.3–6.0x at fp16.
 - Neutral at the small `perf_gate` shape.
