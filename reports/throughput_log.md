@@ -1004,4 +1004,6 @@ So the native path keeps subnormals, and keeps mass in fp32 (it is 1/128 of the 
 - fp16 + native slots: finite; hist [−1.0438, −1.0826, −0.9543]. For comparison, fp32 gives [−1.0617, −1.0527, −1.0268] and emulated slots give [−1.0499, −1.0333, −1.0158]. At this toy shape (64 slots, K10) all three are within selection noise.
 - The CPU temp arena grows (391 → 459 MiB at pop 2) because CPU XLA upcasts fp16 operands to fp32 before its GEMMs. Footprint and speed have to be judged on the GPU.
 
-**Still to do:** a quality A/B before this is used for discovery. The N1 TOST covered the emulation, not this value class. Plus the T4 A/B (Devin job 4b).
+**Inner-loop quality, CPU:** `perf_gate --quality-only` with all four flags on (`ND_RETR_DTYPE=fp16 ND_RETR_NATIVE=1 ND_SLOT_DTYPE=fp16 ND_SLOT_NATIVE=1`) gives PASS quality=ok. The curve fingerprints stay within the gate tolerance (rel 5e-3, abs 1e-3).
+
+**Still to do:** a discovery-level quality A/B before this is used for discovery. The N1 TOST covered the emulation, not this value class. Plus the T4 A/B (Devin job 4b).
