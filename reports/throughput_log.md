@@ -1723,3 +1723,67 @@ Rule → **t = 0.2** (the only t with no group CI below 0 on any metric).
 - The `new` direction is mostly right: a 20% step keeps roughly a third of the low-dim auc gain and more of the final/late gain, while the hidim pair stays inside noise. The step the wave itself took was ~5x too long for the high-dim groups.
 - The size is modest (+1.9% auc, +6% final) and hidimlong still leans negative on auc (−4.8, CI straddles 0). Protocol A has not yet been run on the interpolated rule.
 - Interpolation is a post-hoc fix. The structural fix is in the wave: `best_floor` (§65) plus more hidimlong ranking instances, so the wave's own best choice cannot trade the high-dim groups away.
+
+## 67. T4 jobs 23 and 25: where the round-12 generation time goes; the interpolated rule passes the adoption gate
+
+### Job 23: component timing (`bench/gpu_width.py`, pop 24, base16+fewact+hidim, 6 scenarios, inner 150, head 481adb5)
+
+| run | flags | s/gen | vs base |
+|---|---|---|---|
+| 1 | base (round-11 objective, CE off) | 27.06 | 1.00x |
+| 2 | CE warm 2-sweep (discovery constants) | 38.59 | **1.43x** |
+| 3 | `agent_init=per_scenario` | 27.74 | 1.03x |
+| 4 | full M1 + CE warm 2-sweep | 38.98 | 1.44x |
+
+- The ~1.45x slower generations of the `new` recipe (~150 vs ~103 s/gen in round 12) are **all CE**. The M1 objective flags cost ~1–3%.
+- On the CPU the same CE setting cost +6% per generation (log §35). On the T4 it costs +43%. The `decisions.md` row "CE value-iteration kernel not built (≤6%)" used the CPU figure and is wrong for the GPU; it is reopened below.
+- Run 4's `hist` (≈ −21 vs ≈ −0.5) is not a bug: `term_norm=z` reports the objective in z units, so its scale differs from the raw-regret objective of runs 1–3.
+
+### Job 25: adoption checks for `r12_new_t02` (`bench/pick_rule.py` of `r12_new_interp.pkl:interp_0.2`; head 8c09767)
+
+**Gate (P1c, deploy CE constants, vs v11exp): ACCEPT at look 3 of 4.**
+
+| look | units | delta | 95% CI | z (bound) |
+|---|---|---|---|---|
+| 1 | 30 | +0.0549 | [−0.049, +0.162] | +1.01 (4.05) |
+| 2 | 60 | +0.0627 | [−0.003, +0.133] | +1.78 (2.86) |
+| 3 | 90 | **+0.0849** | **[+0.034, +0.142]** | **+3.01 (2.34)** |
+
+Wilcoxon p 0.008, worst-seed +0.146. This is the first gate ACCEPT since the gate was introduced; every full-step wave output (rounds 10–12) was rejected.
+
+**Protocol A, fresh seed block (round 42), deploy CE, paired final vs v11exp:**
+
+| rule | AGGREGATE (norm) | significant per-env effects |
+|---|---|---|
+| `r12_new_t02` | +0.021 [−0.31, +0.36] | MNISTBandit +0.0028 (+) |
+| `round12_new` (full step) | **−0.459 [−0.83, −0.08]** | Freeway −0.0043, MNISTBandit −0.029, SpaceInvaders −0.069 (all −) |
+
+- Interpolation removes the full step's deploy-suite damage, which is significant on this fresh block, and adds no significant regression of its own.
+- Protocol A does not show the scoreboard gain: aggregate n.s.
+- Protocol A's per-env rows have 2–4 seeds and its aggregate CI is about ±0.33, so it cannot resolve effects of the scoreboard's size. It is a no-harm check here, not a confirmation.
+
+**Pixel probe** (one seed per env, for regressions only):
+
+| env | `r12_new_t02` final | `pixel_v11_probe.json` final |
+|---|---|---|
+| Freeway 0 | 0.0104 | 0.0089 |
+| Breakout 0 / 1 | 0.0433 / 0.0325 | 0.0452 / 0.0108 |
+| Asterix | 0.0050 | 0.0047 |
+| SpaceInvaders | 0.0594 | 0.0 |
+| MemoryChain | 0.0 | 0.0073 |
+
+No collapse anywhere.
+
+### Decision
+
+`r12_new_t02` met every pre-registered criterion:
+- selection on reps 20–23;
+- confirmation WIN on reps 40–43;
+- gate ACCEPT;
+- protocol A not below 0.
+
+It becomes the discrete incumbent `artifacts/nanodisco_rule_r12w.pkl`, used with CE on at deploy constants. `v11exp` stays in the repo as the previous incumbent.
+
+### Next speed target
+
+On the T4, CE planning is 30% of a discovery generation (11.5 of 39 s). That makes it the largest single GPU target on the discrete side.

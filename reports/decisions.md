@@ -32,7 +32,7 @@ These choices change what discovery optimises. The round-11 objective stays avai
 
 | Item | Decision | Evidence |
 |---|---|---|
-| Round-12 `new` interpolated t=0.2 (`checkpoints/r12_new_interp.pkl:interp_0.2`, on the T4) | adoption candidate; pending P1c gate + protocol-A deploy check | Pre-registered selection on reps 20–23, confirmed WIN on disjoint reps 40–43: auc +1.92 [0.57, 3.16], final +6.23 [1.35, 10.99], late +5.07 [1.04, 8.97], no group CI below 0 (log §66) |
+| Round-12 `new` interpolated t=0.2 (`r12_new_t02`) | **adopted** as the discrete incumbent `artifacts/nanodisco_rule_r12w.pkl` (deploy with CE on, deploy constants) | Gate ACCEPT at look 3 (+0.085 [0.034, 0.142]); protocol A round 42 +0.02 n.s. vs full step −0.46 [−0.83, −0.08] (log §67). Pre-registered selection + confirmation: Pre-registered selection on reps 20–23, confirmed WIN on disjoint reps 40–43: auc +1.92 [0.57, 3.16], final +6.23 [1.35, 10.99], late +5.07 [1.04, 8.97], no group CI below 0 (log §66) |
 | Round-12 `plus` interpolated t=0.35 | not adopted | confirmation REGRESSION-IN-GROUP (log §66) |
 | Full-step round-12 outputs (old/new/plus) | not adopted | gate REJECT; hidim/hidimlong regressions; protocol A aggregate n.s. (log §65–66) |
 
@@ -46,7 +46,7 @@ These choices change what discovery optimises. The round-11 objective stays avai
 | `group_agg` softmin τ1 | opt-in only | half of A's effect; A+softmin untested (R32) |
 | K50 proxies on trained groups | no | −11% held-out (R24) |
 | Fused GRU / rollout-loop kernel | not built | T4 region profile: rollout + GRU-backward loops are <15% of device time at discovery width (log §63) |
-| CE value-iteration kernel | not built | warm 2-sweep CE costs +6% per discovery generation (log §35), the most a kernel could recover |
+| CE value-iteration kernel | **reopened** | the +6% was a CPU figure (log §35). On the T4, warm 2-sweep CE costs +43% per discovery generation (27.1 → 38.6 s/gen, log §67) |
 
 ## Process
 
