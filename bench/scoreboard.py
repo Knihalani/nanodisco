@@ -37,6 +37,10 @@ _ap.add_argument("a", help="reference rule, pkl[:key]")
 _ap.add_argument("b", help="candidate rule, pkl[:key]")
 _ap.add_argument("--ce", choices=("on", "off"), default="on")
 _ap.add_argument("--reps", type=int, default=4)
+_ap.add_argument("--rep-offset", type=int, default=0,
+                 help="first rep index (seeds 3,100,000 + 101*rep + ...); use a different offset to select "
+                      "(e.g. 20) than to confirm (e.g. 40), so a choice is never confirmed on the seeds that made it. "
+                      "Keep offset+reps < 1009 (seed strides stay collision-free)")
 _ap.add_argument("--K", type=int, default=150)
 _ap.add_argument("--groups", default="all")
 _ap.add_argument("--families", default="det,stoch,noisy,sparse,det_dense,chain")
@@ -109,10 +113,10 @@ def main():
   ra, _ = vs.load_rule(a.a)
   rb, _ = vs.load_rule(a.b)
   t0 = time.time()
-  grid = vs.run_grid([ra, rb], groups, families, reps=tuple(range(a.reps)), K=a.K, chunk=a.chunk, log=True)
+  grid = vs.run_grid([ra, rb], groups, families, reps=tuple(range(a.rep_offset, a.rep_offset + a.reps)), K=a.K, chunk=a.chunk, log=True)
   rng = np.random.default_rng(0)
   cells_of_group = {g: [i for i, (gg, _) in enumerate(grid.cells) if gg == g] for g in groups}
-  out = {"a": a.a, "b": a.b, "ce": a.ce, "K": a.K, "reps": a.reps, "groups": groups, "families": families,
+  out = {"a": a.a, "b": a.b, "ce": a.ce, "K": a.K, "reps": a.reps, "rep_offset": a.rep_offset, "groups": groups, "families": families,
          "units": len(grid.cells) * a.reps, "seconds": time.time() - t0, "metrics": {}}
   for metric in ("auc", "final", "late"):
     pr = vs.paired(grid, ref=0, metric=metric)
@@ -123,7 +127,7 @@ def main():
                               "losses": int((units < 0).sum()),
                               "mean_regret_a": float(np.nanmean(grid.metrics[metric][0])),
                               "mean_regret_b": float(np.nanmean(grid.metrics[metric][1]))}
-  print(f"SCOREBOARD {a.b} vs {a.a}  ce={a.ce} K{a.K} reps={a.reps} units={out['units']} "
+  print(f"SCOREBOARD {a.b} vs {a.a}  ce={a.ce} K{a.K} reps={a.reps}{'@' + str(a.rep_offset) if a.rep_offset else ''} units={out['units']} "
         f"({time.time() - t0:.0f}s)   positive = B lower regret, relative to A", flush=True)
   for metric, m in out["metrics"].items():
     print(f"  {metric:5s} {m['verdict']:20s} wins/losses {m['wins']}/{m['losses']}", flush=True)

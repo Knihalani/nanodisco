@@ -1583,3 +1583,40 @@ The arms are judged on three things, all run with CE on at deploy constants:
 - Both arms trade end-of-run regret for early speed, so neither is a win under the rule set for step 5 (a held-out CI above 0 with no group regression).
 - `new` also ran under half its intended generations, so it is under-searched relative to `old`.
 - Which group regresses is pending: the per-group scoreboard lines have been requested.
+
+### Per-group detail, generation speed, and the pre-registered interpolation test
+
+**Generation speed on the T4:**
+
+| arm | generations reached | s/gen | why |
+|---|---|---|---|
+| `old` | ~66 (gen 50 at 5457 s) | ~103 | — |
+| `new` | ~47 (gen 30 at 4591 s) | ~150 | CE and per-scenario inits |
+| `plus` | — (gen 10 at 1979 s) | ~180 | 2x hidim ranking instances |
+
+A CPU decomposition at small shape shows no 2x from either component (CE warm-2 1.59 vs base 1.62 s/gen), so the extra cost is GPU-specific. Job 23 times the components on the T4 with `gpu_width --m1/--agent-init`.
+
+**Per-group scoreboards** (% lower regret than the start rule, 95% CI):
+
+| group | old auc | old final | new auc | new final | new late |
+|---|---|---|---|---|---|
+| base16 | +1.4 | −0.3 | **+12.0 [9.3, 14.6]** | **+16.0 [7.2, 24.4]** | +13.0 |
+| chainlike | +1.7 | −2.5 | **+12.0** | **+18.9** | +19.7 |
+| fewact | +2.0 | −0.5 | **+10.7** | +6.5 (n.s.) | +14.4 |
+| manyact | +1.2 | +2.8 | **+9.2** | **+16.5** | +16.7 |
+| biglong | +1.8 | +2.2 | **+10.1** | **+17.1** | +18.1 |
+| hidim | +2.2 | −1.6 | **−13.8 [−19.9, −7.4]** | −15.2 (n.s.) | −27.9 |
+| hidimlong | −1.7 | **−21.5 [−38.5, −3.2]** | **−22.6** | **−73.4 [−98.9, −50.1]** | −70.8 |
+
+**Reading.**
+- The `new` recipe is a large, clean win on all five low-dimensional groups: auc +9 to +12%, and final regret 16–19% lower on four of them, every CI far from 0. This is the biggest held-out effect any wave has produced.
+- It is offset by a collapse on the two high-dimensional groups, so the equal-weight overall is only +2.5% auc and about 0 on final and late.
+- `old` moves little anywhere and also hurts hidimlong.
+- The adversarial weights during the wave already put hidim and hidimlong highest (0.19 and 0.25). The wave's ranking could not see the held-out hidim damage, consistent with R32's finding that hidim's per-term signal is the weakest.
+
+**Pre-registered post-hoc test: interpolation toward the start rule.**
+- Tooling: `bench/interp_rule.py` writes rule_t = start + t·(new − start), with t=0 and t=1 bitwise equal to the endpoints. `scoreboard --rep-offset` gives disjoint seed sets.
+- Selection set: reps 20–23, t ∈ {0.2, 0.35, 0.5, 0.65, 0.8, 1}.
+- Rule, fixed before any result is seen: take the largest t whose auc, final and late group CIs are all ≥ 0 or straddle 0. If several qualify, take the one with the highest overall auc lower bound; if none qualify, take nothing.
+- Confirmation: the chosen t only, on reps 40–43. It is a WIN only if the verdict there is WIN.
+- Hypothesis: the low-dimensional gains are spread over directions the hidim groups barely depend on, so a partial step keeps most of them while hidim stays within noise.
