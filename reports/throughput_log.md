@@ -1300,3 +1300,21 @@ At the gate's small shape (B=64), the fused fp32 read is neutral and the fp16 st
 - **`ND_GRU_FWD_UNROLL`** (f9f063b, default 1 = unchanged): the forward GRU replay scan now takes an unroll factor, matching the existing `ND_GRU_BWD_UNROLL`. `perf_gate --quality-only` with both set to 4: PASS. The T4 A/B (Devin job 15: unroll 1/4/8 at pop 8, fused split) targets the 2.8 s/gen of inter-kernel gaps (§60).
 - **`batch_val_evals` on the T4** (job 15d): `jit_fitness` (the center and elite guard evals) makes 18% of the fused-read calls (§60). These are single-member programs, so they are the most latency-bound part of a generation. `batch_val_evals=True` already vmaps center and elite into one 2-member program (a rounding-level change, max-abs 2.4e-8 on CPU, §19). It had never been measured on the T4 with the fused read.
 - **Negative result: slicing the policy-head GEMM to the action columns.** `policy_logits` computes all `head_dim` (44) columns of `heads`/`heads_x` and then keeps `num_actions` (4); XLA does not sink the slice into the dot. Slicing the weights first is bitwise identical on CPU (`check_cma_bitwise` f7e45a77 with and without it), but the zero-hidden validation probe got **slower**: 127 ms vs 95 ms (48 lanes × 3264 rows, 2 runs each). The 4-wide GEMM has poor efficiency and the batched slice adds a copy. The upper bound was about 2% e2e anyway, so it was not committed.
+
+**ncu on the fused dual read (Devin job 13, Nsight Compute 2025.3, T4, B=1152 Q=80 M=1024 K=V=64, head 5e8f694 defaults).**
+
+| | fp32 split (MINB2) | fp16 |
+|---|---|---|
+| duration (ncu clocks) | 11.3 ms | 9.0 ms |
+| SM busy / DRAM throughput | 44% / 23% | 25% / 17% |
+| occupancy (theoretical / achieved) | 31% / 31% (2 blocks: registers and smem) | 16% / 16% (1 block: registers) |
+| eligible warps per scheduler | 0.40 | 0.30 |
+| local-memory spill requests | 2.1M (ncu est. up to 61%) | 0 |
+| shared-store bank conflicts | 6.6-way, 82% of store wavefronts (est. 52%) | 5.7-way, 82% (est. 36%) |
+| top stall | — | CTA barrier, 34% of issue cycles |
+
+Neither memory nor compute is saturated, so the kernel is latency-bound: few warps, spills, and conflicted staging stores. Fixes, all of which leave the stored values and the MMA order unchanged:
+- **64-bit staging stores** (a7f8b8a). K, and V in the LDSM row-major layout, are written with one 64-bit store per thread instead of two 32-bit stores, so each half-warp covers 128 contiguous bytes.
+- The default (non-LDSM) V path stores 2-byte values into a transposed layout and is 8-way conflicted. Padding cannot fix that without breaking the conflict-free fragment reads, which happen 5x as often (once per warp). The LDSM layout (row-major V, `ldmatrix.trans` reads) removes it, so LDSM is the candidate default.
+- **Spills.** ptxas sm_75 shows the split dual spill (24 B at MINB2) comes from the prefetch registers. With prefetch off, MINB2 has no spill, with or without LDSM+SACC. fp16 dual with LDSM, MINB3 and prefetch off fits 128 registers with no spill (3 blocks/SM, against 1). These are in the probe for job 17.
+- Job 14 (probe at 5e8f694, before the store change): the fastest fp32 split dual was **LDSM+SACC at 6.94 ms (4.54x XLA)**, against 7.14 ms for the MINB2 default. The fastest fp16 dual was the old wmma kernel at 5.84 ms (5.02x).
