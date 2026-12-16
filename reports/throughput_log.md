@@ -1787,3 +1787,41 @@ It becomes the discrete incumbent `artifacts/nanodisco_rule_r12w.pkl`, used with
 ### Next speed target
 
 On the T4, CE planning is 30% of a discovery generation (11.5 of 39 s). That makes it the largest single GPU target on the discrete side.
+
+## 68. CE planner on the GPU: diagnosis and three opt-in variants (CPU-verified; T4 A/B queued as job 27)
+
+**Diagnosis** (`bench/ce_microbench.py`, real discovery shapes; T4 cost modelled at 300 GB/s plus 5 µs per launch):
+
+- **Call nesting.** `jit(vmap_pop(vmap_scen(scan over 150 windows)))`, 3456 lanes per program.
+- **CE state.** 333 MB per program for base16/hidim (`ce_n` 226 MB, `ce_cent` 113 MB).
+- **Main cost.** The default leader-clustering scan rewrites and re-reads the whole (B,C,F) centroid table on every step. That is 7.3 of the 9.0 GB moved per window (base16).
+- **Model check.** The model gives 11.8 s/gen of CE against 11.5 s/gen measured, so the cost is bandwidth, not launches.
+- **Ruled out.** A copy audit of the real program, compiled deviceless for a T4, finds no loop-carry or cond copies of any CE buffer.
+
+**Variants.** All are opt-in. Each has an equivalence test against the pre-change code, and each was independently re-verified (SOUND).
+
+| flag | change | outputs vs default |
+|---|---|---|
+| `ND_CE_LEAD_BITS=1` | All similarities are precomputed (window × window-start centroids, window Gram). The sequential part becomes an unrolled chain of integer bitmask ops on (B,) words. Only opened centroid rows are written. | Cids identical and every output bitwise equal in all tests. The guarantee is rounding-class: a census of 73k decisions finds no threshold margin below 5e-6. |
+| `ND_CE_STATS=1` | Row totals are carried as a `ce_tot` leaf. The normalisation is folded into the backup, and each sweep is one batched GEMV with the sweeps unrolled. | Cids and count leaves bitwise; Q differs by rounding (≤1.6e-3, standardised units) |
+| `ND_CE_CARRY=1` | In-place scatter of new centroid rows in the default scan | Bitwise identical. Superseded by `LEAD_BITS`. |
+
+With no flag set, each test shows the jaxpr is identical to the pre-change code and the outputs are bitwise identical.
+
+**CPU microbench** (pop 24, 6 windows, ms/window; "T4 est" is the bandwidth+launch model):
+
+| variant | base16 CPU | base16 T4 est | fewact CPU | fewact T4 est |
+|---|---|---|---|---|
+| CE off | 8.7 | 0.16 | 4.3 | 0.14 |
+| CE disc (default) | 336 | 32.8 | 138 | 13.3 |
+| `FAST` | 152 | 7.9 | 69 | 4.3 |
+| `LEAD_BITS` | 150 | 7.4 | 69 | 3.7 |
+| `STATS` | 314 | 30.6 | 109 | 12.2 |
+| **`LEAD_BITS`+`STATS`** | **113** | **5.2** | **60** | **2.6** |
+| CE deploy (20 sweeps) | 779 | 48.0 | 349 | 21.2 |
+| `LEAD_BITS`+`STATS` deploy | 623 | 20.8 | 313 | 10.6 |
+
+- **Predicted discovery effect** of `LEAD_BITS`+`STATS` on the T4: CE overhead +11.5 → about +2 s/gen, i.e. about 1.35x per discovery generation.
+- **Deploy-time CE** (scoreboard, gate, protocol A): the model predicts about 2.3x less device time.
+- **Still to measure on the T4 (job 27):** the speed itself, and whether the GPU tests still pass.
+- **Default decision:** `LEAD_BITS` reproduces the default's outputs bitwise in every test, so it is the candidate to become the default if the T4 confirms both the speed and the equality.
