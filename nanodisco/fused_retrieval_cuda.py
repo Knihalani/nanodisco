@@ -495,6 +495,16 @@ CUDA_SRC_MMA = r"""
 #define QLD (KD * NSPL)
 #define PSCALE 16384.0f
 #define NEG_INF (-__int_as_float(0x7f800000))
+// FASTEXP: ex2.approx-based __expf (2 instructions vs ~8; <= ~1e-6 relative error for the
+// arguments here, which are <= 0)
+#ifndef FASTEXP
+#define FASTEXP 0
+#endif
+#if FASTEXP
+#define EXPF __expf
+#else
+#define EXPF expf
+#endif
 #define NLK ((BMC * KD / 4 + NT - 1) / NT)
 #define NLV ((BMC * VD / 4 + NT - 1) / NT)
 #define KST (KD + 8)
@@ -726,14 +736,14 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
       }
     }
     const float nmo0 = fmaxf(mo0, qmax(co0)), nmo1 = fmaxf(mo1, qmax(co1));
-    const float ro0 = expf(mo0 - nmo0), ro1 = expf(mo1 - nmo1);
+    const float ro0 = EXPF(mo0 - nmo0), ro1 = EXPF(mo1 - nmo1);
     mo0 = nmo0; mo1 = nmo1;
     lo0 *= ro0; lo1 *= ro1;
 #pragma unroll
     for (int t = 0; t < VD / 8; ++t) { ao[t][0] *= ro0; ao[t][1] *= ro0; ao[t][2] *= ro1; ao[t][3] *= ro1; }
 #if DUAL
     const float nmn0 = fmaxf(mn0, qmax(cn0)), nmn1 = fmaxf(mn1, qmax(cn1));
-    const float rn0 = expf(mn0 - nmn0), rn1 = expf(mn1 - nmn1);
+    const float rn0 = EXPF(mn0 - nmn0), rn1 = EXPF(mn1 - nmn1);
     mn0 = nmn0; mn1 = nmn1;
     ln0 *= rn0; ln1 *= rn1;
 #pragma unroll
@@ -745,8 +755,8 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
     for (int j = 0; j < BMC / 8; ++j) {
       const int c = 8 * j + 2 * tg;
       const float l0 = lmo_s[c], l1 = lmo_s[c + 1];
-      const float p00 = expf(s[j][0] + l0 - mo0), p01 = expf(s[j][1] + l1 - mo0);
-      const float p10 = expf(s[j][2] + l0 - mo1), p11 = expf(s[j][3] + l1 - mo1);
+      const float p00 = EXPF(s[j][0] + l0 - mo0), p01 = EXPF(s[j][1] + l1 - mo0);
+      const float p10 = EXPF(s[j][2] + l0 - mo1), p11 = EXPF(s[j][3] + l1 - mo1);
       lo0 += p00 + p01; lo1 += p10 + p11;
 #if SPLIT
       u32 pa0, pa1, pl0, pl1;
@@ -757,8 +767,8 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 #endif
 #if DUAL
       const float k0 = lmn_s[c], k1 = lmn_s[c + 1];
-      const float q00 = expf(s[j][0] + k0 - mn0), q01 = expf(s[j][1] + k1 - mn0);
-      const float q10 = expf(s[j][2] + k0 - mn1), q11 = expf(s[j][3] + k1 - mn1);
+      const float q00 = EXPF(s[j][0] + k0 - mn0), q01 = EXPF(s[j][1] + k1 - mn0);
+      const float q10 = EXPF(s[j][2] + k0 - mn1), q11 = EXPF(s[j][3] + k1 - mn1);
       ln0 += q00 + q01; ln1 += q10 + q11;
 #if SPLIT
       u32 na0, na1, nl0, nl1;
@@ -889,7 +899,7 @@ def available():
 
 @functools.lru_cache(maxsize=None)
 def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True,
-                impl="wmma", minb=1):
+                impl="wmma", minb=1, fastexp=False):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -902,7 +912,7 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
-          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}"]
+          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}", f"-DFASTEXP={int(fastexp)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -950,7 +960,8 @@ def _lowering(ctx, *args, cfg):
   b = ctx.avals_in[0].shape[0]
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
                     cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
-                    cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1))
+                    cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1),
+                    cfg.get("fastexp", False))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, cfg.get("tiles", 1), 1, params)
@@ -1023,5 +1034,6 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if (dual and impl == "wmma") else "1") == "1"),
          ("impl", impl),
          # __launch_bounds__ min blocks/SM (mma kernel): 3 fits the fp16 dual kernel in 128 regs
-         ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "1"))))
+         ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "1"))),
+         ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
