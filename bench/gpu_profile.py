@@ -119,6 +119,19 @@ def summarise(trace_file, top, dump_dir=None):
   busy += cur_e - cur_s
   wall = t_hi - t_lo
   tot = sum(by_cat.values())
+  # idle gaps between consecutive device intervals: short ones are launch latency / while-loop
+  # predicate syncs (what CUDA graphs / command buffers remove), long ones host work or compiles
+  gaps = collections.Counter(); ngaps = collections.Counter()
+  end = None
+  for s_, e_ in iv:
+    if end is not None and s_ > end:
+      g = s_ - end
+      b = "lt10us" if g < 10 else "10-100us" if g < 100 else "100us-1ms" if g < 1000 else "1-100ms" if g < 1e5 else "ge100ms"
+      gaps[b] += g; ngaps[b] += 1
+    end = e_ if end is None else max(end, e_)
+  print("PROFILE_GAPS " + json.dumps({b: {"ms": round(gaps[b] / 1e3, 1), "n": ngaps[b]}
+                                      for b in ("lt10us", "10-100us", "100us-1ms", "1-100ms", "ge100ms")}),
+        flush=True)
   print("PROFILE " + json.dumps({"mode": "host" if host_mode else "device", "events": len(xs),
                                  "busy_ms": round(busy / 1e3, 1), "span_ms": round(wall / 1e3, 1),
                                  "utilisation": round(busy / wall, 3),
