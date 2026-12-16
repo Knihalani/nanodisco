@@ -1241,7 +1241,7 @@ Discovery width probe (`scen 6, batch 24, inner 150, slots 1024`, groups base16/
 | fp16, FASTEXP / DBUF / BMC32+DBUF / BMC8 | 2.64 / 2.68 / 2.77 / 3.16 ms | — | 6.52 / 7.28 / 8.36 / 6.64 ms | — |
 
 - **The split-precision fix works on the GPU.** fp32 split max error is about 2e-5 on every kind (invz relative error 1.2e-5, maxsim 2e-5), against 5e-4 for fp16. Before the aadbab8 fix it was 2.9e-3.
-  - It is not bitwise fp32. Turing tensor cores accumulate fp32 with truncation, which costs about 5x the 4e-6 the numpy emulation predicted.
+  - It is not bitwise fp32: the error is about 5x the 4e-6 the numpy emulation predicted. A likely cause is the tensor cores' non-IEEE fp32 accumulation (truncating alignment); this is not verified.
   - `perf_gate --quality-only` passes with it (§58).
 - The Q-tiled launch (Q=200 over 3 grid-y tiles) matches the reference on both precisions.
 - **New default: `MINB=2` for the fp32 split dual read**, 8.29 → 7.14 ms (14%). Everything else keeps `MINB=1`:
