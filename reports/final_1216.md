@@ -1,4 +1,4 @@
-# NanoDisco — overnight report, Dec 16 2024 (deadline 07:00 UTC)
+# NanoDisco — overnight report, Dec 16 2026 (deadline 07:00 UTC)
 
 ## Headline: first control-verified continuous-control learning in program history
 

@@ -21,6 +21,24 @@ discovery-time supervision, and the refinement pressure.
   invariant scoring (any action count, zero-shot A=2–8); continuous agents via
   the probe-action architecture (`nanodisco/rule_cont.py`).
 
+## Continuous control — control-verified online learning (Dec 16)
+
+First control-verified continuous-control learning in program history, on
+stock brax physics, no reward shaping or curriculum:
+
+- **hopper**: zero-shot rule learns hopping online in 0.5M samples — 1.26 m/s
+  control-verified (zero-inner-lr control drifts backward at −0.25) — vs PPO
+  at 30M samples falling in ~24 steps. 59x sample efficiency.
+- **ant**: upright quadruped walking learned online in 2M samples — zero-shot
+  transfer (ant never in the meta-training mixture) — vs PPO at 30M samples
+  upside-down dragging at negative reward.
+- continuous deployment throughput: 45-50k samples/s sustained on one T4
+  (45-50x improvement: XLA scan-chaining + physics batch utilization).
+- physics-inclusive meta-training with live second-order gradients at 70-95s/iter.
+
+See `reports/final_1216.md` for the full evidence chain, the five root-cause
+bugs that were silently corrupting the pipeline, and honest negative results.
+
 ## Headline results (Tesla T4, single GPU)
 
 Zero-shot NanoDisco vs Disco103 (DeepMind's artifact) in DeepMind's own harness,
