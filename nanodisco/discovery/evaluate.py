@@ -192,6 +192,46 @@ def eval_discovered_grouped(rule_params, rule_memories, agent_params, groups_of_
   return np.array(vals)
 
 
+@functools.partial(jax.jit, static_argnames=("rule_static", "env_static", "rule_impl", "inner_steps",
+                                             "y_cost", "z_cost", "validation_stride", "extra_validation"))
+def _eval_discovered_mapped_program(rule_params, rule_memories, agent_params, env_arrays, qtabs, vtabs, inner_lr,
+                                    seeds, *, rule_static, env_static, rule_impl, inner_steps, y_cost, z_cost,
+                                    validation_stride, extra_validation=()):
+  def one(xs):
+    mem, ag, env_a, q, v, seed = xs
+    return _eval_discovered_program.__wrapped__(
+        rule_params, mem, ag, env_a, q, v, inner_lr, seed, rule_static=rule_static, env_static=env_static,
+        rule_impl=rule_impl, inner_steps=inner_steps, y_cost=y_cost, z_cost=z_cost,
+        validation_stride=validation_stride, extra_validation=extra_validation)[1]
+  return jax.lax.map(one, (rule_memories, agent_params, env_arrays, qtabs, vtabs, seeds))
+
+
+def eval_discovered_mapped(rule_params, rule_memories, agent_params, envs, qtabs, vtabs, rule_impl,
+                           inner_steps=150, inner_lr=1e-2, seeds=(0,), y_cost=0.0, z_cost=0.0,
+                           extra_validation=()):
+  """Several eval_discovered runs, each with its OWN agent, in one jitted program.
+
+  Runs go one after another (lax.map over the unbatched program), so every run's curve
+  is bitwise the separate eval_discovered call's, while compiling once and dispatching
+  once.  Envs may differ in static fields only in reward_noise, which becomes per-run
+  data (a 0.0 * noise draw adds exactly zero).  extra_validation=(149,) in a K300 run
+  scores row 149, which equals the K150 run's final row (prefix-stable rng split).
+  All arguments except rule_params are per-run lists.  Returns vals[n_runs, inner_steps, 3]."""
+  envs = [dict(e, reward_noise=jnp.float32(e.get("reward_noise", 0.0))) for e in envs]
+  split = [_split_static(e) for e in envs]
+  env_static = split[0][1]
+  if any(st != env_static for _, st in split):
+    raise ValueError("eval_discovered_mapped: envs differ in static fields beyond reward_noise")
+  stack = lambda xs: jax.tree.map(lambda *a: jnp.stack([jnp.asarray(x) for x in a]), *xs)
+  rp, rule_static = _split_static(rule_params)
+  vals = _eval_discovered_mapped_program(
+      rp, stack(rule_memories), stack(agent_params), stack([a for a, _ in split]), stack(qtabs), stack(vtabs),
+      jnp.float32(inner_lr), jnp.asarray(seeds, dtype=jnp.int32), rule_static=rule_static,
+      env_static=env_static, rule_impl=rule_impl, inner_steps=int(inner_steps), y_cost=y_cost,
+      z_cost=z_cost, validation_stride=10, extra_validation=tuple(int(i) for i in extra_validation))
+  return np.array(vals)
+
+
 @functools.partial(jax.jit, static_argnames=("env_static", "inner_steps"))
 def _eval_pg_program(agent_params, env_arrays, qtab, vtab, lr, seed, *, env_static, inner_steps):
   env = _join_static(env_arrays, env_static)

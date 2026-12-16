@@ -1024,3 +1024,27 @@ Both entry points now enable the persistent cache unless `ND_COMPILE_CACHE=0` is
 Quality fingerprints are identical across all three. `t4_confirm baseline --quick` on CPU: PASS.
 
 The sweep estimates perf_ab on CPU at about 2x (6 children) and on the T4 at 1.4–1.6x, where 12 of 18 children become warm.
+
+## 50. `fval_v4.py` (the post-wave held-out validation every `*_chain.sh` runs) as 3 mapped programs; bitwise
+Found by the eval-tooling sweep. The old script did a lot of separate work:
+- 18 unbatched `eval_discovered` calls for the std cells, where each K150 run is a prefix of its K300 run;
+- 9 hidim calls;
+- 2 eager `run_catch` scans that re-trace per seed;
+- every program dispatched serially.
+
+`ND_FVALV4_FUSE=1` (the new default; `0` = legacy) uses three programs instead:
+- **std:** one program, `evaluate.eval_discovered_mapped`, which is `lax.map` over the unbatched `_eval_discovered_program` with per-run agents and `reward_noise` as data. It covers all 9 (kind, seed) runs at K300 with `extra_validation=(149,)`; K150 is read from row 149.
+- **hidim:** the same program over its 9 runs at K150. It falls back to one program per static set if the families' static fields differ.
+- **Catch:** `run_catch_many` (§40).
+
+On CPU the three run from threads (`ND_FVALV4_WORKERS`, default 3; 1 on GPU).
+
+**Verification (CPU, v10, 1024 slots).** Every printed line is identical, and so is every JSON field (the means are full-precision floats over 3 seeds) across std K150/K300, hidim and Catch. The sweep's verifier had already checked the per-run curves with `np.array_equal`, 9/9 runs: row 149 equals the K150 final.
+
+| | cold-ish | warm cache |
+|---|---|---|
+| legacy | 75.5 s | 75.0 s |
+| fused | 52.1 s | **44.6 s** |
+| speedup | 1.45x | **1.68x** |
+
+T4 estimate: about 1.5–2x. Update-steps drop by a third, there are 3 programs instead of about 11, and Catch is jitted. §45 measured 2.7x on the T4 for the analogous `final_validation` change.
