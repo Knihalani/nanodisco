@@ -18,8 +18,8 @@ Discrete FLOPs/transition -16% (1.419M -> 1.191M).
 These CPU-side numbers were not re-run as a base-vs-branch A/B on a GPU (`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` does that). The T4 measurements that do exist are in the next paragraph and §44–§61.
 
 **On the T4 (Devin, §44–§61).** The hand-written tensor-core retrieval kernels (`ND_RETR_FUSED=dual`, `nanodisco/fused_retrieval_cuda.py`; mma.sync, online softmax in registers, NVRTC) are opt-in.
-- **Discovery generation:** 20.0 → 11.5 s/gen in fp32 with the split precision mode (**1.74x**; pop 24: 51.7 → 30.4, **1.70x**). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
-- **The read itself:** dual read 3.8–4.4x faster than XLA at fp32 split precision (error about 2e-5), 5.3–6.0x at fp16.
+- **Discovery generation:** 20.0 → 10.4 s/gen in fp32 with the split precision mode at the §61 kernel defaults (**1.93x**; 11.5 s/gen, 1.74x, before them; pop 24: 51.7 → 30.4, **1.70x**, at the older defaults). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
+- **The read itself:** dual read 4.0–4.7x faster than XLA at fp32 split precision (error about 2e-5), 5.5–6.8x at fp16 (§61 defaults).
 - Neutral at the small `perf_gate` shape.
 - Remaining device time (§60): the dual kernel 23%, fp32 dense-layer GEMMs 36%, small fusions 39%.
 - Turning it on by default for sm7x is an owner decision.
@@ -1340,7 +1340,7 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
 - `batch_val_evals`: one pass neutral, one 1.11x (t4_confirm: 1.04x). It changes the selection path's rounding, so it stays an owner decision.
 - cublasLt and while-loop double buffering lose. XLA already emits `cublas-lt-matmul` for these GEMMs (job 8 HLO).
 
-*The e2e read shapes* (job 16, from the job 8 HLO): every fused read in discovery is **B=1152 (`jit_popfitness`) or B=144 (`jit_fitness`), Q=32, M=1024, K=V=64**, not the probe's Q=80. Q=32 means 2 warps per block. A popfitness dual read moves B·M·(K+V)·4 B ≈ 604 MB of fp32 K/V. At the measured ≈2 ms per call that is about 290 GB/s, roughly 90% of the T4's DRAM peak. **The fp32 dual read in discovery is at the bandwidth roofline**, so occupancy and kernel tuning cannot speed it up further. Only fewer bytes would, either fp16 storage (§58: 1.13x more e2e, with the §57 caveats) or fewer reads.
+*The e2e read shapes* (job 16, from the job 8 HLO): every fused read in discovery is **B=1152 (`jit_popfitness`) or B=144 (`jit_fitness`), Q=32, M=1024, K=V=64**, not the probe's Q=80. Q=32 means 2 warps per block. A popfitness dual read moves B·M·(K+V)·4 B ≈ 604 MB of fp32 K/V. The job 8 profile's kernel time averages 1.75 ms per call over a mix of B=1152 and B=144 calls, which implies roughly 2 ms per B=1152 call, about 290 GB/s or roughly 90% of the T4's DRAM peak. **On that estimate the fp32 dual read in discovery is near the bandwidth roofline.** Occupancy and kernel tuning have little left to give there; fewer bytes would, either fp16 storage (§58: 1.13x more e2e, with the §57 caveats) or fewer reads. (The probe's FUSED ms times the whole `fused_dual_read` call, 3.64 ms at Q=32 in job 18, not the kernel alone.)
 
 *Fused probe at a7f8b8a, Q=80 (job 17), ms (x XLA), max err:*
 
@@ -1353,3 +1353,16 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
 
 - With prefetch off and LDSM+SACC, ncu shows **no local-memory spill** in the split dual (was 2.1M requests). Occupancy is register-limited at 31%.
 - **New defaults (61844ff):** LDSM on wherever it applies; SACC on for split. At 5 warps/block: MINB3 for split single and for fp16 (prefetch off). Split dual keeps MINB2. With fewer warps (discovery's Q=32) only LDSM/SACC change. Job 18 checks the shipped defaults at Q=80 and Q=32, plus e2e and quality.
+
+**Job 18: the new defaults on the T4 (head 61844ff).**
+- Probe, shipped defaults (whole-call ms, x XLA):
+
+  | | Q=80 single | Q=80 dual | Q=32 single | Q=32 dual |
+  |---|---|---|---|---|
+  | fp32 split | 3.31 (4.94x) | 7.98 (4.04x) | 2.58 (2.67x) | **3.64 (4.01x), fastest** |
+  | fp16 | 2.63 (5.19x) | **4.38 (6.78x), fastest** | 2.47 (3.35x) | **3.26 (5.52x), fastest** |
+
+  The defaults are the fastest config at the discovery shape (Q=32) for both precisions. At Q=80 they are within run-to-run noise of the best (fp32 dual: 6.94 for MINB2+DBUF in this run, while LDSM+SACC measured 7.02 in job 17). Errors are as in job 17 (split 1.75e-5 at Q=80, 2.3e-5 at Q=32; fp16 3.9e-4–5.2e-4).
+- **Discovery, pop 8, fused split read: 10.36 s/gen** (job 15 base at 6fd122a: 11.17–11.26). Against the 20.01 s/gen fp32 XLA baseline (§58) that is **1.93x** (was 1.74x). Hist −0.8284 −0.7826 −0.7606 −0.8238: SACC changes rounding, and the values stay in the §58 band.
+- GRU unroll 8 at these defaults: 10.59 s/gen, so job 15's 1.05x **did not reproduce**. `ND_GRU_FWD_UNROLL`/`ND_GRU_BWD_UNROLL` stay opt-in at 1.
+- `perf_gate --quality-only` with `ND_RETR_FUSED=dual ND_RETR_WMMA_SPLIT=1`: **PASS quality=ok**.
