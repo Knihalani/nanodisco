@@ -1,0 +1,47 @@
+gpu_device_info {
+  threads_per_block_limit: 1024
+  threads_per_warp: 32
+  shared_memory_per_block: 49152
+  shared_memory_per_core: 65536
+  threads_per_core_limit: 1024
+  core_count: 40
+  fpus_per_core: 64
+  block_dim_limit_x: 2147483647
+  block_dim_limit_y: 65535
+  block_dim_limit_z: 65535
+  memory_bandwidth: 320064000000
+  l2_cache_size: 4194304
+  clock_rate_ghz: 1.59
+  device_memory_size: 15843721216
+  shared_memory_per_block_optin: 65536
+  cuda_compute_capability {
+    major: 7
+    minor: 5
+    feature_extension: NONE
+  }
+  registers_per_core_limit: 65536
+  registers_per_block_limit: 65536
+  thread_dim_limit_x: 1024
+  thread_dim_limit_y: 1024
+  thread_dim_limit_z: 64
+  device_vendor: "NVIDIA Corporation"
+  platform_version: "Compute Capability 7.5"
+  model_str: "sm_7.5 with 15843721216B RAM, 40 cores, 1590000KHz clock, 5001000KHz mem clock, 4194304B L2$"
+  device_address_bits: 64
+  pcie_bandwidth: 17179869184
+  ecc_enabled: false
+  name: "Tesla T4"
+  mem_clock_ghz: 5.001
+  max_blocks_per_multiprocessor: 16
+  driver_version: "13.0.0"
+  runtime_version: "12.8.0"
+  compile_time_toolkit_version: "12.8.0"
+  dnn_version: "9.10.0"
+  cub_version: "3.1.2"
+  device_interconnect_info {
+    active_links: 0
+  }
+  collective_memory_granularity: 2097152
+}
+platform_name: "CUDA"
+device_description_str: "Tesla T4"

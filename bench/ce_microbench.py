@@ -27,7 +27,12 @@ Built-ins: off | disc (discovery: WARM=1 SWEEPS=2) | lead_only (disc with SWEEPS
 only) | deploy (WARM=0 SWEEPS=20) | fast_disc | fast_deploy (same with FAST=1) | bits_disc | bits_lead_only |
 bits_deploy (same with LEAD_BITS=1: rule_episodic._ce_lead_bits, the bitmask leader clustering) |
 bitsfast_disc | bitsfast_deploy (LEAD_BITS=1 with FAST=1: bitmask leader + FAST's folded VI normalisation) |
-stats_disc | stats_disc_scan | stats_deploy | fast_stats_disc | fast_stats_deploy (ND_CE_STATS=1 forms).
+stats_disc | stats_disc_scan | stats_deploy | fast_stats_disc | fast_stats_deploy (ND_CE_STATS=1 forms) | carry_disc | carry_deploy
+(same with CARRY=1: in-place centroid write in the lead scan, values bitwise identical).
+
+--aot-gpu bench/t4_target_config.txtpb compiles every variant deviceless for that GPU (Tesla T4 config)
+and reports the GPU compiled-HLO anatomy instead of CPU timings; it needs the jax_cuda12_plugin and
+jax_cuda12_pjrt wheels matching jax on PYTHONPATH (no GPU, run with JAX_PLATFORMS=cpu).
 
 Outputs per (group, variant): s/window (median of reps, W windows per call, compile excluded), and with
 --hlo 1 the compiled-HLO anatomy: every while loop (trip count, nesting, carried leaf shapes, kernels per
@@ -73,6 +78,8 @@ BUILTIN = {
     "stats_deploy": {"FAST": "0", "WARM": "0", "SWEEPS": "20", "STATS": "1"},
     "fast_stats_disc": {"FAST": "1", "WARM": "1", "SWEEPS": "2", "STATS": "1"},
     "fast_stats_deploy": {"FAST": "1", "WARM": "0", "SWEEPS": "20", "STATS": "1"},
+    "carry_disc": {"FAST": "0", "WARM": "1", "SWEEPS": "2", "CARRY": "1"},
+    "carry_deploy": {"FAST": "0", "WARM": "0", "SWEEPS": "20", "CARRY": "1"},
 }
 
 
@@ -412,6 +419,10 @@ def main():
   ap_.add_argument("--bw-gbs", type=float, default=300.0, help="device bandwidth for est_ms_per_window (T4 ~300)")
   ap_.add_argument("--launch-us", type=float, default=5.0, help="per-kernel launch cost for est_ms_per_window")
   ap_.add_argument("--out", default="reports/ce_microbench.jsonl")
+  ap_.add_argument("--aot-gpu", default="",
+                  help="GpuTargetConfigProto text file (e.g. bench/t4_target_config.txtpb): compile deviceless for that "
+                       "GPU and report its HLO anatomy instead of running (needs the jax_cuda12 plugin importable; "
+                       "no GPU needed; --compare is skipped)")
   a = ap_.parse_args()
 
   import jax
@@ -423,6 +434,14 @@ def main():
   re_mod.KEY_EMA = True; re_mod.ITER_READS = 1; re_mod.CONTRAST_DIR = True  # as gpu_width.py (no CE effect)
   G = {g["name"]: g for g in list(GROUP_CONFIGS) + list(HIGHDIM_GROUPS)}
   dev = str(jax.devices()[0])
+  aot_sh, aot_dev = None, None
+  if a.aot_gpu:
+    from jax.experimental import topologies
+    topo = topologies.get_topology_desc(platform="cuda", topology_name="", topology="1x1x1",
+                                        target_config=open(a.aot_gpu).read())
+    aot_sh = jax.sharding.SingleDeviceSharding(topo.devices[0])
+    aot_dev = "aot:" + str(topo.devices[0].device_kind)
+    a.compare = 0
   print("device", dev, "jax", jax.__version__, "CE_SLOTS", re_mod.CE_SLOTS, "CE_THETA", re_mod.CE_THETA,
         "CE_ALPHA", re_mod.CE_ALPHA, flush=True)
   variants = [parse_variant(v) for v in a.variants.split(",") if v]
@@ -457,16 +476,23 @@ def main():
         sweeps = re_mod.CE_SWEEPS
         fn = build(re_mod, g, agent_p, ce_on, a.pop, a.scen, a.batch, W, cond=bool(a.cond))
         t0 = time.time()
-        lowered = fn.lower(*dev_in)
+        if aot_sh is not None:  # deviceless GPU compile: HLO anatomy only, nothing runs
+          lowered = fn.trace(*[jax.ShapeDtypeStruct(x.shape, x.dtype, sharding=aot_sh) for x in dev_in]).lower(
+              lowering_platforms=("cuda",))
+        else:
+          lowered = fn.lower(*dev_in)
         comp = lowered.compile()
         t_compile = time.time() - t0
-        out = comp(*dev_in); jax.block_until_ready(out)
         ts = []
-        for _ in range(a.reps):
-          t0 = time.time(); out = comp(*dev_in); jax.block_until_ready(out); ts.append(time.time() - t0)
-        rec = {"device": dev, "group": gname, "variant": vname, "flags": flags, "windows": W, "shapes": shapes,
+        if aot_sh is None:
+          out = comp(*dev_in); jax.block_until_ready(out)
+          for _ in range(a.reps):
+            t0 = time.time(); out = comp(*dev_in); jax.block_until_ready(out); ts.append(time.time() - t0)
+        else:
+          out = None
+        rec = {"device": aot_dev or dev, "group": gname, "variant": vname, "flags": flags, "windows": W, "shapes": shapes,
                "compile_s": round(t_compile, 2), "s_per_call": [round(x, 4) for x in ts],
-               "ms_per_window": round(1e3 * statistics.median(ts) / W, 3)}
+               "ms_per_window": round(1e3 * statistics.median(ts) / W, 3) if ts else None}
         if a.hlo:
           txt = comp.as_text()
           if a.dump:

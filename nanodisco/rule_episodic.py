@@ -182,6 +182,13 @@ CE_LEAD_UNROLL = int(_os.environ.get("ND_CE_LEAD_UNROLL", "64"))  # unroll facto
 #    leaf bitwise equal; Q differs by float rounding of the backup only (rounding class).  The
 #    ce_tot leaf exists only when the flag is on (and is used only when the memory carries it).
 CE_STATS = _os.environ.get("ND_CE_STATS", "0") == "1"
+#  CE_CARRY (opt-in, ND_CE_CARRY=1; values bitwise identical to the default planner): the default
+#    leader-clustering scan writes a newly opened centroid into its carried (B,C,F) table with an
+#    in-place scatter of the B new rows (out-of-range slot = no write) instead of
+#    where(new & slot == used, x, cent), which reads and rewrites the whole table every step.
+#    Same values written, same similarities, same cids.  It only changes the default (non-FAST,
+#    key-descriptor) lead scan; the FAST lead already carries no centroid table.
+CE_CARRY = _os.environ.get("ND_CE_CARRY", "0") == "1"
 # Learned trust gate on the planner (opt-in through the rule itself: active only when the rule
 # has a "ce_gate" leaf, shape (CE_GATE_DIM,)).  The fixed alpha applies the planner everywhere;
 # measured failure modes are state-dependent (slot saturation on pixel envs, R35/R36; the early
@@ -323,7 +330,11 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
       best, bs = jnp.argmax(sim, -1), jnp.max(sim, -1)
       new = (bs < theta) & (used < c)
       cid = jnp.where(new, used, best).astype(jnp.int32)
-      cent = jnp.where(new[:, None, None] & (slot_ids[None, :, None] == used[:, None, None]), x[:, None, :], cent)
+      if CE_CARRY:
+        # in place: row `used` of each lane that opens a slot; slot c (out of range) drops the write
+        cent = cent.at[jnp.arange(batch), jnp.where(new, used, c)].set(x, mode="drop")
+      else:
+        cent = jnp.where(new[:, None, None] & (slot_ids[None, :, None] == used[:, None, None]), x[:, None, :], cent)
       used = used + new.astype(jnp.int32)
       t_next = jnp.where(term, 0, t + 1)
       return (cent, used, t_next), (cid, t)
