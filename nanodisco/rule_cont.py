@@ -17,7 +17,8 @@ import jax.numpy as jnp
 
 from .core import dense, categorical_kl, sign_log
 from .rule_episodic import (init_params, initial_memory, reverse_linear_memory,
-                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32)
+                            inner_lr_multiplier, TOPK, ACCUM_WRITE, ITER_READS, KEY_EMA, attend_fp32,
+                            _attend_fused)
 
 
 def attend_bm(qb4, keys, vals, logmass, temp, read):
@@ -27,11 +28,15 @@ def attend_bm(qb4, keys, vals, logmass, temp, read):
   Returns (val, conf, val_score) in (T,B,A,...) layout."""
   b, t, a, k = qb4.shape
   qb = qb4.reshape(b, t * a, k)
-  sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
-  scores = temp * sim + logmass[:, None, :]
-  attn = jax.nn.softmax(scores, axis=-1)
-  val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
-  conf = jnp.max(attn, axis=-1)
+  fused = _attend_fused(qb, keys, vals, logmass, temp)  # ND_RETR_FUSED (opt-in), else None
+  if fused is not None:
+    val, conf = fused
+  else:
+    sim = jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32))
+    scores = temp * sim + logmass[:, None, :]
+    attn = jax.nn.softmax(scores, axis=-1)
+    val = jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32))
+    conf = jnp.max(attn, axis=-1)
   vs = dense(val, read)[..., 0]
   tr = lambda x: jnp.swapaxes(x.reshape((b, t, a) + x.shape[2:]), 0, 1)
   return tr(val), tr(conf)[..., None], tr(vs)

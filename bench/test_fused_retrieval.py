@@ -60,7 +60,37 @@ def main():
             for r, g in zip(ref, got) for n in r)
     assert w < 2e-2, (mode, w)
     print("OK half", mode, "max abs diff", w)
+  check_attend()
   print("FUSED RETRIEVAL TEST PASS")
+
+
+def check_attend():
+  """attend_fp32 / rule_cont.attend_bm through the fused single read (values, conf = inv_z,
+  and gradients through the custom_jvp, which differentiates the XLA reference)."""
+  import nanodisco.rule_cont as rc
+  k = jax.random.split(jax.random.PRNGKey(3), 6)
+  t, b, a, kd, m, v = 3, 2, 5, 16, 64, 16
+  q = jax.random.normal(k[0], (t, b, a, kd))
+  keys = jax.random.normal(k[1], (b, m, kd))
+  vals = jax.random.normal(k[2], (b, m, v))
+  lm = jax.random.normal(k[3], (b, m))
+  temp = jnp.float32(1.7)
+  read = {"w": jax.random.normal(k[4], (v, 1)), "b": jnp.zeros((1,))}
+  loss = lambda *x: jnp.sum(re_.attend_fp32(*x)[0] ** 2) + jnp.sum(re_.attend_fp32(*x)[1])
+  for name, val in (("RETR_DTYPE", "fp32"), ("RETR_NATIVE", False), ("SLOT_DTYPE", "fp32"), ("SLOT_NATIVE", False)):
+    setattr(re_, name, val)  # undo the half-precision runs above
+  out = {}
+  for mode in ("0", "interpret"):
+    re_.RETR_FUSED = mode
+    out[mode] = (jax.jit(lambda *x: re_.attend_fp32(*x))(q, keys, vals, lm, temp),
+                 jax.jit(lambda *x: rc.attend_bm(*x))(jnp.swapaxes(q, 0, 1), keys, vals, lm, temp, read),
+                 jax.jit(jax.grad(loss, argnums=(0, 1, 2, 3, 4)))(q, keys, vals, lm, temp))
+  re_.RETR_FUSED = "0"
+  for i, name in enumerate(("attend_fp32", "attend_bm", "grad")):
+    for r, g in zip(out["0"][i], out["interpret"][i]):
+      rel = float(jnp.max(jnp.abs(r - g)) / (jnp.max(jnp.abs(r)) + 1e-6))
+      assert rel < 2e-5, (name, rel)
+    print("OK", name, "fused (interpret) vs XLA")
 
 
 if __name__ == "__main__":

@@ -168,7 +168,7 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   for (int e = tid; e < 256; e += NT) rowid[e >> 4][e & 15] = (float)(e >> 4);
 
   wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> qf[KD / 16];
-  const __half* qw = q + ((size_t)b * QP + w * 16) * QLD;
+  const __half* qw = q + (((size_t)b * gridDim.y + blockIdx.y) * QP + w * 16) * QLD;
 #pragma unroll
   for (int kk = 0; kk < KD / 16; ++kk) wmma::load_matrix_sync(qf[kk], qw + kk * 16, QLD);
 #if SPLIT
@@ -422,14 +422,14 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   if ((lane & 1) == 0) alpha_o[w][r] = inv_o;
 #endif
   __syncwarp();
-  float* oow = oo + ((size_t)b * QP + w * 16) * VD;
+  float* oow = oo + (((size_t)b * gridDim.y + blockIdx.y) * QP + w * 16) * VD;
 #pragma unroll
   for (int t = 0; t < VD / 16; ++t) {
 #pragma unroll
     for (int i = 0; i < Oo[t].num_elements; ++i) Oo[t].x[i] *= alpha_o[w][(int)rowf.x[i]];
     wmma::store_matrix_sync(oow + t * 16, Oo[t], VD, wmma::mem_row_major);
   }
-  const size_t row = (size_t)b * QP + w * 16 + r;
+  const size_t row = ((size_t)b * gridDim.y + blockIdx.y) * QP + w * 16 + r;
   if ((lane & 1) == 0) {
     izo[row] = inv_o;
 #if DUAL
@@ -441,7 +441,7 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
 #endif
   }
 #if DUAL
-  float* anw = an_out + ((size_t)b * QP + w * 16) * VD;
+  float* anw = an_out + (((size_t)b * gridDim.y + blockIdx.y) * QP + w * 16) * VD;
 #pragma unroll
   for (int t = 0; t < VD / 16; ++t) {
 #if SPLIT
@@ -570,7 +570,7 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
   u32 qla[KD / 8][2];
 #endif
   {
-    const __half* qw = q + ((size_t)b * QP + w * 16) * QLD;
+    const __half* qw = q + (((size_t)b * gridDim.y + blockIdx.y) * QP + w * 16) * QLD;
 #pragma unroll
     for (int d = 0; d < KD / 8; ++d) {
       qa[d][0] = *reinterpret_cast<const u32*>(qw + (size_t)g * QLD + 8 * d + 2 * tg);
@@ -796,7 +796,7 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 #else
   const float so0 = io0, so1 = io1;
 #endif
-  const size_t r0 = (size_t)b * QP + w * 16 + g, r1 = r0 + 8;
+  const size_t r0 = ((size_t)b * gridDim.y + blockIdx.y) * QP + w * 16 + g, r1 = r0 + 8;
 #pragma unroll
   for (int t = 0; t < VD / 8; ++t) {
     *reinterpret_cast<float2*>(oo + r0 * VD + 8 * t + 2 * tg) = make_float2(ao[t][0] * so0, ao[t][1] * so0);
@@ -953,7 +953,7 @@ def _lowering(ctx, *args, cfg):
                     cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
-  call = gt.TritonKernelCall(kernel, b, 1, 1, params)
+  call = gt.TritonKernelCall(kernel, b, cfg.get("tiles", 1), 1, params)
   proto = call.to_proto("nd_wmma_retrieval", b"")
   rule = jax.ffi.ffi_lowering("triton_kernel_call_ffi", api_version=4)
   return rule(ctx, *args, opaque=zlib.compress(proto))
@@ -982,12 +982,15 @@ def _arch():
 
 def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   """q (B,Q,K) any float; keys (B,M,K), vals (B,M,V) fp32 or fp16; K, V multiples of 16;
-  M % bmc == 0.  Returns (oo (B,Q,V), izo (B,Q), mn, ln, an, mx) with Q padded to 16*nw
+  M % bmc == 0.  Returns (oo (B,Q,V), izo (B,Q), mn, ln, an, mx) with Q padded to tiles*16*nw
   (callers slice); mn/ln/an only meaningful when lm_new is given, mx when live is."""
   b, nq, kd = q.shape
   m, vd = keys.shape[1], vals.shape[-1]
-  nw = -(-nq // 16)
-  qp = 16 * nw
+  # Query rows per block: 16 * nw (one warp per 16).  Larger Q is tiled over gridDim.y
+  # (each tile re-reads the instance's K/V); the outputs are (B, tiles * qp, ...).
+  nw = min(-(-nq // 16), int(os.environ.get("ND_RETR_WMMA_MAXW", "5")))
+  tiles = -(-nq // (16 * nw))
+  qp = 16 * nw * tiles
   if split:  # fp32 operands as fp16 hi+lo pairs (near-fp32 accuracy on tensor cores)
     # hi = q with the low 13 mantissa bits cleared (exact in fp16), lo = q - hi.  Not written
     # as q - f32(f16(q)): XLA's GPU pipeline folds that convert round trip to 0 under
@@ -1012,7 +1015,7 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   lmn = lm_new.astype(jnp.float32) if dual else lmo
   lv = live.astype(jnp.float32) if maxsim else lmo
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
-         ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)),
+         ("tin", tin), ("arch", _arch()), ("qp", qp), ("tiles", tiles), ("split", bool(split)),
          ("vec4", os.environ.get("ND_RETR_WMMA_VEC4", "1") == "1"),
          # T4 (job 7, B=1152 Q=80 M=1024): the mma kernel wins every kind (dual 4.92 ms vs
          # wmma 5.78 ms vs XLA 29.7 ms; single 2.65 vs 2.84 vs 13.7 ms), with prefetch on at BMC16.

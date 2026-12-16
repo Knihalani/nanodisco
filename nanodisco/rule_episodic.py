@@ -8,6 +8,8 @@ checkpoints; this module only defines the search-space architecture.
 """
 from __future__ import annotations
 
+import functools
+
 import jax
 import jax.numpy as jnp
 
@@ -473,6 +475,34 @@ def apply_artifact_arch(art):
   return cd, ds
 
 
+def _attend_ref(qb, keys, vals, logmass):
+  """XLA single read for a temp-scaled batch-major query: (val (B,Q,V), conf (B,Q))."""
+  attn = jax.nn.softmax(jnp.einsum("bqk,bmk->bqm", qb, keys.astype(jnp.float32)) + logmass[:, None, :], axis=-1)
+  return jnp.einsum("bqm,bmv->bqv", attn, vals.astype(jnp.float32)), jnp.max(attn, axis=-1)
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(4, 5))
+def _attend_fused_core(qb, keys, vals, logmass, half, interp):
+  from nanodisco.fused_retrieval import fused_softmax_read
+  outs, inv_z = fused_softmax_read(qb, keys, logmass, (vals,), half=half, interpret=interp)
+  return outs[0], inv_z[..., 0]  # max(softmax) = exp(0) / sum = inv_z
+
+
+@_attend_fused_core.defjvp
+def _attend_fused_core_jvp(half, interp, primals, tangents):
+  # differentiate the XLA reference (the custom kernel has no derivative rule)
+  return jax.jvp(_attend_ref, primals, tangents)
+
+
+def _attend_fused(qb, keys, vals, logmass, temp):
+  """ND_RETR_FUSED single read for attend_fp32 / rule_cont.attend_bm, or None when off.
+  Returns (val (B,Q,V), conf (B,Q)); temp (a scalar) is folded into the query."""
+  fz = _fused_mode()
+  if not fz[0] or jnp.ndim(temp) != 0:
+    return None
+  return _attend_fused_core(qb * temp, keys, vals, logmass.astype(jnp.float32), fz[1], fz[2])
+
+
 def attend_fp32(query, keys, vals, logmass, temp):
   """Exact softmax retrieval in batch-major layout.
 
@@ -483,6 +513,12 @@ def attend_fp32(query, keys, vals, logmass, temp):
   """
   t, b, a, k = query.shape
   qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(b, t * a, k)
+  fused = _attend_fused(qb, keys, vals, logmass, temp)
+  if fused is not None:
+    val, conf = fused
+    val = jnp.transpose(val.reshape(b, t, a, -1), (1, 0, 2, 3))
+    conf = jnp.transpose(conf.reshape(b, t, a, 1), (1, 0, 2, 3))
+    return val, conf
   if RETR_DTYPE != "fp32":
     sim = _lowp_einsum("bqk,bmk->bqm", qb, keys)
   else:
