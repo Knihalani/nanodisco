@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(_ROOT, "bench"))
 import pickle
 
 import numpy as np
+import jax
 import jax.numpy as jnp
 
 from nanodisco import rule_episodic as RE
@@ -41,7 +42,10 @@ base = curve(rule)
 zero = curve(rule | {"ce_gate": jnp.zeros((RE.CE_GATE_DIM,), jnp.float32)})
 d0 = float(np.nanmax(np.abs(base - zero)))
 print("zero gate vs ungated: max |diff|", d0, flush=True)
-assert d0 == 0.0, d0
+# CPU: bitwise identical.  GPU: XLA fuses the extra (x * 1.0) differently, so
+# the result is identical only up to fp32 rounding (5.96e-8 seen on a T4).
+_tol = 0.0 if jax.default_backend() == "cpu" else 1e-6
+assert d0 <= _tol, (d0, _tol)
 w = jnp.asarray([-2.0, 0.0, 0.0, 0.0, 0.0], jnp.float32)   # factor 2*sigmoid(-2) = 0.24 everywhere
 low = curve(rule | {"ce_gate": w})
 d1 = float(np.nanmax(np.abs(base - low)))

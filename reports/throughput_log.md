@@ -1437,3 +1437,54 @@ It prints the checkpoint the next wave may start from. `fval_v4`/`fval_chain` ar
 | GRU backward scan (20 trips × 7 ops) | ≈140 | 18% |
 
 The T4 region profile (Devin job 21) decides which to fuse.
+
+## 63. T4 job 21: fused-read auto default, region profile, scoreboard on GPU (head 91d703d)
+
+**Fused dual read, auto default** (ca99639). `gpu_width --pops 8 --bve 0`, interleaved, s/gen:
+
+| run | `ND_RETR_FUSED=0` | unset (auto) |
+|---|---|---|
+| 1 | 20.212 | 10.796 |
+| 2 | 20.20 | 10.994 |
+
+- About **1.85x** at pop 8. Hists are identical within each mode.
+- Auto turns on only for the discrete rule on cc 7.x GPUs. rule_cont call sites are unchanged.
+
+**Region profile** (pop 8, auto fused, 2 gens).
+- busy 18.28 s; mean kernel 15.4 µs.
+- Device-time categories: fusion 40%, GEMM 37.5%, other 21%.
+- Utilisation reads 0.198 because the `--hlo` recompile gaps (≥100 ms bucket, 67.8 s) are included. Sub-10 µs gaps total 3.1 s over 1.16M launches.
+
+| region (by loop nesting) | share of device time | mean kernel |
+|---|---|---|
+| popfitness: update scan body (top level) | 20.8% | 51.7 µs |
+| popfitness: fused dual read | 17.7% | 2.13 ms/call |
+| popfitness: validation `cond` branch | 11.1% | 49.3 µs |
+| popfitness: rollout loop body | 5.9% | 9.4 µs |
+| fitness: update scan body | 5.5% | |
+| fitness: rollout loop body | 4.3% | 3.8 µs |
+| fitness: fused dual read | 3.7% | |
+| popfitness: GRU backward scan | 3.1% | |
+| popfitness: transpose(jvp) | 3.1% | |
+| fitness: validation `cond` branch | 3.0% | |
+
+What this shows:
+- At discovery width the kernels are large: the update body averages 52 µs.
+- The rollout and GRU-backward loops together take under 15% of device time. Fusing those loops (the "fused GRU kernel" idea) can win at most that share, so it is not the lever on a T4.
+- The levers are the fp32 SIMT GEMMs (37.5%) and the validation branch (14% combined).
+- Next A/B: split-fp16 dense (`ND_DENSE_SPLIT=1`, 4349071; CPU rel. error 8.3e-7).
+
+**Scoreboard on the T4.**
+- Setup: v10 vs v11exp, CE on, 7 groups × 6 families × 4 reps, K150, 168 paired units.
+- Time: 160 s compute, 2m42s wall.
+
+| metric | result | verdict |
+|---|---|---|
+| auc | +1.36% [+0.38, +2.30], wins/losses 96/72 | WIN |
+| final | +0.70% [−3.06, +4.49] | REGRESSION-IN-GROUP |
+| late | +0.73% [−2.31, +3.79] | NULL |
+
+**test_ce_gate on GPU.**
+- The zero gate differs from the ungated planner by 5.96e-8 on the T4. XLA fuses the extra ×1.0 differently.
+- The test is still exact (0.0) on CPU. On GPU it allows ≤1e-6.
+- Consequence: on GPU, scoreboard comparisons that zero-pad an ungated rule are identical only up to rounding.
