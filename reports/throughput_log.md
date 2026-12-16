@@ -1157,3 +1157,34 @@ A fused kernel keeps the scores on chip. It streams the slot table once per memo
 - So the hand-written tensor-core kernel compiled, launched and matched on the first T4 run.
 - BMC=16 was faster in both runs: smaller chunks fit more resident blocks. `ND_RETR_WMMA_BMC` now defaults to 16.
 - The Triton backend failed in this run with a TypeError: jax-triton 0.5 renamed `out_shape` to `out_type`. Fixed in the next commit; re-measure pending.
+
+## 57. T4 jobs 6–7: fused-backend shoot-out, the split-precision bug, and the half flags at the gate shape
+**Probe at B=1152, Q=80, M=1024, K=V=64 (job 7, head 14e6ba3).** Each speedup is against XLA at the same precision on the same T4.
+
+| backend / cfg | single | proj28 | dual (incl. novelty max) |
+|---|---|---|---|
+| triton fp32 (best of 3 tcfgs) | 22.3 ms, 0.77x | 20.5 ms, 0.79x | 39.1 ms, 0.84x |
+| triton fp16 (best of 3) | 35.1 ms, 0.39x | 21.7 ms, 0.56x | 71.0 ms, 0.42x |
+| **wmma fp16, BMC16, prefetch off** | 3.67 ms, 3.7x | 4.32 ms, 2.8x | **5.77 ms, 5.15x** |
+| **wmma fp16, BMC16, prefetch on** | **2.97 ms, 4.6x** | 3.86 ms, 3.2x | 7.63 ms, 3.9x |
+| wmma fp16, BMC32, prefetch on | **2.86 ms, 4.8x** | 3.71 ms, 3.3x | 8.02 ms, 3.7x |
+| wmma fp32 split, BMC16, prefetch on | 4.80 ms, 3.6x | 5.22 ms, 3.1x | 10.2 ms, 3.2x |
+
+- **Triton loses everywhere on sm75.** It emits FMA dots here: no MMA below sm80. On sm80+ it would get tensor cores. On the T4 the hand-written tensor-core kernels are the path.
+- **Prefetch helps the single read and hurts the dual one.** The dual kernel's two accumulator sets plus the prefetch registers cost a resident block. The default is now per kind: on for single, off for dual (commit aadbab8).
+- **The fp32 split mode showed fp16-level error.** The read error was 2.9e-3, against about 4e-6 expected.
+  - Cause: XLA's GPU `SimplifyFPConversions` folds `q - f32(f16(q))` to 0 under excess precision, so the Q lo half was all zeros. The same code on CPU keeps it.
+  - Fix (aadbab8): hi is now q with the low 13 mantissa bits cleared through a u32 mask, which is exact in fp16, so there is no convert pair to fold. The K/V/P splits happen inside the kernel and were unaffected. Re-measure queued (job 9).
+  - The split timing is unaffected: the lo MMAs ran, just on zeros.
+- `perf_gate --quality-only` with all half flags plus the fp16 wmma dual read: **PASS quality=ok** (job 6 step 16).
+
+**The half flags at the `perf_gate` shape (job 4 step 10, re-pasted).** Discrete tps over 3 runs each:
+- fp32: 101.4k / 97.7k / 100.0k
+- `ND_RETR_NATIVE`: 74.0k / 76.1k / 78.3k, i.e. **−24%**
+- all half flags: 46.6k / 51.4k / 47.4k, i.e. **−51%**
+
+The half flags are a regression at the gate's small-batch shape. The job 4 step 11 profile (half flags, XLA path) shows why:
+- conversions and transposes dominate: `input_add_reduce_fusion_1` 13.3%, `input_transpose_fusion_2` 8.0%, two reduce fusions 4.7% each, and transposes about 2–3% more;
+- the fp16 cutlass/turing GEMMs total about 19%.
+
+So the half flags must not be enabled on their own. Their only use is as storage for the fused kernels; the fused-path e2e numbers are pending (job 7 step 19, job 8 profile).
