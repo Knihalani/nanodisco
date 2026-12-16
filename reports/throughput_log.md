@@ -1258,3 +1258,24 @@ Discovery width probe (`scen 6, batch 24, inner 150, slots 1024`, groups base16/
 | fused dual + fp16 storage flags | 67.3k / 58.7k / 63.6k | 41.9k / 40.3k / 40.0k | PASS ok |
 
 At the gate's small shape (B=64), the fused fp32 read is neutral and the fp16 storage flags cost about 43% on discrete (§57). The fused kernels pay off at the discovery shape (§58: 1.7x per generation).
+
+## 60. T4 profile of discovery with the fused dual read (Devin job 8; `gpu_profile --hlo 1`, pop 8)
+`gpu_profile --hlo 1` now attributes each top kernel to its HLO op and jax `op_name` (`PROFILE_SRC`). Command buffers are off in the profiler (§47), and `--hlo` disables the compile cache, so the traced span includes recompiles. Device busy time is the number to use: **9.2 s/gen for split fp32** (wall 11.5 s/gen in §58) and **8.0 s/gen for fp16**.
+
+| share of busy time | fp32 split fused | fp16 fused |
+|---|---|---|
+| `nd_retr` (fused dual read; 2432 calls / 2 gens) | **23.1%** (1.75 ms/call) | 13.7% (0.90 ms/call) |
+| GEMMs (all fp32 SIMT `volta_sgemm_*` / magma) | 36.4% | 41.2% |
+| fusions | 39.4% | 43.7% |
+| scatter + copy | 1.1% | 1.4% |
+
+- The XLA retrieval kernels of §47 (`sgemm_128x32_tn` similarity, the exponential-reduce softmax fusions, the readout GEMMs) are gone. Calls by program:
+  - the dual read: 79% in `jit_popfitness`, 18% in `jit_fitness`, 2% in Catch;
+  - the remaining retrieval GEMMs: `bqk,btk->bqt` (written-row similarity) and `bqt,btv->bqv` (`merge_written`), each ≤1%.
+- **The GEMM share is the agent and rule dense layers** (`...i,io->...o`, their `jvp`, and the backprop `transpose(jvp(...))`), spread over many einsums.
+  - `sgemm_64x64_nn` 10.6% (27.5k calls, 71 µs), `128x64_nn` 5.7% (117 µs), `128x32_nn` 3.6%, and many small sliced kernels (6–27 µs).
+  - No single einsum is above about 2% of busy time.
+  - These GEMMs are near the T4's fp32 bandwidth/compute balance (K≈64–100 contractions), so fp16 split GEMMs would gain well under 2x on this share.
+- **Fusions:** largest are the `while/body/concatenate` transposes (`loop_transpose_fusion_*`, about 6% together), a `cond/branch_1_fun/add` family (about 1.5% each), and many 3–8 µs elementwise kernels with 28k–80k calls.
+- About 595k kernels per generation, mean 15.5 µs. Measured wall is 11.5 s/gen against 9.2 s busy, so up to about 2.3 s/gen (20%) is gaps. Job 12 measures them (`PROFILE_GAPS`) and A/Bs XLA command buffers with WHILE/CONDITIONAL.
+- **Next target, by this profile:** the dual-read kernel itself (23% for fp32 split). ptxas sm_75 explains the `MINB=2` gain (§59): 202 registers means 1 block (5 warps) per SM; 168 allows 2.
