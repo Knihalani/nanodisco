@@ -23,13 +23,13 @@ import jax.numpy as jnp
 
 from nanodisco.fused_retrieval import fused_dual_read, fused_softmax_read, merge_written, reference_softmax_read
 
-def _w(impl, bmc, prefetch, split=0, minb=1, fastexp=0, dbuf=0, ldsm=0):
+def _w(impl, bmc, prefetch, split=0, minb=1, fastexp=0, dbuf=0, ldsm=0, sacc=0):
   """wmma-backend config: every knob set explicitly (os.environ persists across configs).
   minb="" leaves the launch bound at run()'s per-kind default."""
   return ({"ND_RETR_WMMA_IMPL": impl, "ND_RETR_WMMA_BMC": str(bmc), "ND_RETR_WMMA_PREFETCH": str(prefetch),
            "ND_RETR_WMMA_SPLIT": str(split), "ND_RETR_WMMA_MINB": str(minb),
            "ND_RETR_WMMA_FASTEXP": str(fastexp), "ND_RETR_WMMA_DBUF": str(dbuf),
-           "ND_RETR_WMMA_LDSM": str(ldsm)}, None)
+           "ND_RETR_WMMA_LDSM": str(ldsm), "ND_RETR_WMMA_SACC": str(sacc)}, None)
 
 
 # backend -> half -> list of (env overrides, triton tcfg)
@@ -43,7 +43,8 @@ CONFIGS = {
     "wmma": {None: [_w("mma", 16, 1, split=1, minb=""), _w("mma", 16, 1, split=1, minb=1),
                     _w("mma", 16, 1, split=1, minb=3), _w("mma", 16, 1, split=1, minb=3, fastexp=1),
                     _w("mma", 16, 1, split=1, minb=2, dbuf=1), _w("mma", 16, 1, split=1, minb="", ldsm=1),
-                    _w("mma", 16, 1, split=1, minb=3, ldsm=1), _w("mma", 16, 1, split=1, minb=2, ldsm=1, dbuf=1)],
+                    _w("mma", 16, 1, split=1, minb=3, ldsm=1), _w("mma", 16, 1, split=1, minb=2, ldsm=1, dbuf=1),
+                    _w("mma", 16, 1, split=1, minb="", ldsm=1, sacc=1), _w("mma", 16, 1, split=1, minb="", sacc=1)],
              "fp16": [_w("mma", 16, 1, ldsm=1), _w("mma", 16, 1, minb=3, ldsm=1), _w("mma", 32, 1, ldsm=1),
                       _w("mma", 16, 1), _w("mma", 16, 1, minb=3), _w("mma", 16, 1, minb=4), _w("mma", 16, 1, fastexp=1),
                       _w("mma", 16, 1, minb=3, fastexp=1), _w("mma", 16, 1, dbuf=1), _w("mma", 16, 1, dbuf=1, fastexp=1),

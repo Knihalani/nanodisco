@@ -520,6 +520,12 @@ CUDA_SRC_MMA = r"""
 #define LDSM 0
 #endif
 #define VSR (VD + 8)
+// SACC (SPLIT only): the hi*lo correction products of S accumulate in their own registers
+// (two dependent MMA chains of KD/8 per tile instead of one of 3*KD/8), added in fp32 at the end
+#ifndef SACC
+#define SACC 0
+#endif
+#define SACC_ (SACC && SPLIT)
 #define NLV ((BMC * VD / 4 + NT - 1) / NT)
 #define KST (KD + 8)
 #define VST (BMC + 8)
@@ -776,9 +782,18 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
 
     // S = Q K^T: tile j covers slots 8j..8j+7; s[j][0..1] row g, s[j][2..3] row g+8, cols 2tg, 2tg+1
     float s[BMC / 8][4];
+#if SACC_
+    float sl[BMC / 8][4];
+#define SLO sl[j]
+#else
+#define SLO s[j]
+#endif
 #pragma unroll
     for (int j = 0; j < BMC / 8; ++j) {
       s[j][0] = s[j][1] = s[j][2] = s[j][3] = 0.0f;
+#if SACC_
+      sl[j][0] = sl[j][1] = sl[j][2] = sl[j][3] = 0.0f;
+#endif
 #if LDSM
       // ldmatrix x4: lanes 8m..8m+7 address rows (slots 8j..8j+7) of the 8x8 block at dims 8(4d4+m)
 #pragma unroll
@@ -794,8 +809,8 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
           const int d = 4 * d4 + m;
           mma16816(s[j], qa[d][0], qa[d][1], kf[m]);
 #if SPLIT
-          mma16816(s[j], qla[d][0], qla[d][1], kf[m]);
-          mma16816(s[j], qa[d][0], qa[d][1], kl[m]);
+          mma16816(SLO, qla[d][0], qla[d][1], kf[m]);
+          mma16816(SLO, qa[d][0], qa[d][1], kl[m]);
 #endif
         }
       }
@@ -805,14 +820,18 @@ extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
         const u32 kf = *reinterpret_cast<const u32*>(Ks + (8 * j + g) * KST + 8 * d + 2 * tg);
         mma16816(s[j], qa[d][0], qa[d][1], kf);
 #if SPLIT
-        mma16816(s[j], qla[d][0], qla[d][1], kf);
+        mma16816(SLO, qla[d][0], qla[d][1], kf);
         const u32 kl = *reinterpret_cast<const u32*>(Ksl + (8 * j + g) * KST + 8 * d + 2 * tg);
-        mma16816(s[j], qa[d][0], qa[d][1], kl);
+        mma16816(SLO, qa[d][0], qa[d][1], kl);
 #endif
       }
 #endif
+#if SACC_
+      s[j][0] += sl[j][0]; s[j][1] += sl[j][1]; s[j][2] += sl[j][2]; s[j][3] += sl[j][3];
+#endif
     }
 
+#undef SLO
     // online softmax in registers
     float co0 = NEG_INF, co1 = NEG_INF;
 #if DUAL
@@ -1050,7 +1069,7 @@ def available():
 
 @functools.lru_cache(maxsize=None)
 def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True,
-                impl="wmma", minb=1, fastexp=False, dbuf=False, ldsm=False):
+                impl="wmma", minb=1, fastexp=False, dbuf=False, ldsm=False, sacc=False):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -1064,7 +1083,7 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
           f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}", f"-DFASTEXP={int(fastexp)}", f"-DDBUF={int(dbuf and prefetch)}",
-          f"-DLDSM={int(ldsm)}"]
+          f"-DLDSM={int(ldsm)}", f"-DSACC={int(sacc)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -1113,7 +1132,8 @@ def _lowering(ctx, *args, cfg):
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
                     cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
                     cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1),
-                    cfg.get("fastexp", False), cfg.get("dbuf", False), cfg.get("ldsm", False))
+                    cfg.get("fastexp", False), cfg.get("dbuf", False), cfg.get("ldsm", False),
+                    cfg.get("sacc", False))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, cfg.get("tiles", 1), 1, params)
@@ -1193,5 +1213,7 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"),
          ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"),
          # ldmatrix fragment loads, V staged row-major (mma impl only)
-         ("ldsm", impl == "mma" and os.environ.get("ND_RETR_WMMA_LDSM", "0") == "1"))
+         ("ldsm", impl == "mma" and os.environ.get("ND_RETR_WMMA_LDSM", "0") == "1"),
+         # split S correction products in separate accumulators (mma impl, split only)
+         ("sacc", impl == "mma" and bool(split) and os.environ.get("ND_RETR_WMMA_SACC", "0") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
