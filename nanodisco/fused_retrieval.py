@@ -32,6 +32,34 @@ except Exception:  # pragma: no cover
   plgpu = None
 
 
+import os as _os
+
+
+def _use_triton(interpret):
+  """Backend for a GPU call: Pallas-Triton needs sm80+ (XLA refuses older GPUs); the
+  jax-triton backend (fused_retrieval_triton) runs on sm75 too.
+  ND_RETR_FUSED_BACKEND = auto (default: triton below sm80 when available) | pallas | triton."""
+  if interpret:
+    return False
+  mode = _os.environ.get("ND_RETR_FUSED_BACKEND", "auto")
+  if mode == "pallas":
+    return False
+  from nanodisco import fused_retrieval_triton as _ft
+  if mode == "triton":
+    return True
+  try:
+    cc = float(getattr(jax.devices()[0], "compute_capability", "8.0"))
+  except Exception:
+    cc = 8.0
+  return _ft.available() and cc < 8.0
+
+
+def _triton_cfg(half, block_m, num_warps, num_stages):
+  """Turing has 48 KiB of static shared memory per block: 32-row fp16 / 16-row fp32 blocks."""
+  bm = int(_os.environ.get("ND_RETR_TRITON_BM", "32" if half else "16"))
+  return bm, int(_os.environ.get("ND_RETR_TRITON_WARPS", num_warps)), int(_os.environ.get("ND_RETR_TRITON_STAGES", "1"))
+
+
 def _next_pow2(n):
   p = 1
   while p < n:
@@ -83,9 +111,9 @@ def supported(q_dim, m, block_m=128):
   return pl is not None and m % min(block_m, m) == 0
 
 
-@functools.partial(jax.jit, static_argnames=("half", "block_m", "num_warps", "num_stages", "interpret"))
+@functools.partial(jax.jit, static_argnames=("half", "block_m", "num_warps", "num_stages", "interpret", "tcfg"))
 def fused_softmax_read(q, keys, logmass, vals, half=None, block_m=128, num_warps=4,
-                       num_stages=2, interpret=False):
+                       num_stages=2, interpret=False, tcfg=None):
   """softmax(q @ keys^T + logmass) @ V for each V in `vals`, and 1/Z.
 
   q: (B,Q,K) (temperature already folded in); keys: (B,M,K); logmass: (B,M);
@@ -110,6 +138,14 @@ def fused_softmax_read(q, keys, logmass, vals, half=None, block_m=128, num_warps
   vals = tuple(jnp.pad(v, ((0, 0), (0, 0), (0, vp - w))) if vp != w else v
                for v, w, vp in zip(vals, vws, vps))
   logmass = logmass.astype(jnp.float32)
+  if _use_triton(interpret):
+    from nanodisco import fused_retrieval_triton as _ft
+    tbm, tnw, tns = tcfg or _triton_cfg(half, block_m, num_warps, num_stages)
+    res, iz = [], None
+    for v, w in zip(vals, vws):
+      o, iz = _ft.single(q, keys, v, logmass, half, tbm, tnw, tns)
+      res.append(o[:, :nq, :w])
+    return res, iz[:, :nq, None]
   kernel = functools.partial(_kernel, n_vals=len(vals), block_m=bm, n_blocks=m // bm, half=hdt)
   in_specs = ([pl.BlockSpec((None, qp, kp), lambda i: (i, 0, 0)),
                pl.BlockSpec((None, m, kp), lambda i: (i, 0, 0)),
@@ -206,9 +242,9 @@ def _dual_kernel(q_ref, k_ref, v_ref, lmo_ref, lmn_ref, *refs, block_m, n_blocks
   an_ref[...] = an
 
 
-@functools.partial(jax.jit, static_argnames=("half", "block_m", "num_warps", "num_stages", "interpret"))
+@functools.partial(jax.jit, static_argnames=("half", "block_m", "num_warps", "num_stages", "interpret", "tcfg"))
 def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None, block_m=128,
-                    num_warps=4, num_stages=2, interpret=False):
+                    num_warps=4, num_stages=2, interpret=False, tcfg=None):
   """Pre-write read + post-write partial softmax state, one pass over the table.
 
   q: (B,Q,K); keys (B,M,K), vals (B,M,V): PRE-write tables; lm_old / lm_new (B,M):
@@ -232,6 +268,12 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None
   lm_old = lm_old.astype(jnp.float32)
   lm_new = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
   maxsim = live is not None
+  if _use_triton(interpret):
+    from nanodisco import fused_retrieval_triton as _ft
+    tbm, tnw, tns = tcfg or _triton_cfg(half, block_m, num_warps, num_stages)
+    oo, izo, mn, ln, an, mx = _ft.dual(q, keys, vals, lm_old, lm_new, live, half, tbm, tnw, tns)
+    res = (oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd]))
+    return res + ((mx[:, :nq],) if maxsim else ())
   kernel = functools.partial(_dual_kernel, block_m=bm, n_blocks=m // bm, half=hdt, maxsim=maxsim)
   row = pl.BlockSpec((None, m), lambda i: (i, 0))
   in_specs = [pl.BlockSpec((None, qp, kp), lambda i: (i, 0, 0)),

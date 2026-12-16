@@ -30,6 +30,12 @@ def bench(fn, *args, reps=20):
   return (time.perf_counter() - t0) / reps * 1e3, out
 
 
+# (pallas block_m, pallas warps, triton (block_m, warps, stages)); on sm75 the triton
+# backend is used (auto) and the triton config applies, on sm80+ the pallas one.
+CONFIGS = {None: [(64, 4, (16, 4, 1)), (128, 4, (16, 8, 1)), (64, 8, (32, 4, 1)), (128, 8, (32, 8, 1))],
+           "fp16": [(64, 4, (32, 4, 1)), (128, 4, (32, 8, 1)), (64, 8, (16, 4, 1)), (128, 8, (64, 8, 1))]}
+
+
 def main():
   ap = argparse.ArgumentParser()
   ap.add_argument("--b", type=int, default=1152)
@@ -37,7 +43,13 @@ def main():
   ap.add_argument("--m", type=int, default=1024)
   ap.add_argument("--reps", type=int, default=20)
   args = ap.parse_args()
-  print("DEVICE", jax.devices()[0].device_kind, jax.default_backend(), flush=True)
+  print("DEVICE", jax.devices()[0].device_kind, jax.default_backend(),
+        getattr(jax.devices()[0], "compute_capability", None), flush=True)
+  try:
+    import jax_triton, triton
+    print("TRITON", triton.__version__, "jax_triton", getattr(jax_triton, "__version__", "?"), flush=True)
+  except Exception as e:
+    print("TRITON missing:", e, flush=True)
   ks = jax.random.split(jax.random.PRNGKey(0), 5)
   b, nq, m = args.b, args.q, args.m
   q = jax.random.normal(ks[0], (b, nq, 64)) * 3.0
@@ -49,13 +61,12 @@ def main():
     for half in (None, "fp16"):
       ref = jax.jit(lambda q, k, l, *v, half=half: reference_softmax_read(q, k, l, v, half))
       ref_ms, (r_out, r_iz) = bench(ref, q, keys, lm, *vals, reps=args.reps)
-      for bm in (64, 128):
-        for nw in (4, 8):
-          rec = {"vals": vals_name, "half": half, "block_m": bm, "warps": nw, "b": b, "q": nq, "m": m,
+      for bm, nw, tcfg in CONFIGS[half]:
+          rec = {"vals": vals_name, "tcfg": tcfg, "half": half, "block_m": bm, "warps": nw, "b": b, "q": nq, "m": m,
                  "ref_ms": round(ref_ms, 3)}
           try:
-            f = lambda q, k, l, *v, half=half, bm=bm, nw=nw: fused_softmax_read(
-                q, k, l, v, half=half, block_m=bm, num_warps=nw)
+            f = lambda q, k, l, *v, half=half, bm=bm, nw=nw, tcfg=tcfg: fused_softmax_read(
+                q, k, l, v, half=half, block_m=bm, num_warps=nw, tcfg=tcfg)
             ms, (f_out, f_iz) = bench(f, q, keys, lm, *vals, reps=args.reps)
             err = max(float(jnp.max(jnp.abs(a - c))) for a, c in zip(r_out, f_out))
             zerr = float(jnp.max(jnp.abs(r_iz - f_iz) / r_iz))
@@ -93,9 +104,10 @@ def main():
     rn, zn = read(sim_n, jnp.log(nm + 1e-6), nv)
     return ro, zo, rn, zn
 
-  def dual(q, keys, v1, lm, wk, wv, wm, half, bm, nw):
+  def dual(q, keys, v1, lm, wk, wv, wm, half, bm, nw, tcfg):
     written = jnp.zeros((b, m), bool).at[bi, pos].set(True)
-    ro, zo, st = fused_dual_read(q, keys, v1, lm, jnp.log(dm + 1e-6), written, half=half, block_m=bm, num_warps=nw)
+    ro, zo, st = fused_dual_read(q, keys, v1, lm, jnp.log(dm + 1e-6), written, half=half, block_m=bm,
+                                 num_warps=nw, tcfg=tcfg)
     hdt = {None: None, "fp16": jnp.float16}[half]
     sw = (jnp.einsum("bqk,btk->bqt", q, wk) if hdt is None else
           jnp.einsum("bqk,btk->bqt", q.astype(hdt), wk.astype(hdt), preferred_element_type=jnp.float32))
@@ -105,12 +117,11 @@ def main():
   for half in (None, "fp16"):
     ref = jax.jit(lambda *a, half=half: xla_shared(*a, half))
     ref_ms, r = bench(ref, q, keys, v1, lm, wk, wv, wm, reps=args.reps)
-    for bm in (64, 128):
-      for nw in (4, 8):
-        rec = {"vals": "dual", "half": half, "block_m": bm, "warps": nw, "b": b, "q": nq, "m": m,
+    for bm, nw, tcfg in CONFIGS[half]:
+        rec = {"vals": "dual", "tcfg": tcfg, "half": half, "block_m": bm, "warps": nw, "b": b, "q": nq, "m": m,
                "ref_ms": round(ref_ms, 3)}
         try:
-          f = jax.jit(lambda *a, half=half, bm=bm, nw=nw: dual(*a, half, bm, nw))
+          f = jax.jit(lambda *a, half=half, bm=bm, nw=nw, tcfg=tcfg: dual(*a, half, bm, nw, tcfg))
           ms, o = bench(f, q, keys, v1, lm, wk, wv, wm, reps=args.reps)
           rec.update(ms=round(ms, 3), speedup=round(ref_ms / ms, 2),
                      max_err_old=float(jnp.max(jnp.abs(o[0] - r[0]))),

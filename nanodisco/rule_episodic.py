@@ -566,9 +566,9 @@ def _fused_mode():
   if RETR_DTYPE != "fp32" and not (RETR_NATIVE and RETR_ACC != "half"):
     return off  # the emulated-rounding path stays on XLA
   from nanodisco import fused_retrieval as _fr
-  if _fr.pl is None:
-    return off
   interp = RETR_FUSED.startswith("interpret")
+  if _fr.pl is None and (interp or not _fr._use_triton(False)):
+    return off
   if not interp and jax.default_backend() != "gpu":
     return off
   return True, (None if RETR_DTYPE == "fp32" else RETR_DTYPE), interp, RETR_FUSED.endswith("dual")
