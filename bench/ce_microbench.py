@@ -26,7 +26,8 @@ that attribute exists, and always the env var ND_CE_<K> (so trace-time env flags
 Built-ins: off | disc (discovery: WARM=1 SWEEPS=2) | lead_only (disc with SWEEPS=0: clustering+scatter
 only) | deploy (WARM=0 SWEEPS=20) | fast_disc | fast_deploy (same with FAST=1) | bits_disc | bits_lead_only |
 bits_deploy (same with LEAD_BITS=1: rule_episodic._ce_lead_bits, the bitmask leader clustering) |
-bitsfast_disc | bitsfast_deploy (LEAD_BITS=1 with FAST=1: bitmask leader + FAST's folded VI normalisation).
+bitsfast_disc | bitsfast_deploy (LEAD_BITS=1 with FAST=1: bitmask leader + FAST's folded VI normalisation) |
+stats_disc | stats_disc_scan | stats_deploy | fast_stats_disc | fast_stats_deploy (ND_CE_STATS=1 forms).
 
 Outputs per (group, variant): s/window (median of reps, W windows per call, compile excluded), and with
 --hlo 1 the compiled-HLO anatomy: every while loop (trip count, nesting, carried leaf shapes, kernels per
@@ -66,6 +67,12 @@ BUILTIN = {
     "bits_deploy": {"FAST": "0", "LEAD_BITS": "1", "WARM": "0", "SWEEPS": "20"},
     "bitsfast_disc": {"FAST": "1", "LEAD_BITS": "1", "WARM": "1", "SWEEPS": "2"},
     "bitsfast_deploy": {"FAST": "1", "LEAD_BITS": "1", "WARM": "0", "SWEEPS": "20"},
+    # ND_CE_STATS=1: carried row totals + folded normalisation + unrolled sweeps (STATS_UNROLL=0: scan)
+    "stats_disc": {"FAST": "0", "WARM": "1", "SWEEPS": "2", "STATS": "1"},
+    "stats_disc_scan": {"FAST": "0", "WARM": "1", "SWEEPS": "2", "STATS": "1", "STATS_UNROLL": "0"},
+    "stats_deploy": {"FAST": "0", "WARM": "0", "SWEEPS": "20", "STATS": "1"},
+    "fast_stats_disc": {"FAST": "1", "WARM": "1", "SWEEPS": "2", "STATS": "1"},
+    "fast_stats_deploy": {"FAST": "1", "WARM": "0", "SWEEPS": "20", "STATS": "1"},
 }
 
 

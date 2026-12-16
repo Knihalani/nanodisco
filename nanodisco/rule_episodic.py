@@ -172,6 +172,16 @@ CE_WARM = _os.environ.get("ND_CE_WARM", "0") == "1"
 #    the same argmax (rounding class; see _ce_lead_bits and bench/test_ce_lead.py).
 CE_LEAD_BITS = _os.environ.get("ND_CE_LEAD_BITS", "0") == "1"
 CE_LEAD_UNROLL = int(_os.environ.get("ND_CE_LEAD_UNROLL", "64"))  # unroll factor of the bitmask chain
+#  CE_STATS (ND_CE_STATS=1): bandwidth form of the count statistics + value iteration.  The row
+#    totals tot(c,a) = sum_c' N(c,a,c') are carried as their own memory leaf ce_tot (B,C,A), bumped
+#    by the same scatter as ce_n (counts are integers < 2^24, so ce_tot == ce_n.sum(-1) exactly),
+#    so no full reduction over the (B,C,A,C) table per window; the normalisation is folded into the
+#    backup, (N @ v) / tot, so the normalised copy P = N / tot is never materialised; each sweep is
+#    one batched (C*A, C) @ (C,) product reading N once; the stationary sweeps are unrolled (no
+#    while loop; ND_CE_STATS_UNROLL=0 keeps the scan).  Same algorithm, cluster ids and every count
+#    leaf bitwise equal; Q differs by float rounding of the backup only (rounding class).  The
+#    ce_tot leaf exists only when the flag is on (and is used only when the memory carries it).
+CE_STATS = _os.environ.get("ND_CE_STATS", "0") == "1"
 # Learned trust gate on the planner (opt-in through the rule itself: active only when the rule
 # has a "ce_gate" leaf, shape (CE_GATE_DIM,)).  The fixed alpha applies the planner everywhere;
 # measured failure modes are state-dependent (slot saturation on pixel envs, R35/R36; the early
@@ -243,7 +253,8 @@ def _ce_initial_memory(batch_size, num_actions, desc_dim):
           "ce_rs": jnp.zeros((batch_size, c, num_actions), jnp.float32),
           "ce_nr": jnp.zeros((batch_size, c, num_actions), jnp.float32),
           "ce_t": jnp.zeros((batch_size,), jnp.int32)} | (
-              {"ce_v": jnp.zeros((batch_size, c), jnp.float32)} if CE_WARM and CE_H == 0 else {})
+              {"ce_v": jnp.zeros((batch_size, c), jnp.float32)} if CE_WARM and CE_H == 0 else {}) | (
+              {"ce_tot": jnp.zeros((batch_size, c, num_actions), jnp.float32)} if CE_STATS else {})
 
 
 def _ce_obs_proj(obs, dim=64, seed=12345):
@@ -328,6 +339,9 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
   n = memory["ce_n"].at[bidx[:-1], cids[:-1], actions[:-1], cids[1:]].add(live)
   rs = memory["ce_rs"].at[bidx, cids, actions].add(rewards.astype(jnp.float32))
   nr = memory["ce_nr"].at[bidx, cids, actions].add(1.0)
+  if CE_STATS:
+    return _ce_plan_stats(params, memory, desc, cent, used, t_end, cids, tclk, bidx, live, n, rs, nr,
+                          actions, c)
   tot = n.sum(-1, keepdims=True)
   rh = jnp.where(nr > 0, rs / jnp.maximum(nr, 1e-9), 0.0)
   if CE_FAST and _os.environ.get("ND_CE_FAST_VI", "1") == "1":
@@ -370,6 +384,65 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
                        jnp.mean((visits > 0).astype(jnp.float32), -1),
                        jnp.broadcast_to((used.astype(jnp.float32) / c)[None], tb),
                        jnp.tanh(qt.std(-1) / (rmax[None] + 1e-3))], axis=-1)  # (T,B,CE_GATE_DIM)
+  qt = (qt - qt.mean(-1, keepdims=True)) / (qt.std(-1, keepdims=True) + 1e-3)
+  if feats is not None:
+    qt = qt * (2.0 * jax.nn.sigmoid(feats @ params["ce_gate"].astype(jnp.float32)))[..., None]
+  ce_mem = {"ce_cent": cent, "ce_used": used, "ce_n": n, "ce_rs": rs, "ce_nr": nr, "ce_t": t_end,
+            "ce_kmean": (memory["ce_kmean"] if CE_DESC in ("exact", "oracle") else
+                         0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0))} | extra
+  return qt, ce_mem
+
+
+def _ce_plan_stats(params, memory, desc, cent, used, t_end, cids, tclk, bidx, live, n, rs, nr, actions, c):
+  """CE_STATS tail of _ce_plan (after clustering and the count scatters): value iteration on the
+  carried row totals with the normalisation folded into the backup.  Returns (qt, ce_mem)."""
+  rh = jnp.where(nr > 0, rs / jnp.maximum(nr, 1e-9), 0.0)
+  batch, n_act = rh.shape[0], rh.shape[2]
+  carried = "ce_tot" in memory
+  if carried:  # same indices and values as the ce_n scatter: exact integer row sums
+    tot = memory["ce_tot"].at[bidx[:-1], cids[:-1], actions[:-1]].add(live)
+  else:
+    tot = n.sum(-1)
+  has = tot > 0
+  tsafe = jnp.maximum(tot, 1e-9)
+  nf = n.reshape(batch, c * n_act, c)  # one batched GEMV per sweep: (B, C*A, C) @ (B, C, 1)
+
+  def backup(v):
+    nv = jnp.matmul(nf, v[..., None])[..., 0].reshape(batch, c, n_act)
+    return rh + CE_GAMMA * jnp.where(has, nv / tsafe, jnp.mean(v, -1)[:, None, None])
+  warm = CE_WARM and CE_H == 0 and "ce_v" in memory
+  extra = {"ce_tot": tot} if carried else {}
+  if CE_H > 0:
+    def sweep(v, _):
+      q = backup(v)
+      return q.max(-1), q
+    _, qs = jax.lax.scan(sweep, rh.max(-1), None, length=CE_H - 1)
+    qall = jnp.concatenate([qs[::-1], rh[None]], 0)
+    qt = qall[jnp.minimum(tclk, CE_H - 1), bidx, cids]
+  else:
+    v = memory["ce_v"] if warm else rh.max(-1)
+    q = jnp.zeros_like(rh)
+    if _os.environ.get("ND_CE_STATS_UNROLL", "1") == "1":
+      for _ in range(CE_SWEEPS):
+        q = backup(v)
+        v = q.max(-1)
+    else:
+      def sweep(carry, _):
+        q = backup(carry[0])
+        return (q.max(-1), q), None
+      (v, q), _ = jax.lax.scan(sweep, (v, q), None, length=CE_SWEEPS)
+    qt = q[bidx, cids]
+    if warm:
+      extra = extra | {"ce_v": v}
+  feats = None
+  if isinstance(params, dict) and "ce_gate" in params:
+    visits = nr[bidx, cids]
+    rmax = jnp.max(jnp.abs(rh), axis=(1, 2))
+    tb = cids.shape
+    feats = jnp.stack([jnp.ones(tb, jnp.float32), jnp.log1p(visits.sum(-1)) / 5.0,
+                       jnp.mean((visits > 0).astype(jnp.float32), -1),
+                       jnp.broadcast_to((used.astype(jnp.float32) / c)[None], tb),
+                       jnp.tanh(qt.std(-1) / (rmax[None] + 1e-3))], axis=-1)
   qt = (qt - qt.mean(-1, keepdims=True)) / (qt.std(-1, keepdims=True) + 1e-3)
   if feats is not None:
     qt = qt * (2.0 * jax.nn.sigmoid(feats @ params["ce_gate"].astype(jnp.float32)))[..., None]
