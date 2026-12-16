@@ -92,6 +92,33 @@ __device__ __forceinline__ void load4(const __half* __restrict__ src, __half* ds
 #define NSPL (SPLIT ? 2 : 1)
 #define QLD (KD * NSPL)
 #define PSCALE 16384.0f
+// PREFETCH: the next chunk's K/V are loaded into registers while this chunk computes
+// (sm75 has no cp.async), hiding global-memory latency behind the MMAs and the softmax.
+#ifndef PREFETCH
+#define PREFETCH 1
+#endif
+#define NLK ((BMC * KD / 4 + NT - 1) / NT)
+#define NLV ((BMC * VD / 4 + NT - 1) / NT)
+template <typename T> struct Vec4;
+template <> struct Vec4<float> { typedef float4 type; };
+template <> struct Vec4<__half> { typedef uint2 type; };
+typedef Vec4<TIN>::type tin4;
+__device__ __forceinline__ void st4(const float4 v, __half* hi, __half* lo) {
+#if SPLIT
+  const __half2 h0 = __floats2half2_rn(v.x, v.y), h1 = __floats2half2_rn(v.z, v.w);
+  const float2 f0 = __half22float2(h0), f1 = __half22float2(h1);
+  reinterpret_cast<__half2*>(hi)[0] = h0;
+  reinterpret_cast<__half2*>(hi)[1] = h1;
+  reinterpret_cast<__half2*>(lo)[0] = __floats2half2_rn(v.x - f0.x, v.y - f0.y);
+  reinterpret_cast<__half2*>(lo)[1] = __floats2half2_rn(v.z - f1.x, v.w - f1.y);
+#else
+  reinterpret_cast<__half2*>(hi)[0] = __floats2half2_rn(v.x, v.y);
+  reinterpret_cast<__half2*>(hi)[1] = __floats2half2_rn(v.z, v.w);
+#endif
+}
+__device__ __forceinline__ void st4(const uint2 v, __half* hi, __half* lo) {
+  *reinterpret_cast<uint2*>(hi) = v;
+}
 __device__ __forceinline__ void split4(const float* __restrict__ src, __half* hi, __half* lo) {
   const float4 v = *reinterpret_cast<const float4*>(src);
   const __half2 h0 = __floats2half2_rn(v.x, v.y), h1 = __floats2half2_rn(v.z, v.w);
@@ -169,9 +196,53 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
 
   const TIN* kb = keys + (size_t)b * MSLOTS * KD;
   const TIN* vb = vals + (size_t)b * MSLOTS * VD;
+#if PREFETCH
+  tin4 kreg[NLK], vreg[NLV];
+#pragma unroll
+  for (int i = 0; i < NLK; ++i) {
+    const int e = 4 * (tid + i * NT);
+    if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + e);
+  }
+#pragma unroll
+  for (int i = 0; i < NLV; ++i) {
+    const int e = 4 * (tid + i * NT);
+    if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + e);
+  }
+#endif
   for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
     __syncthreads();  // previous chunk fully consumed
+#if PREFETCH
+#pragma unroll
+    for (int i = 0; i < NLK; ++i) {
+      const int e = 4 * (tid + i * NT);
 #if SPLIT
+      if (e < BMC * KD) st4(kreg[i], &Ks[e / KD][e % KD], &Ksl[e / KD][e % KD]);
+#else
+      if (e < BMC * KD) st4(kreg[i], &Ks[e / KD][e % KD], nullptr);
+#endif
+    }
+#pragma unroll
+    for (int i = 0; i < NLV; ++i) {
+      const int e = 4 * (tid + i * NT);
+#if SPLIT
+      if (e < BMC * VD) st4(vreg[i], &Vs[e / VD][e % VD], &Vsl[e / VD][e % VD]);
+#else
+      if (e < BMC * VD) st4(vreg[i], &Vs[e / VD][e % VD], nullptr);
+#endif
+    }
+    if (m0 + BMC < MSLOTS) {
+#pragma unroll
+      for (int i = 0; i < NLK; ++i) {
+        const int e = 4 * (tid + i * NT);
+        if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + (size_t)(m0 + BMC) * KD + e);
+      }
+#pragma unroll
+      for (int i = 0; i < NLV; ++i) {
+        const int e = 4 * (tid + i * NT);
+        if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + (size_t)(m0 + BMC) * VD + e);
+      }
+    }
+#elif SPLIT
     for (int e = 4 * tid; e < BMC * KD; e += 4 * NT)
       split4(kb + (size_t)m0 * KD + e, &Ks[e / KD][e % KD], &Ksl[e / KD][e % KD]);
     for (int e = 4 * tid; e < BMC * VD; e += 4 * NT)
@@ -440,7 +511,7 @@ def available():
 
 
 @functools.lru_cache(maxsize=None)
-def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False):
+def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -453,7 +524,7 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
-          f"-DVEC4={os.environ.get('ND_RETR_WMMA_VEC4', '1')}", f"-DSPLIT={int(split)}"]
+          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -500,7 +571,8 @@ def _lowering(ctx, *args, cfg):
   cfg = dict(cfg)
   b = ctx.avals_in[0].shape[0]
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
-                    cfg["tin"], cfg["arch"], cfg.get("split", False))
+                    cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
+                    cfg.get("prefetch", True))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, 1, 1, params)
@@ -557,5 +629,7 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   lmn = lm_new.astype(jnp.float32) if dual else lmo
   lv = live.astype(jnp.float32) if maxsim else lmo
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
-         ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)))
+         ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)),
+         ("vec4", os.environ.get("ND_RETR_WMMA_VEC4", "1") == "1"),
+         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "1") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))

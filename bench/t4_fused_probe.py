@@ -28,8 +28,11 @@ CONFIGS = {
     "pallas": {None: [({}, None)], "fp16": [({}, None)]},
     "triton": {None: [({}, (16, 4, 1)), ({}, (16, 8, 1)), ({}, (32, 4, 1))],
                "fp16": [({}, (32, 4, 1)), ({}, (32, 8, 1)), ({}, (16, 4, 1))]},
-    "wmma": {None: [({"ND_RETR_WMMA_SPLIT": "1", "ND_RETR_WMMA_BMC": "16"}, None)],  # fp32 via hi/lo split
-             "fp16": [({"ND_RETR_WMMA_BMC": "16"}, None), ({"ND_RETR_WMMA_BMC": "32"}, None)]},
+    "wmma": {None: [({"ND_RETR_WMMA_SPLIT": "1", "ND_RETR_WMMA_BMC": "16", "ND_RETR_WMMA_PREFETCH": "1"}, None),
+                    ({"ND_RETR_WMMA_SPLIT": "1", "ND_RETR_WMMA_BMC": "16", "ND_RETR_WMMA_PREFETCH": "0"}, None)],
+             "fp16": [({"ND_RETR_WMMA_BMC": "16", "ND_RETR_WMMA_PREFETCH": "1"}, None),
+                      ({"ND_RETR_WMMA_BMC": "16", "ND_RETR_WMMA_PREFETCH": "0"}, None),
+                      ({"ND_RETR_WMMA_BMC": "32", "ND_RETR_WMMA_PREFETCH": "1"}, None)]},
 }
 
 
