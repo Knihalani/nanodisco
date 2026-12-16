@@ -1488,3 +1488,35 @@ What this shows:
 - The zero gate differs from the ungated planner by 5.96e-8 on the T4. XLA fuses the extra ×1.0 differently.
 - The test is still exact (0.0) on CPU. On GPU it allows ≤1e-6.
 - Consequence: on GPU, scoreboard comparisons that zero-pad an ungated rule are identical only up to rounding.
+
+## 64. T4 job 22 steps 1–2: split-fp16 dense rejected; CE gate test passes on GPU (head e43c5c8)
+
+**`ND_DENSE_SPLIT=1` A/B.** `gpu_width --pops 8 --bve 0`, interleaved, s/gen:
+
+| order | default (fp32 dense) | `ND_DENSE_SPLIT=1` |
+|---|---|---|
+| 1 | 14.232 | 55.861 |
+| 2 | 24.522 | 39.489 |
+
+- The timings are noisy:
+  - `perf_gate` reported machine drift 1.81.
+  - A wave arm started by mistake was probably running at the same time.
+  - The default runs vary 14–25 s/gen, against 10.8–11.0 in job 21.
+- Even so, the split path was slower in both interleaved pairs: 3.9x and 1.6x, about 2.1–2.6x on average.
+- Why: three fp16 GEMMs plus the split/scale elementwise kernels replace one fp32 GEMM. At these shapes (hundreds of rows, 32–256 wide), T4 tensor cores do not pay for the extra passes and conversions.
+- Quality: `perf_gate --quality-only` PASS. The default-mode hist is identical to job 21's auto run (bitwise, run to run).
+- **Decision:** the flag stays opt-in, off. There is no rounding-safe GEMM lever left on the T4, which has no TF32. Pure fp16 GEMMs (about 1e-3 relative error) would go beyond rounding-level changes and were rejected in §55/§61.
+
+**`test_ce_gate` on the T4:** PASS with the GPU tolerance. The −2 bias changes the curve by 0.73. The trained gate moves off zero.
+
+**Where Step 4 ends.** Every candidate is now measured or bounded:
+
+| candidate | outcome |
+|---|---|
+| fused read auto default | 1.85x (§63) |
+| fused GRU / rollout loop | ≤15% of device time, not built |
+| split-fp16 dense | slower, rejected |
+| CE VI kernel | ≤6% (warm CE overhead, §35), not built |
+| validation branch (14%) | already batched in waves via `batch_val_evals` |
+
+So the further 1.3–1.6x is not available from kernel work at discovery width on a T4. The remaining throughput lever is algorithmic: fewer, better-chosen fitness evaluations.

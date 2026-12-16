@@ -11,6 +11,7 @@ The owner delegated these decisions on 2026-12-16. Each one cites the evidence i
 | Batched center/elite guard evals on GPU | `batch_val_evals=True` in the round-12 template when the backend is a GPU | T4: 1.04x, hist max-abs 4.7e-5 (log §61) | `NANODISCO_FIDELITY='{"batch_val_evals": false}'` |
 | GRU forward unroll | stays 1 | T4: the unroll 8 gain did not reproduce (log §61) | — |
 | Half-precision slot/read flags | stay off on their own | fp16 slots 0.89x on the T4; the fused split read is faster and fp32 (log §55, §61) | — |
+| Split-fp16 dense layers (`ND_DENSE_SPLIT=1`) | stay off (opt-in only) | T4: 2.1–2.6x *slower* per generation (39.5–55.9 vs 14.2–24.5 s/gen), although quality PASS (log §64) | — |
 
 ## Discovery recipe (`bench/waves/round12_wave.py`, `NANODISCO_RECIPE=new`)
 
@@ -36,6 +37,8 @@ These choices change what discovery optimises. The round-11 objective stays avai
 | `ND_CE_FAST` | not adopted | slower on CPU in the pipeline; GPU unmeasured (log §35) |
 | `group_agg` softmin τ1 | opt-in only | half of A's effect; A+softmin untested (R32) |
 | K50 proxies on trained groups | no | −11% held-out (R24) |
+| Fused GRU / rollout-loop kernel | not built | T4 region profile: rollout + GRU-backward loops are <15% of device time at discovery width (log §63) |
+| CE value-iteration kernel | not built | warm 2-sweep CE costs +6% per discovery generation (log §35), the most a kernel could recover |
 
 ## Process
 
