@@ -28,6 +28,14 @@ These choices change what discovery optimises. The round-11 objective stays avai
 | CE at deployment | default 20 sweeps, no warm | Warm variants trend slightly negative on the deploy suite (log §35) |
 | `sigma0` | stays 0.08 | 0.15 helps only with A, on 3 seeds (R29, R32); needs ≥5 seeds × ≥30 gens first |
 
+## Round-12 outcomes
+
+| Item | Decision | Evidence |
+|---|---|---|
+| Round-12 `new` interpolated t=0.2 (`checkpoints/r12_new_interp.pkl:interp_0.2`, on the T4) | adoption candidate; pending P1c gate + protocol-A deploy check | Pre-registered selection on reps 20–23, confirmed WIN on disjoint reps 40–43: auc +1.92 [0.57, 3.16], final +6.23 [1.35, 10.99], late +5.07 [1.04, 8.97], no group CI below 0 (log §66) |
+| Round-12 `plus` interpolated t=0.35 | not adopted | confirmation REGRESSION-IN-GROUP (log §66) |
+| Full-step round-12 outputs (old/new/plus) | not adopted | gate REJECT; hidim/hidimlong regressions; protocol A aggregate n.s. (log §65–66) |
+
 ## Rejected or deferred
 
 | Item | Decision | Why |

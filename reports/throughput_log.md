@@ -1659,3 +1659,67 @@ A CPU decomposition at small shape shows no 2x from either component (CE warm-2 
 - Its overall auc, +3.29%, is the best of the three arms.
 - Doubling hidim's ranking instances helps, as R32 predicted, but does not remove the regression. hidimlong was not doubled, and its damage is the larger.
 - Not a WIN under the step-5 rule.
+
+## 66. Round 12, step 4–5 follow-ups: cross-arm boards, deploy check, interpolation (T4 jobs 22/24, head 481adb5)
+
+### Cross-arm scoreboards (paired, reps 0–3, B vs A, % lower regret)
+
+| B vs A | auc overall | per-group auc | final / late | verdict |
+|---|---|---|---|---|
+| new vs old | +1.70 [0.25, 3.09] | low-dim +8 to +11; hidim −14.1; hidimlong −20.5 | final −3.0; hidimlong final −83 | REGRESSION-IN-GROUP |
+| plus vs new | +0.43 (n.s.) | hidim +6.0; hidimlong +6.6; base16 −3.3; chainlike −3.6; biglong −3.1 | hidimlong final +20.9; biglong final −12.8 | REGRESSION-IN-GROUP |
+| plus vs old | +2.19 [0.87, 3.50] | hidim −9.5; hidimlong −13.1 | — | REGRESSION-IN-GROUP |
+
+`plus` trades a few points on three low-dim groups for a 6-point recovery on the hidim pair; it does not dominate `new`.
+
+### Deploy suite (protocol A, round 41, deploy CE), paired final vs v11exp
+
+| arm | AGGREGATE (norm) | significant per-env effects |
+|---|---|---|
+| old | +0.065 [−0.32, +0.46] | Breakout +0.0127 |
+| new | −0.003 [−0.31, +0.29] | Breakout +0.0293; MNISTBandit −0.049 |
+| plus | −0.147 [−0.50, +0.19] | Breakout +0.0246; FourRooms +0.0069; MNISTBandit −0.043 |
+
+None of the full-step arms moves the deploy aggregate. (These are the gate-rejected wave outputs evaluated directly, not the gated seeds.)
+
+### CE-off diagnostic
+
+`new` vs v11exp with `--ce off` at both ends: LOSS, auc −16.30 [−17.92, −14.70], final −42%, late −43%. The rule found with CE in the loop relies on the planner; it should only be deployed with CE on (which is the default when the rule's CE record is present).
+
+### Interpolation (the pre-registered test from §65)
+
+**`new`, selection set (reps 20–23):**
+
+| t | auc | final | late | group CI below 0 |
+|---|---|---|---|---|
+| **0.2** | **WIN +2.15 [1.08, 3.26]** | **WIN +4.85** | **WIN +5.80** | none |
+| 0.35 | REGRESSION | NULL | NULL | hidim auc −5.68 [−10.82, −0.45] |
+| 0.5 | REGRESSION | WIN +8.70 | WIN +8.82 | hidimlong auc −5.45 [−8.81, −1.75] |
+| 0.65 | REGRESSION | WIN | REGRESSION | yes |
+| 0.8 | REGRESSION | REGRESSION | REGRESSION | yes |
+| 1 | REGRESSION | REGRESSION | REGRESSION | yes |
+
+Rule → **t = 0.2** (the only t with no group CI below 0 on any metric).
+
+**`new` t=0.2, confirmation (reps 40–43, disjoint seeds): VERDICT WIN.**
+
+| metric | overall | wins / losses |
+|---|---|---|
+| auc | **+1.92 [+0.57, +3.16]** | 128 / 40 |
+| final | **+6.23 [+1.35, +10.99]** | 105 / 63 |
+| late | **+5.07 [+1.04, +8.97]** | 113 / 55 |
+
+- auc per group: base16 +3.62, chainlike +4.27, fewact +3.36, manyact +4.11, biglong +2.28 (n.s.), hidim +0.57 [−4.47, +5.18], hidimlong −4.81 [−11.75, +1.16].
+- final: no group CI below 0.
+- **First pre-registered, held-out-confirmed WIN on all three metrics for any discovery output.**
+- For completeness only (not part of the decision): the other t at reps 40–43 are all REGRESSION-IN-GROUP; t=1 gives auc +1.38, final −4.16.
+
+**`plus`, selection set:** t=0.2 fails on final (fewact −29.1); **t=0.35** qualifies (auc WIN +1.86; final and late NULL, no group regression); 0.5–1 regress. Rule → t=0.35.
+
+**`plus` t=0.35, confirmation: REGRESSION-IN-GROUP** (auc +1.31 [0.29, 2.33] with a group below 0; final +2.66 NULL; late +0.88 NULL). **Not confirmed.** `plus` at t=1, reps 40–43: auc +1.07 n.s., hidimlong final −112%.
+
+### Reading
+
+- The `new` direction is mostly right: a 20% step keeps roughly a third of the low-dim auc gain and more of the final/late gain, while the hidim pair stays inside noise. The step the wave itself took was ~5x too long for the high-dim groups.
+- The size is modest (+1.9% auc, +6% final) and hidimlong still leans negative on auc (−4.8, CI straddles 0). Protocol A has not yet been run on the interpolated rule.
+- Interpolation is a post-hoc fix. The structural fix is in the wave: `best_floor` (§65) plus more hidimlong ranking instances, so the wave's own best choice cannot trade the high-dim groups away.
