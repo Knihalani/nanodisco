@@ -36,7 +36,7 @@ def where_done(done, fresh, cur):
 
 def main():
   total_steps = int(os.environ.get("PPO_STEPS", "30000000"))
-  num_envs = int(os.environ.get("PPO_ENVS", "256"))
+  num_envs = int(os.environ.get("PPO_ENVS", "512"))
   unroll = int(os.environ.get("PPO_UNROLL", "16"))
   epochs, minibatches = 5, 16
   lr = float(os.environ.get("PPO_LR", "3e-4"))
@@ -46,7 +46,9 @@ def main():
   env = manipulation.load("LeapCubeRotateZAxis", config_overrides={"impl": "jax"})
   act_dim = env.action_size
   probe = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(0), num_envs))
-  obs_dim = probe.obs["state"].shape[-1]
+  import os as _os2
+  _key = "privileged_state" if _os2.environ.get("MJX_PRIVILEGED", "1") == "1" else "state"
+  obs_dim = probe.obs[_key].shape[-1]
   print(f"obs {obs_dim} act {act_dim}", flush=True)
 
   rng = jax.random.PRNGKey(0)
@@ -77,7 +79,7 @@ def main():
   def rollout(params, states, rng, nrm):
     def step(carry, r):
       sts, rr = carry
-      obs = norm_obs(sts.obs["state"], nrm)
+      obs = norm_obs((sts.obs["privileged_state"] if "privileged_state" in sts.obs else sts.obs["state"]), nrm)
       mean = apply_net(params["pi"], obs)[:, :act_dim]
       std = jnp.exp(jnp.clip(params["log_std"], -4.0, 1.0))
       act_rng = r
@@ -89,7 +91,7 @@ def main():
       rew = rew_scale * jnp.nan_to_num(ns.reward, nan=0.0, posinf=0.0, neginf=0.0)
       bad = ~jnp.isfinite(ns.reward)
       donef = jnp.clip(ns.done.astype(jnp.float32) + bad.astype(jnp.float32), 0.0, 1.0)
-      rawobs = ns.obs["state"]
+      rawobs = ns.obs["privileged_state"] if "privileged_state" in ns.obs else ns.obs["state"]
       fresh = jax.vmap(env.reset)(jax.random.split(r, num_envs))
       ns = where_done(donef > 0.5, fresh, ns)
       return (ns, rr), (obs, a, rew, donef, val, logp, rawobs)
@@ -123,7 +125,7 @@ def main():
   @jax.jit
   def train_step(params, opt, states, rng, nrm):
     sts, traj = rollout(params, states, rng, nrm)
-    last_val = apply_net(params["v"], norm_obs(sts.obs["state"], nrm))[:, 0]
+    last_val = apply_net(params["v"], norm_obs((sts.obs["privileged_state"] if "privileged_state" in sts.obs else sts.obs["state"]), nrm))[:, 0]
     advs, rets = gae(traj, last_val)
     raw = traj[6]
     bm = jnp.mean(raw.reshape((-1, raw.shape[-1])), axis=0)
@@ -169,13 +171,13 @@ def main():
       curve.append((ds, float(mr)))
       if float(mr) == float(mr):
         pickle.dump({"curve": curve, "params": jax.tree.map(np.asarray, params), "nrm": jax.tree.map(np.asarray, nrm), "steps": ds},
-                    open("artifacts/ppo_leap_ckpt.pkl", "wb"))
+                    open("artifacts/ppo_leap_priv_ckpt.pkl", "wb"))
       if float(mr) != float(mr):
         nanc[0] += 1
         if nanc[0] >= 3:
           print("diverged", flush=True); break
   pickle.dump({"curve": curve, "params": jax.tree.map(np.asarray, params), "nrm": jax.tree.map(np.asarray, nrm)},
-              open("artifacts/ppo_leap.pkl", "wb"))
+              open("artifacts/ppo_leap_priv.pkl", "wb"))
   print("done", curve[-3:], flush=True)
 
 if __name__ == "__main__":

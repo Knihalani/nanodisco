@@ -18,13 +18,14 @@ def make_env(name: str = "LeapCubeRotateZAxis", batch: int = 256, horizon: int =
   import os as _os
   env = manipulation.load(name, config_overrides={"impl": _os.environ.get("MJX_IMPL", "jax"), "naconmax": int(_os.environ.get("MJX_NACONMAX", "2048")), "njmax": int(_os.environ.get("MJX_NJMAX", "48"))})
   act_dim = env.action_size
-  obs0 = jax.jit(env.reset)(jax.random.PRNGKey(0)).obs
-  flat_dim = int((obs0['state'] if isinstance(obs0, dict) else obs0).shape[-1])
-
   def flatify(obs):
     if isinstance(obs, dict):
-      obs = obs["state"]
+      key = "privileged_state" if _os.environ.get("MJX_PRIVILEGED", "1") == "1" and "privileged_state" in obs else "state"
+      obs = obs[key]
     return obs
+
+  obs0 = jax.jit(env.reset)(jax.random.PRNGKey(0)).obs
+  flat_dim = int(flatify(obs0).shape[-1])
 
   def augment(obs, phase):
     flat = flatify(obs).reshape((batch, -1)).astype(jnp.float32)
