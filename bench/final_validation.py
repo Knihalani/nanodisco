@@ -37,6 +37,15 @@ if fuse not in (0, 1, 2, 3):
 out["fval_fuse"] = fuse  # 3 is not bitwise vs 0-2 (rounding); recorded for provenance
 KINDS = ("det", "stoch", "noisy")
 SEEDS = (50001, 50002, 50003)
+# The jitted Catch program (fuse >= 1) is independent of the MDP programs: on CPU start it
+# in a thread now so its compile/execution overlaps them (ND_FVAL_OVERLAP, default 1 on
+# CPU, 0 on GPU).  Same executable and inputs, so the numbers are identical.
+_catch_fut = None
+if fuse and os.environ.get("ND_FVAL_OVERLAP", "1" if jax.default_backend() == "cpu" else "0") == "1":
+    from concurrent.futures import ThreadPoolExecutor
+    from catch_nano_eval import run_catch_many as _run_catch_many
+    _catch_fut = ThreadPoolExecutor(1).submit(_run_catch_many, rp, base["agents"]["catch"], memconfig,
+                                              seeds=(0, 1), inner_steps=300)
 runs = ((300, (("k150", 149), ("k300", 299))),) if fuse else ((150, (("k150", 149),)), (300, (("k300", 299),)))
 groups = [KINDS] if fuse >= 2 else [(k,) for k in KINDS]
 res = {}
@@ -76,7 +85,8 @@ from catch_nano_eval import run_catch, run_catch_many
 cagent = base["agents"]["catch"]
 catchres = []
 # fuse >= 1: both seeds as one jitted program (lax.map over seeds; bitwise vs run_catch)
-catch_runs = (run_catch_many(rp, cagent, memconfig, seeds=(0, 1), inner_steps=300) if fuse
+catch_runs = (_catch_fut.result() if _catch_fut is not None
+              else run_catch_many(rp, cagent, memconfig, seeds=(0, 1), inner_steps=300) if fuse
               else [run_catch(rp, cagent, memconfig, seed=seed, inner_steps=300) for seed in (0, 1)])
 for seed, (vals, interactions) in zip((0, 1), catch_runs):
     finite = vals[np.isfinite(vals)]

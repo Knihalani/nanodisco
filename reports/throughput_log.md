@@ -1088,3 +1088,8 @@ Every `*_chain.sh` template (v11, round11, …: the next round's chain is `sed` 
 `$PY bench/wave_pixel_probe.py $ART bench/pixel_<round>_probe.json`. The existing templates are untouched.
 
 Note: `bench/pixel_probe.py` and `bench/chain_probe.py` are unrelated older tools. I briefly overwrote them while choosing a filename and restored both from git before committing.
+
+## 54. final_validation: the jitted Catch program overlaps the MDP program on CPU (`ND_FVAL_OVERLAP`); bitwise
+With fuse ≥ 1, `run_catch_many` now starts in a thread before the MDP block. It defaults on for CPU and off for GPU, which runs one stream.
+
+Check (CPU, v10): every k150/k300/catch JSON entry is identical. Wall 33/32 s → 31/30 s (about 1.07x; the sweep measured 1.13x). This is small; it was done because it was cheap.
