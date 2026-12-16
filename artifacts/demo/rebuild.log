@@ -1,0 +1,4 @@
+rendered artifacts/demo/nano_ant.mp4: mean speed 2nd-half 0.14 m/s, mean reward 1.12/step
+rendered artifacts/demo/nano_hopper.mp4: mean speed 2nd-half 1.04 m/s, mean reward 2.12/step
+rendered artifacts/demo/ppo_ant.mp4: mean speed 2nd-half 0.24 m/s, mean reward -2.88/step
+REBUILD_DONE
