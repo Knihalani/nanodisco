@@ -43,3 +43,11 @@ The core thesis is now demonstrated, at small scale, end-to-end: a meta-learned 
 ## Late finding: meta-validation is not deployment-predictive
 
 The iter-140-era holdout-best artifact deploys WORSE than the iter-60 one (ant 0.006 vs 0.117, hopper 1.03 vs 1.26). Meta-validation uses 16 inner steps at lr 1e-2; deployment uses thousands at lr 2e-3 — the regime mismatch means holdout-selects-for-the-wrong-thing. Fixes designed: validation horizons matched to deployment regime, per-stream normalization for interference. The demo artifacts are the deployment-validated iter-60 rule (`artifacts/rule_cont_final.pkl`).
+
+## Roadmap — designed fixes, unimplemented tonight
+
+1. **Deployment-matched meta-validation**: validate rules at the inner-lr and horizon they will actually deploy at (segmented TBPTT makes 64-128-step validation affordable; the 16-step/1e-2 regime provably selects the wrong artifacts).
+2. **Per-stream gradient normalization**: multi-stream interference causes oscillation instead of joint convergence; normalizing each stream's contribution (magnitude-invariant) is the standard multi-task fix.
+3. **Humanoid reward-structure attack**: the alive-bonus trap is a reward-specification problem the rule must learn to see through — DiscoRL's premise says learned losses can. Requires (1) solved first: deployment-regime validation is the only way meta-training can know whether it's working.
+4. **bf16 memory attention + inner-loop distillation**: the next 3-10x throughput tier (fp32 quadratic-in-slots attention is the remaining compute hog).
+5. **Artifact selection by deployment validation**: since meta-validation isn't predictive, select checkpoints by small-scale deployment probes instead.
