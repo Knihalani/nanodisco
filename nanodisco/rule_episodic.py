@@ -161,6 +161,16 @@ CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has 
 #    max_a r_hat, so CE_SWEEPS can be small (stationary mode only).  Semantic change.
 CE_FAST = _os.environ.get("ND_CE_FAST", "0") == "1"
 CE_WARM = _os.environ.get("ND_CE_WARM", "0") == "1"
+# Learned trust gate on the planner (opt-in through the rule itself: active only when the rule
+# has a "ce_gate" leaf, shape (CE_GATE_DIM,)).  The fixed alpha applies the planner everywhere;
+# measured failure modes are state-dependent (slot saturation on pixel envs, R35/R36; the early
+# curve before the model has data, log §35; standardising a near-flat Q amplifies noise).  The
+# gate scales alpha per (step, lane) by 2*sigmoid(f . w) in (0, 2), from planner statistics f:
+#   [1, log1p(visits of the current cluster)/5, fraction of actions tried there,
+#    slots used / CE_SLOTS, tanh(std_a Q / max|r_hat|)].
+# w = 0 gives a factor of exactly 1: the ungated planner bit for bit.  Discovery trains w as a
+# head key ("ce_gate" in train_keys, zero-initialised).
+CE_GATE_DIM = 5
 # R35 (opt-in; the default "key" path is unchanged and bitwise): state descriptor.
 #   ND_CE_DESC=key (default, R30) | exact: exact-match (distance) leader assignment on the agent's
 #     own frozen key pre-activation key_obs(obs) with the wrapper's phase clock zeroed -- injective
@@ -338,7 +348,18 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
     qt = q_end[bidx, cids]
     if warm:
       extra = {"ce_v": v_end}
+  feats = None
+  if isinstance(params, dict) and "ce_gate" in params:
+    visits = nr[bidx, cids]                                     # (T,B,A) after this window
+    rmax = jnp.max(jnp.abs(rh), axis=(1, 2))                    # (B,)
+    tb = cids.shape
+    feats = jnp.stack([jnp.ones(tb, jnp.float32), jnp.log1p(visits.sum(-1)) / 5.0,
+                       jnp.mean((visits > 0).astype(jnp.float32), -1),
+                       jnp.broadcast_to((used.astype(jnp.float32) / c)[None], tb),
+                       jnp.tanh(qt.std(-1) / (rmax[None] + 1e-3))], axis=-1)  # (T,B,CE_GATE_DIM)
   qt = (qt - qt.mean(-1, keepdims=True)) / (qt.std(-1, keepdims=True) + 1e-3)
+  if feats is not None:
+    qt = qt * (2.0 * jax.nn.sigmoid(feats @ params["ce_gate"].astype(jnp.float32)))[..., None]
   ce_mem = {"ce_cent": cent, "ce_used": used, "ce_n": n, "ce_rs": rs, "ce_nr": nr, "ce_t": t_end,
             "ce_kmean": (memory["ce_kmean"] if CE_DESC in ("exact", "oracle") else
                          0.9 * memory["ce_kmean"] + 0.1 * jnp.mean(desc, 0))} | extra

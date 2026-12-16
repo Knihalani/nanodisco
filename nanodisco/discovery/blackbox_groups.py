@@ -227,7 +227,14 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   B = batch
   HID = hidden
   K = inner_steps
-  n_train_scen = int(train_scen_per_group) if train_scen_per_group is not None else scen_per_group
+  # train_scen_per_group: an int, or a dict {group_name: n, "default": n} for per-group ranking
+  # instances (R32: hidim's per-term signal is the weakest of any group, so it needs more
+  # replicates per generation).  Validation/guard batches keep scen_per_group.
+  _tsp, group_train_scen = train_scen_per_group, {}
+  if isinstance(_tsp, dict):
+    group_train_scen = {str(k): int(v) for k, v in _tsp.items() if k != "default"}
+    _tsp = _tsp.get("default")
+  n_train_scen = int(_tsp) if _tsp is not None else scen_per_group
   if sh_schedule is not None:
     sh_schedule = tuple((int(k), float(f)) for k, f in sh_schedule)
     assert all(sh_schedule[i][0] < sh_schedule[i + 1][0] for i in range(len(sh_schedule) - 1))
@@ -238,6 +245,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
   # family_rotation is handled by build_gen_envs on both paths, so it alone
   # does not route ranking through the segment evaluator.
   fidelity_opts = (n_train_scen != scen_per_group or K_gen != K
+                   or any(v != scen_per_group for v in group_train_scen.values())
                    or sh_schedule is not None)
 
   keys_to_train = set(train_keys) if train_keys is not None else set(HEAD_KEYS)
@@ -252,13 +260,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
     # R30 CE planner leaves (per group: action count differs); identity when ND_CE_PLAN is off.
     ext = getattr(rule_impl, "ce_extend_memory", None)
     return rm if ext is None else ext(rm, nb, agent_p, n_act)
-  SCALAR_DEFAULTS = {"nov_gain": 0.0, "ce_alpha": float(getattr(rule_impl, "CE_ALPHA", 1.0))}  # ce_alpha: train_keys opt-in (ND_CE_PLAN)
+  SCALAR_DEFAULTS = {"nov_gain": 0.0, "ce_alpha": float(getattr(rule_impl, "CE_ALPHA", 1.0)),  # ce_alpha: train_keys opt-in (ND_CE_PLAN)
+                     # learned CE trust gate (train_keys opt-in); zeros = the ungated planner exactly
+                     "ce_gate": np.zeros((int(getattr(rule_impl, "CE_GATE_DIM", 5)),), np.float32)}
   init_heads = {k: base_rule[k] for k in HEAD_KEYS if k in base_rule and k in keys_to_train}
   for k in keys_to_train:
     if k not in init_heads and k in base_rule:
       init_heads[k] = base_rule[k]
     elif k not in init_heads and k in SCALAR_DEFAULTS:
-      init_heads[k] = jnp.float32(SCALAR_DEFAULTS[k])
+      init_heads[k] = jnp.asarray(SCALAR_DEFAULTS[k], dtype=jnp.float32)
   def _init_group_scales(arr, pieces):
     if arr is None:
       return jnp.ones((len(pieces),), dtype=jnp.float32)
@@ -732,14 +742,15 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
       # family_rotation (unified, P1b mechanism generalized to n_train_scen):
       # training instance i of group gi at rotation r is family
       # families[(i + (r + gi) * n_train_scen) % F].
+      ns = group_train_scen.get(g["name"], n_train_scen)
       arrays, qtab, vtab, init_obs = make_group_batch(
-          200000 + 917 * rotate + 13 * gi + seed * 7919 + seed_shift, g, n_train_scen, batch, families=families, chain_boost=min(rotate, 4),
-          family_offset=(rotate + gi) * n_train_scen if family_rotation else 0)
+          200000 + 917 * rotate + 13 * gi + seed * 7919 + seed_shift, g, ns, batch, families=families, chain_boost=min(rotate, 4),
+          family_offset=(rotate + gi) * ns if family_rotation else 0)
       T = g["horizon"]
-      rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi + seed_shift), (n_train_scen, K_gen, T))
+      rngs = jax.random.split(jax.random.PRNGKey(100000 + rotate * 31 + gi + seed_shift), (ns, K_gen, T))
       out[g["name"]] = (arrays, qtab, vtab, init_obs, rngs)
       if per_scen_init:
-        out[g["name"]] += (scen_agents(g, gi, 500000 + 1009 * rotate + seed * 31 + seed_shift, n_train_scen),)
+        out[g["name"]] += (scen_agents(g, gi, 500000 + 1009 * rotate + seed * 31 + seed_shift, ns),)
     _gen_env_cache[ckey] = out
     return out
 
@@ -1052,7 +1063,7 @@ def cma_refine_groups(rule_impl, base_rule, memconfig,
                       "full_popfitness": lambda h, *a, **k: full_popfitness(_hv(h), *a, **k),
                       "seg_fns": {n: _api_seg(f) for n, f in seg_fns.items()},
                       "group_fns": {n: _api_group(n) for n in group_fns},
-                      "K_gen": K_gen, "n_train_scen": n_train_scen,
+                      "K_gen": K_gen, "n_train_scen": n_train_scen, "group_train_scen": dict(group_train_scen),
                       "norm_combine": norm_combine, "catch_fns": _api_catch() if include_catch else None,
                       "gen_catch_inputs": gen_catch_inputs if include_catch else None,
                       "catch_val_inputs": catch_val_inputs if include_catch else None})
