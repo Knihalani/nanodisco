@@ -1285,3 +1285,13 @@ At the gate's small shape (B=64), the fused fp32 read is neutral and the fp16 st
 - **Fusions:** largest are the `while/body/concatenate` transposes (`loop_transpose_fusion_*`, about 6% together), a `cond/branch_1_fun/add` family (about 1.5% each), and many 3–8 µs elementwise kernels with 28k–80k calls.
 - About 595k kernels per generation, mean 15.5 µs. Measured wall is 11.5 s/gen against 9.2 s busy, so up to about 2.3 s/gen (20%) is gaps. Job 12 measures them (`PROFILE_GAPS`) and A/Bs XLA command buffers with WHILE/CONDITIONAL.
 - **Next target, by this profile:** the dual-read kernel itself (23% for fp32 split). ptxas sm_75 explains the `MINB=2` gain (§59): 202 registers means 1 block (5 warps) per SM; 168 allows 2.
+- **Job 12: idle gaps and command buffers.** `PROFILE_GAPS` over the job 8 split trace, 2 generations:
+  - < 10 µs: 3.31 s over 1.08M gaps;
+  - 10–100 µs: 1.57 s (108k);
+  - 0.1–1 ms: 0.71 s;
+  - 1–100 ms: 1.92 s;
+  - ≥ 100 ms: 66 s in 12 gaps (the `--hlo` recompiles).
+
+  The sub-millisecond gaps come to **about 2.8 s/gen**. That matches wall (11.5 s/gen) minus busy (9.2 s/gen), so the idle fifth of a generation is kernel-to-kernel latency across about 595k kernels/gen, not host work.
+
+  XLA command buffers with WHILE/CONDITIONAL do not remove it: 11.76 s/gen vs 11.57 default at pop 8, identical histories. Cutting this needs fewer kernels per env/inner step, i.e. more fusion in the rollout and update programs, not graph capture.
