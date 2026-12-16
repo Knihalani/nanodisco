@@ -1072,3 +1072,19 @@ The continuous harness ran the whole inner-training scan twice with identical in
 | after | 35.5 s | 9.1 s | 4.6 s | 1 |
 
 At the §34 config (60 updates × B256, 516 s), execution is about 240 s per pass, so the expected total is about 280 s, roughly **1.85x**. The continuous track is on Hold in the roadmap, so this matters when it resumes.
+
+## 53. `bench/wave_pixel_probe.py`: the post-wave pixel/bsuite probe through the compile-once suite; bitwise (adopting it in the templates is the owner's call)
+Every `*_chain.sh` template (v11, round11, …: the next round's chain is `sed` from the previous one) inlines a heredoc that loops `nanodisco_pixel_bench.run_bench` over 5 envs × 1–2 seeds at K400. Each call re-traces and compiles an eager scan with in-loop greedy-eval conds, and the envs run serially. Protocol A had this same pattern before §39.
+
+`wave_pixel_probe.py ARTIFACT OUT_JSON [--inner 400] [--key-ema 1] [--iter-reads 1] [--envs ...]` runs the same probe through `suite.run_suite` in exact mode: seeds via `lax.map`, snapshot validation, legacy eval key 999, and `ND_SUITE_WORKERS` envs in flight. It prints the same lines and writes the same JSON (`{env}_{seed}: {final, peak}`).
+
+**Check (CPU, v11exp, K150, Freeway×2 + Breakout×2 + MemoryChain×1).**
+- JSON identical, as exact floats.
+- Result lines identical.
+- Wall 50 s → **29 s (1.72x)**.
+- The sweep measured the full 7-run K400 probe at 139.3 → 54.2 s cold (2.57x) and 83.4 → 35.2 s warm (2.37x), with all 7 curves identical. T4 estimate 2–4x (protocol A measured 4.1x there).
+
+**To adopt:** in the next round's chain template, replace the probe heredoc with
+`$PY bench/wave_pixel_probe.py $ART bench/pixel_<round>_probe.json`. The existing templates are untouched.
+
+Note: `bench/pixel_probe.py` and `bench/chain_probe.py` are unrelated older tools. I briefly overwrote them while choosing a filename and restored both from git before committing.
