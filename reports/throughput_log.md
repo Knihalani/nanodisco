@@ -1375,3 +1375,65 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
 - The baseline matches §58's 51.7, so the machine is comparable. The fused side improved from §58's 30.4 to 27.2 (about 11%), which is the new kernel defaults plus the LDSM/SACC/st64 work. At pop 24 the read is a larger share of the generation than at pop 8, so the kernel changes show up more e2e.
 - Hist: baseline −0.8163 −0.7956 −0.7191 −0.7341; fused −0.8155 −0.7842 −0.7951 −0.8327. Gen 1 agrees to 1e-3. Later gens diverge because the ES trajectory amplifies last-bit differences in the read's summation order; this was also true at pop 8 (job 19) and is within the "stochastic anyway" allowance. The quality gate (`perf_gate --quality-only`) passes with the fused read on.
 - This is one run per mode, not interleaved repeats. Pop 8's single run overstated its speedup by about 6% (job 18 vs 19), so read this as about 1.8–1.9x.
+
+## 62. Owner decisions applied; held-out scoreboard; learned CE trust gate (discrete push, 2026-12-16)
+The owner delegated the open decisions. Each call and its evidence is in `reports/decisions.md`.
+
+**Defaults that change only float rounding (GPU):**
+- `ND_RETR_FUSED` unset now means auto (ca99639). The discrete rule's reads use the dual read with the fp32 split kernel when the device has compute capability 7.x and the CUDA kernel loads. Everything else stays on XLA, including any other GPU arch (unmeasured) and every `rule_cont` read: the continuous system is unchanged unless `ND_RETR_FUSED` is set. `ND_RETR_FUSED=0` turns it off. **A/B baselines on the T4 must now set `ND_RETR_FUSED=0`** (unset is the fused arm).
+- `ND_SUITE_FAST` unset now means exact on CPU and fast on GPU (`suite.default_exact`, ccec749), for final_bench, protocol_a, wave_pixel_probe and pixel_multiseed.
+- CPU checks after both: `check_cma_bitwise` sha f7e45a77, fused test PASS, `check_ce_auto` ALL PASS.
+
+**Discovery recipe: `bench/waves/round12_wave.py`** (`NANODISCO_RECIPE=new|plus|old`).
+- `new`: the M1 objective, Catch out of the ranking, all 7 groups with adversarial weighting, `core_subspace_dim=0`, the CE planner at fixed α3 (not trained) with warm 2-sweep VI, and `batch_val_evals` on GPU.
+- `plus`: `new`, plus the learned CE gate (below) and 2x hidim ranking scenarios.
+- `old`: the round-11 objective on the same sizes and seed.
+- All three ran on CPU at a tiny size. `new` and `plus` write the CE record into the rule.
+- Library defaults are unchanged.
+
+**Launcher: `bench/round12_launcher.sh`.** It runs, in order:
+1. the wave;
+2. the scoreboard (input vs output);
+3. the P1c gate through `gate_adopt.sh`, fail-closed, with CE at deployment constants for both rules;
+4. `wave_pixel_probe.py`.
+
+It prints the checkpoint the next wave may start from. `fval_v4`/`fval_chain` are left out because they build CE-free memory.
+
+**Held-out scoreboard: `bench/scoreboard.py A B`** (fcc891c).
+- Fresh audit-seed instances of every group (all 7 by default, including hidim) × 6 families × 4 reps, K150.
+- Both rules on identical env, agent and run seeds (CRN).
+- The CE planner at deployment constants for both (`--ce on`, the default), or off for both.
+- Per-unit cell-normalised regret deltas. Per-group and overall means get stratified-bootstrap 95% CIs on the whole-curve auc (primary), final and late.
+- WIN only if the overall CI is above 0 and no group's CI is below 0. LOSS if the overall CI is below 0. Otherwise REGRESSION-IN-GROUP or NULL.
+- Checks:
+  - Identical rules give exactly 0 in every cell.
+  - A CE-trained candidate and a gated candidate both run against a CE-free reference.
+- `validation_server.run_grid` changes, so the gate can also score CE rules:
+  - builds per-group CE memory when CE is on;
+  - ignores the `_ce_*` provenance record when matching rule structure;
+  - gives a rule without a `ce_gate` a zero gate.
+
+**Learned CE trust gate** (674bdc9).
+- Why: the planner's fixed α applies everywhere, but its measured failures are state-dependent:
+  - slot saturation on pixel envs (R35/R36);
+  - the early curve, before the model has data (§35);
+  - standardising a near-flat Q, which amplifies noise.
+- What: a rule with a `ce_gate` leaf (5 weights) scales the standardised planner Q by 2·sigmoid(f·w). The features f are a bias, log visits of the current cluster, the fraction of actions tried there, slots used / CE_SLOTS, and tanh(Q spread / max|r̂|).
+- `bench/test_ce_gate.py`:
+  - zero weights reproduce the ungated planner with max |diff| 0.0;
+  - a −2 bias changes the curve (max |diff| 0.73);
+  - discovery trains it as a zero-initialised head key.
+- `train_scen_per_group` now also takes a per-group dict, e.g. `{"hidim": 12}`.
+- Defaults are bitwise: sha f7e45a77, `check_ce_auto` ALL PASS.
+
+**Profiler** (776ddfa). `gpu_profile --hlo 1` prints `PROFILE_REGION` lines: device time and launches per loop nesting.
+
+**Proxy kernel counts per discrete inner step** (CPU HLO, `perf_counts` metric): about 770.
+
+| region | kernels/step | share |
+|---|---|---|
+| rollout loop (20 env steps, unrolled 4x: 5 trips × 66 ops) | ≈330 | 43% |
+| top-level update | ≈280 | 36% |
+| GRU backward scan (20 trips × 7 ops) | ≈140 | 18% |
+
+The T4 region profile (Devin job 21) decides which to fuse.
