@@ -183,6 +183,22 @@ def compare_fp(cur, base, path=""):
   return bad
 
 
+def _enable_compile_cache():
+  """Persistent compile cache unless ND_COMPILE_CACHE=0 or one is already set.
+
+  Inline (not nanodisco.compilecache) because perf_ab copies this harness into the
+  baseline tree.  tps is measured after warm-up, so only the informational
+  compile-inclusive wall changes; executables are identical (bitwise-neutral) and
+  XLA_FLAGS are part of the cache key, so flag A/Bs stay separate."""
+  if os.environ.get("ND_COMPILE_CACHE", "1") == "0" or jax.config.jax_compilation_cache_dir:
+    return
+  d = os.environ.get("ND_COMPILE_CACHE_DIR") or os.path.expanduser("~/.jax_compile_cache")
+  os.makedirs(d, exist_ok=True)
+  jax.config.update("jax_compilation_cache_dir", d)
+  jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
+  jax.config.update("jax_persistent_cache_min_entry_size_bytes", 0)
+
+
 def main():
   ap = argparse.ArgumentParser()
   ap.add_argument("--write-baseline", action="store_true")
@@ -194,6 +210,7 @@ def main():
   ap.add_argument("--only", choices=("discrete", "continuous"), default=None)
   ap.add_argument("--json-out", default=None, help="write measurements + fingerprint here (used by perf_ab.py)")
   args = ap.parse_args()
+  _enable_compile_cache()
   repeats = 0 if args.quality_only else (3 if args.quick else 7)
   probe = ref_probe()
   nan_c = {"tps": float("nan"), "cbandit": {"tps": float("nan")}, "cmemory": {"tps": float("nan")}}

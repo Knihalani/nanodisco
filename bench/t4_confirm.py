@@ -432,6 +432,10 @@ def worker_main(argv):
   a = ap.parse_args(argv)
   sys.path.insert(0, ROOT)
   sys.path.insert(0, BENCH)
+  # persistent compile cache (ND_COMPILE_CACHE=0 opts out): the flag-off "A" side is the
+  # same HLO in every flag worker; timings are post-warm-up, executables identical
+  from perf_gate import _enable_compile_cache
+  _enable_compile_cache()
   if a.check.startswith("flag:"):
     return w_flag(a, a.check[5:])
   if a.check.startswith("xla:"):

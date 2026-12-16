@@ -1007,3 +1007,20 @@ So the native path keeps subnormals, and keeps mass in fp32 (it is 1/128 of the 
 **Inner-loop quality, CPU:** `perf_gate --quality-only` with all four flags on (`ND_RETR_DTYPE=fp16 ND_RETR_NATIVE=1 ND_SLOT_DTYPE=fp16 ND_SLOT_NATIVE=1`) gives PASS quality=ok. The curve fingerprints stay within the gate tolerance (rel 5e-3, abs 1e-3).
 
 **Still to do:** a discovery-level quality A/B before this is used for discovery. The N1 TOST covered the emulation, not this value class. Plus the T4 A/B (Devin job 4b).
+
+## 49. Persistent compile cache in `perf_gate` (and therefore `perf_ab`) and in the `t4_confirm` workers; bitwise
+Found by the eval-tooling sweep (workflow wf_c57217ff-556). Every `perf_gate` process re-traced and re-compiled its programs, and `perf_ab` runs it as rounds × batches × 2 trees child processes. `t4_confirm`'s flag workers each recompiled the same flag-off "A" program.
+
+Both entry points now enable the persistent cache unless `ND_COMPILE_CACHE=0` is set or a cache dir is already configured. In `perf_gate` the setup is inline, because `perf_ab` copies the harness into the 1d73ad4 baseline tree, which has no `enable_if_unset`. tps is measured after warm-up, so only the informational compile-inclusive wall changes. XLA_FLAGS are part of the cache key, so flag A/Bs stay separate.
+
+**Measured (CPU, `--quick --only discrete`, B64).**
+
+| run | wall |
+|---|---|
+| no cache | 7.4 s |
+| first cached run | 6.4 s |
+| warm | **1.9 s** (3.8x) |
+
+Quality fingerprints are identical across all three. `t4_confirm baseline --quick` on CPU: PASS.
+
+The sweep estimates perf_ab on CPU at about 2x (6 children) and on the T4 at 1.4–1.6x, where 12 of 18 children become warm.
