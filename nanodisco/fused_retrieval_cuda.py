@@ -520,6 +520,9 @@ CUDA_SRC_MMA = r"""
 #define LDSM 0
 #endif
 #define VSR (VD + 8)
+#if LDSM && ((KD % 32) || (VD % 32))
+#error "LDSM needs KD and VD multiples of 32 (ldmatrix x4 covers 4 8-wide steps)"
+#endif
 // SACC (SPLIT only): the hi*lo correction products of S accumulate in their own registers
 // (two dependent MMA chains of KD/8 per tile instead of one of 3*KD/8), added in fp32 at the end
 #ifndef SACC
@@ -1213,7 +1216,8 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          ("fastexp", os.environ.get("ND_RETR_WMMA_FASTEXP", "0") == "1"),
          ("dbuf", os.environ.get("ND_RETR_WMMA_DBUF", "0") == "1"),
          # ldmatrix fragment loads, V staged row-major (mma impl only)
-         ("ldsm", impl == "mma" and os.environ.get("ND_RETR_WMMA_LDSM", "0") == "1"),
+         ("ldsm", impl == "mma" and kd % 32 == 0 and vd % 32 == 0
+          and os.environ.get("ND_RETR_WMMA_LDSM", "0") == "1"),
          # split S correction products in separate accumulators (mma impl, split only)
          ("sacc", impl == "mma" and bool(split) and os.environ.get("ND_RETR_WMMA_SACC", "0") == "1"))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
