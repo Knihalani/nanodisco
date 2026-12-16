@@ -78,6 +78,9 @@ BUILTIN = {
     "stats_deploy": {"FAST": "0", "WARM": "0", "SWEEPS": "20", "STATS": "1"},
     "fast_stats_disc": {"FAST": "1", "WARM": "1", "SWEEPS": "2", "STATS": "1"},
     "fast_stats_deploy": {"FAST": "1", "WARM": "0", "SWEEPS": "20", "STATS": "1"},
+    # combined: bitmask leader + bandwidth-form statistics/VI
+    "bitsstats_disc": {"FAST": "0", "LEAD_BITS": "1", "STATS": "1", "WARM": "1", "SWEEPS": "2"},
+    "bitsstats_deploy": {"FAST": "0", "LEAD_BITS": "1", "STATS": "1", "WARM": "0", "SWEEPS": "20"},
     "carry_disc": {"FAST": "0", "WARM": "1", "SWEEPS": "2", "CARRY": "1"},
     "carry_deploy": {"FAST": "0", "WARM": "0", "SWEEPS": "20", "CARRY": "1"},
 }
