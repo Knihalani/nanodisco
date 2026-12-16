@@ -454,6 +454,380 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
 }
 """
 
+CUDA_SRC_MMA = r"""
+// Register-resident flash read with raw mma.sync.m16n8k8 (sm75+).  The S accumulator layout
+// equals the A-operand layout of P, so the online softmax runs in registers (quad shuffles)
+// with no shared-memory round trip for S, P or the row scales.
+#include <cuda_fp16.h>
+#ifndef KD
+#define KD 64
+#endif
+#ifndef VD
+#define VD 64
+#endif
+#ifndef NW
+#define NW 5
+#endif
+#ifndef BMC
+#define BMC 32
+#endif
+#ifndef MSLOTS
+#define MSLOTS 1024
+#endif
+#ifndef DUAL
+#define DUAL 1
+#endif
+#ifndef MAXSIM
+#define MAXSIM 0
+#endif
+#ifndef TIN
+#define TIN float
+#endif
+#ifndef SPLIT
+#define SPLIT 0
+#endif
+#ifndef PREFETCH
+#define PREFETCH 1
+#endif
+#define QP (16 * NW)
+#define NT (32 * NW)
+#define NSPL (SPLIT ? 2 : 1)
+#define QLD (KD * NSPL)
+#define PSCALE 16384.0f
+#define NEG_INF (-__int_as_float(0x7f800000))
+#define NLK ((BMC * KD / 4 + NT - 1) / NT)
+#define NLV ((BMC * VD / 4 + NT - 1) / NT)
+#define KST (KD + 8)
+#define VST (BMC + 8)
+
+typedef unsigned int u32;
+template <typename T> struct Vec4;
+template <> struct Vec4<float> { typedef float4 type; };
+template <> struct Vec4<__half> { typedef uint2 type; };
+typedef Vec4<TIN>::type tin4;
+
+__device__ __forceinline__ void unpack4(const float4 v, float* f) { f[0] = v.x; f[1] = v.y; f[2] = v.z; f[3] = v.w; }
+__device__ __forceinline__ void unpack4(const uint2 v, float* f) {
+  const float2 a = __half22float2(*reinterpret_cast<const __half2*>(&v.x));
+  const float2 c = __half22float2(*reinterpret_cast<const __half2*>(&v.y));
+  f[0] = a.x; f[1] = a.y; f[2] = c.x; f[3] = c.y;
+}
+__device__ __forceinline__ u32 pack2(float x, float y) {
+  __half2 h = __floats2half2_rn(x, y);
+  return *reinterpret_cast<u32*>(&h);
+}
+// x ~= hi + lo (both fp16)
+__device__ __forceinline__ void split2(float x, float y, u32& hi, u32& lo) {
+  __half2 h = __floats2half2_rn(x, y);
+  const float2 f = __half22float2(h);
+  hi = *reinterpret_cast<u32*>(&h);
+  lo = pack2(x - f.x, y - f.y);
+}
+__device__ __forceinline__ void mma16816(float* c, u32 a0, u32 a1, u32 b0) {
+  asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
+               : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a0), "r"(a1), "r"(b0));
+}
+__device__ __forceinline__ float qmax(float x) {
+  x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 1));
+  return fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 2));
+}
+__device__ __forceinline__ float qsum(float x) {
+  x += __shfl_xor_sync(0xffffffffu, x, 1);
+  return x + __shfl_xor_sync(0xffffffffu, x, 2);
+}
+
+extern "C" __global__ void __launch_bounds__(NT) nd_retr(
+    const __half* __restrict__ q, const TIN* __restrict__ keys, const TIN* __restrict__ vals,
+    const float* __restrict__ lmo, const float* __restrict__ lmn, const float* __restrict__ live,
+    float* __restrict__ oo, float* __restrict__ izo, float* __restrict__ mn_out,
+    float* __restrict__ ln_out, float* __restrict__ an_out, float* __restrict__ mx_out) {
+  __shared__ __align__(16) __half Ks[BMC * KST];   // [slot][dim]
+  __shared__ __align__(16) __half Vt[VD * VST];    // [vdim][slot] (transposed)
+#if SPLIT
+  __shared__ __align__(16) __half Ksl[BMC * KST];
+  __shared__ __align__(16) __half Vtl[VD * VST];
+#endif
+  __shared__ float lmo_s[BMC];
+#if DUAL
+  __shared__ float lmn_s[BMC];
+#endif
+#if MAXSIM
+  __shared__ float live_s[BMC];
+#endif
+  const int b = blockIdx.x;
+  const int tid = threadIdx.x;
+  const int w = tid >> 5;
+  const int lane = tid & 31;
+  const int g = lane >> 2;   // rows g and g+8 of this warp's 16
+  const int tg = lane & 3;   // column pair 2tg, 2tg+1
+
+  // Q as A fragments: k-step d covers dims 8d..8d+7
+  u32 qa[KD / 8][2];
+#if SPLIT
+  u32 qla[KD / 8][2];
+#endif
+  {
+    const __half* qw = q + ((size_t)b * QP + w * 16) * QLD;
+#pragma unroll
+    for (int d = 0; d < KD / 8; ++d) {
+      qa[d][0] = *reinterpret_cast<const u32*>(qw + (size_t)g * QLD + 8 * d + 2 * tg);
+      qa[d][1] = *reinterpret_cast<const u32*>(qw + (size_t)(g + 8) * QLD + 8 * d + 2 * tg);
+#if SPLIT
+      qla[d][0] = *reinterpret_cast<const u32*>(qw + (size_t)g * QLD + KD + 8 * d + 2 * tg);
+      qla[d][1] = *reinterpret_cast<const u32*>(qw + (size_t)(g + 8) * QLD + KD + 8 * d + 2 * tg);
+#endif
+    }
+  }
+  float ao[VD / 8][4];
+#pragma unroll
+  for (int t = 0; t < VD / 8; ++t) ao[t][0] = ao[t][1] = ao[t][2] = ao[t][3] = 0.0f;
+  float mo0 = NEG_INF, mo1 = NEG_INF, lo0 = 0.0f, lo1 = 0.0f;   // l: per-lane partial sums
+#if DUAL
+  float an[VD / 8][4];
+#pragma unroll
+  for (int t = 0; t < VD / 8; ++t) an[t][0] = an[t][1] = an[t][2] = an[t][3] = 0.0f;
+  float mn0 = NEG_INF, mn1 = NEG_INF, ln0 = 0.0f, ln1 = 0.0f;
+#endif
+#if MAXSIM
+  float mx0 = NEG_INF, mx1 = NEG_INF;
+#endif
+
+  const TIN* kb = keys + (size_t)b * MSLOTS * KD;
+  const TIN* vb = vals + (size_t)b * MSLOTS * VD;
+#if PREFETCH
+  tin4 kreg[NLK], vreg[NLV];
+#pragma unroll
+  for (int i = 0; i < NLK; ++i) {
+    const int e = 4 * (tid + i * NT);
+    if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + e);
+  }
+#pragma unroll
+  for (int i = 0; i < NLV; ++i) {
+    const int e = 4 * (tid + i * NT);
+    if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + e);
+  }
+#endif
+  for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
+    __syncthreads();  // previous chunk fully consumed
+#pragma unroll
+    for (int i = 0; i < NLK; ++i) {
+      const int e = 4 * (tid + i * NT);
+      if (e < BMC * KD) {
+        float f[4];
+#if PREFETCH
+        unpack4(kreg[i], f);
+#else
+        unpack4(*reinterpret_cast<const tin4*>(kb + (size_t)m0 * KD + e), f);
+#endif
+        __half* dst = Ks + (e / KD) * KST + (e % KD);
+#if SPLIT
+        __half* dsl = Ksl + (e / KD) * KST + (e % KD);
+        u32 h0, l0, h1, l1;
+        split2(f[0], f[1], h0, l0);
+        split2(f[2], f[3], h1, l1);
+        reinterpret_cast<u32*>(dst)[0] = h0; reinterpret_cast<u32*>(dst)[1] = h1;
+        reinterpret_cast<u32*>(dsl)[0] = l0; reinterpret_cast<u32*>(dsl)[1] = l1;
+#else
+        reinterpret_cast<u32*>(dst)[0] = pack2(f[0], f[1]);
+        reinterpret_cast<u32*>(dst)[1] = pack2(f[2], f[3]);
+#endif
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < NLV; ++i) {
+      const int e = 4 * (tid + i * NT);
+      if (e < BMC * VD) {
+        float f[4];
+#if PREFETCH
+        unpack4(vreg[i], f);
+#else
+        unpack4(*reinterpret_cast<const tin4*>(vb + (size_t)m0 * VD + e), f);
+#endif
+        const int slot = e / VD, c = e % VD;
+#pragma unroll
+        for (int u = 0; u < 4; ++u) {
+          const __half h = __float2half_rn(f[u]);
+          Vt[(c + u) * VST + slot] = h;
+#if SPLIT
+          Vtl[(c + u) * VST + slot] = __float2half_rn(f[u] - __half2float(h));
+#endif
+        }
+      }
+    }
+    for (int e = tid; e < BMC; e += NT) {
+      lmo_s[e] = lmo[(size_t)b * MSLOTS + m0 + e];
+#if DUAL
+      lmn_s[e] = lmn[(size_t)b * MSLOTS + m0 + e];
+#endif
+#if MAXSIM
+      live_s[e] = live[(size_t)b * MSLOTS + m0 + e];
+#endif
+    }
+#if PREFETCH
+    if (m0 + BMC < MSLOTS) {
+#pragma unroll
+      for (int i = 0; i < NLK; ++i) {
+        const int e = 4 * (tid + i * NT);
+        if (e < BMC * KD) kreg[i] = *reinterpret_cast<const tin4*>(kb + (size_t)(m0 + BMC) * KD + e);
+      }
+#pragma unroll
+      for (int i = 0; i < NLV; ++i) {
+        const int e = 4 * (tid + i * NT);
+        if (e < BMC * VD) vreg[i] = *reinterpret_cast<const tin4*>(vb + (size_t)(m0 + BMC) * VD + e);
+      }
+    }
+#endif
+    __syncthreads();
+
+    // S = Q K^T: tile j covers slots 8j..8j+7; s[j][0..1] row g, s[j][2..3] row g+8, cols 2tg, 2tg+1
+    float s[BMC / 8][4];
+#pragma unroll
+    for (int j = 0; j < BMC / 8; ++j) {
+      s[j][0] = s[j][1] = s[j][2] = s[j][3] = 0.0f;
+#pragma unroll
+      for (int d = 0; d < KD / 8; ++d) {
+        const u32 kf = *reinterpret_cast<const u32*>(Ks + (8 * j + g) * KST + 8 * d + 2 * tg);
+        mma16816(s[j], qa[d][0], qa[d][1], kf);
+#if SPLIT
+        mma16816(s[j], qla[d][0], qla[d][1], kf);
+        const u32 kl = *reinterpret_cast<const u32*>(Ksl + (8 * j + g) * KST + 8 * d + 2 * tg);
+        mma16816(s[j], qa[d][0], qa[d][1], kl);
+#endif
+      }
+    }
+
+    // online softmax in registers
+    float co0 = NEG_INF, co1 = NEG_INF;
+#if DUAL
+    float cn0 = NEG_INF, cn1 = NEG_INF;
+#endif
+#pragma unroll
+    for (int j = 0; j < BMC / 8; ++j) {
+#pragma unroll
+      for (int h = 0; h < 2; ++h) {
+        const int c = 8 * j + 2 * tg + h;
+        const float lo_ = lmo_s[c];
+        co0 = fmaxf(co0, s[j][h] + lo_);
+        co1 = fmaxf(co1, s[j][2 + h] + lo_);
+#if DUAL
+        const float ln_ = lmn_s[c];
+        cn0 = fmaxf(cn0, s[j][h] + ln_);
+        cn1 = fmaxf(cn1, s[j][2 + h] + ln_);
+#endif
+#if MAXSIM
+        if (live_s[c] > 0.0f) {
+          mx0 = fmaxf(mx0, s[j][h]);
+          mx1 = fmaxf(mx1, s[j][2 + h]);
+        }
+#endif
+      }
+    }
+    const float nmo0 = fmaxf(mo0, qmax(co0)), nmo1 = fmaxf(mo1, qmax(co1));
+    const float ro0 = expf(mo0 - nmo0), ro1 = expf(mo1 - nmo1);
+    mo0 = nmo0; mo1 = nmo1;
+    lo0 *= ro0; lo1 *= ro1;
+#pragma unroll
+    for (int t = 0; t < VD / 8; ++t) { ao[t][0] *= ro0; ao[t][1] *= ro0; ao[t][2] *= ro1; ao[t][3] *= ro1; }
+#if DUAL
+    const float nmn0 = fmaxf(mn0, qmax(cn0)), nmn1 = fmaxf(mn1, qmax(cn1));
+    const float rn0 = expf(mn0 - nmn0), rn1 = expf(mn1 - nmn1);
+    mn0 = nmn0; mn1 = nmn1;
+    ln0 *= rn0; ln1 *= rn1;
+#pragma unroll
+    for (int t = 0; t < VD / 8; ++t) { an[t][0] *= rn0; an[t][1] *= rn0; an[t][2] *= rn1; an[t][3] *= rn1; }
+#endif
+
+    // O += P V, one 8-slot k-step per S tile; P goes straight from the S registers
+#pragma unroll
+    for (int j = 0; j < BMC / 8; ++j) {
+      const int c = 8 * j + 2 * tg;
+      const float l0 = lmo_s[c], l1 = lmo_s[c + 1];
+      const float p00 = expf(s[j][0] + l0 - mo0), p01 = expf(s[j][1] + l1 - mo0);
+      const float p10 = expf(s[j][2] + l0 - mo1), p11 = expf(s[j][3] + l1 - mo1);
+      lo0 += p00 + p01; lo1 += p10 + p11;
+#if SPLIT
+      u32 pa0, pa1, pl0, pl1;
+      split2(p00 * PSCALE, p01 * PSCALE, pa0, pl0);
+      split2(p10 * PSCALE, p11 * PSCALE, pa1, pl1);
+#else
+      const u32 pa0 = pack2(p00, p01), pa1 = pack2(p10, p11);
+#endif
+#if DUAL
+      const float k0 = lmn_s[c], k1 = lmn_s[c + 1];
+      const float q00 = expf(s[j][0] + k0 - mn0), q01 = expf(s[j][1] + k1 - mn0);
+      const float q10 = expf(s[j][2] + k0 - mn1), q11 = expf(s[j][3] + k1 - mn1);
+      ln0 += q00 + q01; ln1 += q10 + q11;
+#if SPLIT
+      u32 na0, na1, nl0, nl1;
+      split2(q00 * PSCALE, q01 * PSCALE, na0, nl0);
+      split2(q10 * PSCALE, q11 * PSCALE, na1, nl1);
+#else
+      const u32 na0 = pack2(q00, q01), na1 = pack2(q10, q11);
+#endif
+#endif
+#pragma unroll
+      for (int t = 0; t < VD / 8; ++t) {
+        const u32 vf = *reinterpret_cast<const u32*>(Vt + (8 * t + g) * VST + 8 * j + 2 * tg);
+        mma16816(ao[t], pa0, pa1, vf);
+#if DUAL
+        mma16816(an[t], na0, na1, vf);
+#endif
+#if SPLIT
+        mma16816(ao[t], pl0, pl1, vf);
+        const u32 vl = *reinterpret_cast<const u32*>(Vtl + (8 * t + g) * VST + 8 * j + 2 * tg);
+        mma16816(ao[t], pa0, pa1, vl);
+#if DUAL
+        mma16816(an[t], nl0, nl1, vf);
+        mma16816(an[t], na0, na1, vl);
+#endif
+#endif
+      }
+    }
+  }
+
+  // epilogue
+  lo0 = qsum(lo0); lo1 = qsum(lo1);
+  const float io0 = 1.0f / lo0, io1 = 1.0f / lo1;
+#if SPLIT
+  const float so0 = io0 * (1.0f / PSCALE), so1 = io1 * (1.0f / PSCALE);
+#else
+  const float so0 = io0, so1 = io1;
+#endif
+  const size_t r0 = (size_t)b * QP + w * 16 + g, r1 = r0 + 8;
+#pragma unroll
+  for (int t = 0; t < VD / 8; ++t) {
+    *reinterpret_cast<float2*>(oo + r0 * VD + 8 * t + 2 * tg) = make_float2(ao[t][0] * so0, ao[t][1] * so0);
+    *reinterpret_cast<float2*>(oo + r1 * VD + 8 * t + 2 * tg) = make_float2(ao[t][2] * so1, ao[t][3] * so1);
+  }
+#if DUAL
+  ln0 = qsum(ln0); ln1 = qsum(ln1);
+#if SPLIT
+  const float sn = 1.0f / PSCALE;
+#else
+  const float sn = 1.0f;
+#endif
+#pragma unroll
+  for (int t = 0; t < VD / 8; ++t) {
+    *reinterpret_cast<float2*>(an_out + r0 * VD + 8 * t + 2 * tg) = make_float2(an[t][0] * sn, an[t][1] * sn);
+    *reinterpret_cast<float2*>(an_out + r1 * VD + 8 * t + 2 * tg) = make_float2(an[t][2] * sn, an[t][3] * sn);
+  }
+#endif
+#if MAXSIM
+  mx0 = qmax(mx0); mx1 = qmax(mx1);
+#endif
+  if (tg == 0) {
+    izo[r0] = io0; izo[r1] = io1;
+#if DUAL
+    mn_out[r0] = mn0; mn_out[r1] = mn1;
+    ln_out[r0] = ln0; ln_out[r1] = ln1;
+#endif
+#if MAXSIM
+    mx_out[r0] = mx0; mx_out[r1] = mx1;
+#endif
+  }
+}
+"""
+
 _PTX_VERSION = os.environ.get("ND_WMMA_PTX_VERSION", "7.0")  # lowered so older drivers can JIT it
 
 
@@ -511,13 +885,14 @@ def available():
 
 
 @functools.lru_cache(maxsize=None)
-def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True):
+def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True,
+                impl="wmma"):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
     raise RuntimeError("NVRTC not found: pip install nvidia-cuda-nvrtc-cu12 nvidia-cuda-runtime-cu12")
   prog = ctypes.c_void_p()
-  src = CUDA_SRC.encode()
+  src = (CUDA_SRC_MMA if impl == "mma" else CUDA_SRC).encode()
   rc = lib.nvrtcCreateProgram(ctypes.byref(prog), src, b"nd_retr.cu", 0, None, None)
   if rc != 0:
     raise RuntimeError(f"nvrtcCreateProgram failed: {rc}")
@@ -572,7 +947,7 @@ def _lowering(ctx, *args, cfg):
   b = ctx.avals_in[0].shape[0]
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
                     cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
-                    cfg.get("prefetch", True))
+                    cfg.get("prefetch", True), cfg.get("impl", "wmma"))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, 1, 1, params)
@@ -631,5 +1006,6 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
   cfg = (("kd", kd), ("vd", vd), ("nw", nw), ("bmc", bmc), ("m", m), ("dual", dual), ("maxsim", maxsim),
          ("tin", tin), ("arch", _arch()), ("qp", qp), ("split", bool(split)),
          ("vec4", os.environ.get("ND_RETR_WMMA_VEC4", "1") == "1"),
-         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "1") == "1"))
+         ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "1") == "1"),
+         ("impl", os.environ.get("ND_RETR_WMMA_IMPL", "wmma")))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
