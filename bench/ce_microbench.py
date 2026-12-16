@@ -1,7 +1,8 @@
 """Isolate the R30 CE planner (rule_episodic._ce_plan) at the shapes groups-CMA discovery runs it.
 
   python bench/ce_microbench.py [--groups base16,fewact,hidim] [--pop 24] [--scen 6] [--batch 24]
-                                [--windows 6] [--reps 3] [--variants off,disc,lead_only,deploy,fast_disc,fast_deploy]
+                                [--windows 6] [--reps 3] [--variants off,disc,lead_only,deploy,fast_disc,fast_deploy,
+                                                            bits_disc,bits_lead_only,bits_deploy]
                                 [--hlo 1] [--dump DIR] [--compare 1] [--out reports/ce_microbench.jsonl]
 
 Real call nesting (blackbox_groups.cma_refine_groups -> make_group_fitness -> popfitness):
@@ -23,7 +24,9 @@ window body without the planner (key generation and a reduction only) = the CE-o
 Variant spec: name or name:K=V,K=V where K sets rule_episodic.CE_<K> (typed like the current value) when
 that attribute exists, and always the env var ND_CE_<K> (so trace-time env flags like FAST_LEAD work).
 Built-ins: off | disc (discovery: WARM=1 SWEEPS=2) | lead_only (disc with SWEEPS=0: clustering+scatter
-only) | deploy (WARM=0 SWEEPS=20) | fast_disc | fast_deploy (same with FAST=1).
+only) | deploy (WARM=0 SWEEPS=20) | fast_disc | fast_deploy (same with FAST=1) | bits_disc | bits_lead_only |
+bits_deploy (same with LEAD_BITS=1: rule_episodic._ce_lead_bits, the bitmask leader clustering) |
+bitsfast_disc | bitsfast_deploy (LEAD_BITS=1 with FAST=1: bitmask leader + FAST's folded VI normalisation).
 
 Outputs per (group, variant): s/window (median of reps, W windows per call, compile excluded), and with
 --hlo 1 the compiled-HLO anatomy: every while loop (trip count, nesting, carried leaf shapes, kernels per
@@ -58,6 +61,11 @@ BUILTIN = {
     "deploy": {"FAST": "0", "WARM": "0", "SWEEPS": "20"},
     "fast_disc": {"FAST": "1", "WARM": "1", "SWEEPS": "2"},
     "fast_deploy": {"FAST": "1", "WARM": "0", "SWEEPS": "20"},
+    "bits_disc": {"FAST": "0", "LEAD_BITS": "1", "WARM": "1", "SWEEPS": "2"},
+    "bits_lead_only": {"FAST": "0", "LEAD_BITS": "1", "WARM": "1", "SWEEPS": "0"},
+    "bits_deploy": {"FAST": "0", "LEAD_BITS": "1", "WARM": "0", "SWEEPS": "20"},
+    "bitsfast_disc": {"FAST": "1", "LEAD_BITS": "1", "WARM": "1", "SWEEPS": "2"},
+    "bitsfast_deploy": {"FAST": "1", "LEAD_BITS": "1", "WARM": "0", "SWEEPS": "20"},
 }
 
 
@@ -388,7 +396,7 @@ def main():
   ap_.add_argument("--batch", type=int, default=24)
   ap_.add_argument("--windows", type=int, default=6, help="chained windows per call (inner steps)")
   ap_.add_argument("--reps", type=int, default=3)
-  ap_.add_argument("--variants", default="off,disc,lead_only,deploy,fast_disc,fast_deploy")
+  ap_.add_argument("--variants", default="off,disc,lead_only,deploy,fast_disc,fast_deploy,bits_disc,bits_lead_only,bits_deploy")
   ap_.add_argument("--cond", type=int, default=1, help="lax.cond every 5th window like the validation cond")
   ap_.add_argument("--hlo", type=int, default=1)
   ap_.add_argument("--dump", default="", help="directory for compiled HLO text per (group, variant)")
@@ -496,7 +504,7 @@ def main():
         if flags is None:
           continue
         ref_flags = {k: v for k, v in flags.items() if k in ("WARM", "SWEEPS")}
-        ref_flags.update(FAST="0")
+        ref_flags.update(FAST="0", LEAD_BITS="0")
         key = tuple(sorted(ref_flags.items()))
         if key not in refs:
           with Flags(re_mod, ref_flags):

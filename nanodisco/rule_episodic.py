@@ -161,6 +161,17 @@ CE_ALPHA = float(_os.environ.get("ND_CE_ALPHA", "3.0"))  # used when params has 
 #    max_a r_hat, so CE_SWEEPS can be small (stationary mode only).  Semantic change.
 CE_FAST = _os.environ.get("ND_CE_FAST", "0") == "1"
 CE_WARM = _os.environ.get("ND_CE_WARM", "0") == "1"
+#  CE_LEAD_BITS (opt-in, default off; key descriptor only; takes precedence over the CE_FAST
+#    leader path): the leader clustering as a bitmask recurrence.  Every similarity is computed
+#    before the sequential part (window x window-start centroids, window Gram), reduced to
+#    "best old slot" and per-step conflict bitmasks, and the sequential part is a T-step chain of
+#    elementwise integer ops on (B,) words (unrolled: XLA CPU fuses it into one kernel, GPU
+#    unverified) instead of ~10 kernels x T steps re-reading / rewriting the (B,C,F) centroid
+#    table (7.3 GB -> ~0.34 GB per window at discovery width, bench/ce_microbench.py).  Cluster ids are
+#    the default's whenever the precomputed similarities round to the same side of theta and
+#    the same argmax (rounding class; see _ce_lead_bits and bench/test_ce_lead.py).
+CE_LEAD_BITS = _os.environ.get("ND_CE_LEAD_BITS", "0") == "1"
+CE_LEAD_UNROLL = int(_os.environ.get("ND_CE_LEAD_UNROLL", "64"))  # unroll factor of the bitmask chain
 # Learned trust gate on the planner (opt-in through the rule itself: active only when the rule
 # has a "ce_gate" leaf, shape (CE_GATE_DIM,)).  The fixed alpha applies the planner everywhere;
 # measured failure modes are state-dependent (slot saturation on pixel envs, R35/R36; the early
@@ -289,6 +300,8 @@ def _ce_plan(params, memory, agent_out, actions, rewards, terminal):
 
   if CE_DESC in ("exact", "oracle"):
     cent, used, t_end, cids, tclk, blocked = _ce_assign_exact(memory, desc, terminal)
+  elif CE_LEAD_BITS:
+    cent, used, t_end, cids, tclk = _ce_lead_bits(dc, terminal, memory, theta)
   elif CE_FAST and _os.environ.get("ND_CE_FAST_LEAD", "1") == "1":
     cent, used, t_end, cids, tclk = _ce_lead_fast(dc, terminal, memory, theta)
   else:
@@ -403,6 +416,86 @@ def _ce_lead_fast(dc, terminal, memory, theta):
   return cent, used, t_end, cids, tclk
 
 
+
+
+def _ce_lead_bits(dc, terminal, memory, theta):
+  """Leader clustering of the window dc (T,B,F) against memory["ce_cent"], CE_LEAD_BITS form.
+
+  Same decisions as the default scan (up to rounding of the dot products).  A slot's centroid
+  is the descriptor that opened it and never changes, so step t sees
+    old slots  (id < used0):   x_t . cent0[c]   -> best value m_old[t], first argmax a_old[t]
+    window slots opened at s<t: x_t . x_s       -> Gram g[t,s]
+  and opens a slot iff every visible similarity is < theta and used < C.  "Old slots" do not
+  depend on the scan, so the only sequential state is the set E of window steps that opened a
+  slot: t is new iff  cand[t] = (m_old[t] < theta)  and  conf[t] & E == 0  and  used < C,
+  with conf[t] the bitmask of steps s<t with not(g[t,s] < theta).  That chain is elementwise
+  on (B,) uint32 words; cids follow afterwards in parallel:
+    new step t      -> used0 + #new steps before t
+    otherwise       -> argmax over [old slots | window slots], first index on ties (old ids are
+                       lower; window slot ids increase with the opening step), as jnp.argmax.
+  NaN similarities behave as in the default (max/argmax propagate NaN, NaN < theta is False).
+  """
+  cent0, used0, t0 = memory["ce_cent"], memory["ce_used"], memory["ce_t"]
+  steps, batch = dc.shape[0], dc.shape[1]
+  c = cent0.shape[1]
+  slot_ids = jnp.arange(c)
+  sidx = jnp.arange(steps)
+  nwords = (steps + 31) // 32
+  dcb = jnp.swapaxes(dc, 0, 1)  # (B,T,F): one layout for both matmuls and the centroid write
+  # old slots: one matmul, reduced to best value / first argmax per (b, t)
+  s_old = jnp.einsum("btf,bcf->btc", dcb, cent0)
+  s_old = jnp.where(slot_ids[None, None] < used0[:, None, None], s_old, -jnp.inf)
+  m_old, a_old = jnp.max(s_old, -1), jnp.argmax(s_old, -1).astype(jnp.int32)  # (B,T)
+  # window slots: Gram over the window, conflict bitmasks over earlier steps (32 steps per word)
+  gram = jnp.einsum("btf,bsf->bts", dcb, dcb)  # (B,T,S)
+  prior = sidx[None, :] < sidx[:, None]  # (T,S): s < t
+  confb = (~(gram < theta) & prior[None]).astype(jnp.uint32)
+  confb = jnp.pad(confb, ((0, 0), (0, 0), (0, nwords * 32 - steps))).reshape(batch, steps, nwords, 32)
+  conf = jnp.sum(confb << jnp.arange(32, dtype=jnp.uint32), -1, dtype=jnp.uint32)  # (B,T,W); distinct bits: sum == or
+
+  # The only sequential part: E (window steps that opened a slot, nwords (B,) uint32 words), the
+  # slot count and the episode clock.  No per-step outputs, so the unrolled chain can fuse into a
+  # single elementwise kernel; new[t] and the cluster ids are read back from E afterwards.
+  bits = [jnp.where(sidx // 32 == w, jnp.uint32(1) << (sidx % 32).astype(jnp.uint32), jnp.uint32(0))
+          for w in range(nwords)]  # (T,) per word: step t's bit
+
+  def chain(carry, inp):
+    emask, used, t = carry
+    cd, cf, term, bit = inp
+    hit = (cf[:, 0] & emask[0]) != 0
+    for w in range(1, nwords):
+      hit = hit | ((cf[:, w] & emask[w]) != 0)
+    new = cd & ~hit & (used < c)
+    emask = tuple(e | jnp.where(new, b, jnp.uint32(0)) for e, b in zip(emask, bit))
+    return (emask, used + new.astype(jnp.int32), jnp.where(term, 0, t + 1)), None
+  (emask, used, t_end), _ = jax.lax.scan(
+      chain, (tuple(jnp.zeros((batch,), jnp.uint32) for _ in range(nwords)), used0, t0),
+      ((m_old < theta).T, jnp.swapaxes(conf, 0, 1), terminal, bits), unroll=max(1, min(steps, CE_LEAD_UNROLL)))
+  # new[b,t] and rank[b,t] = #new steps before t, from E's bits (popcounts, elementwise)
+  wt, bt = sidx // 32, (sidx % 32).astype(jnp.uint32)
+  below = (jnp.uint32(1) << bt) - jnp.uint32(1)  # bits of the steps before t in t's word
+  new = jnp.zeros((batch, steps), bool)
+  rank = jnp.zeros((batch, steps), jnp.int32)
+  for w, e in enumerate(emask):
+    e = e[:, None]
+    new = new | ((wt == w)[None] & (((e >> bt[None]) & jnp.uint32(1)) != 0))
+    pc_all = jax.lax.population_count(e).astype(jnp.int32)
+    pc_below = jax.lax.population_count(e & below[None]).astype(jnp.int32)
+    rank = rank + jnp.where((wt > w)[None], pc_all, jnp.where((wt == w)[None], pc_below, 0))
+  slot_t = used0[:, None] + rank  # (B,T): slot opened at step t (if it opened one)
+  # cluster ids: argmax over [old slots | window slots opened before t], first index on ties
+  s_win = jnp.where(new[:, None, :] & prior[None], gram, -jnp.inf)
+  m_win, a_win = jnp.max(s_win, -1), jnp.argmax(s_win, -1)
+  use_old = (m_old >= m_win) | jnp.isnan(m_old)
+  best = jnp.where(use_old, a_old, jnp.take_along_axis(slot_t, a_win, axis=1))
+  cids = jnp.where(new, slot_t, best).astype(jnp.int32).T  # (T,B)
+  # centroids: write only the opened rows (slot ids are unique; other rows are dropped)
+  cent = cent0.at[jnp.arange(batch)[:, None], jnp.where(new, slot_t, c)].set(dcb, mode="drop")
+  # episode clock per step, closed form of t_next = where(term, 0, t + 1) (used when CE_H > 0)
+  lastle = jax.lax.cummax(jnp.where(terminal, sidx[:, None], -1), axis=0)  # last terminal step <= t
+  lastlt = jnp.concatenate([jnp.full((1, batch), -1, lastle.dtype), lastle[:-1]], 0)
+  tclk = jnp.where(lastlt >= 0, sidx[:, None] - lastlt - 1, t0[None] + sidx[:, None]).astype(t0.dtype)
+  return cent, used, t_end, cids, tclk
 
 
 def ce_rule_static(base_static, base_rule, active):
