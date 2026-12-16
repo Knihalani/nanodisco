@@ -1107,3 +1107,40 @@ Check (CPU, v10): every k150/k300/catch JSON entry is identical. Wall 33/32 s �
 - **Native half slot tables were a net loss here.** Half tables are not fp32, so they failed the `shared_qk` precondition. The read then fell back to the unshared path, which recomputes the full similarity GEMM for the post-write read. Commit dae3495 keeps them on the shared path when the fused kernel (§56) is on.
 - Half tables do cut memory: pop 48 runs at cost ratio 4.56 for 6x the population.
 - **FLOP attribution** (CPU HLO of `jit_popfitness`, dots weighted by loop trip counts): the two retrieval GEMM families are about 52% of discovery FLOPs (`bqm,bmv` 35%, `bqk,bmk` 17.5%). The agent/rollout dense layers (`...i,io->...o` and their jvp/transposes) are about 35%.
+
+## 56. Fused flash-style retrieval kernels (`ND_RETR_FUSED`): opt-in; T4 measurement pending
+**Why.** At the discovery shape the two retrieval GEMM families are about 52% of FLOPs (§55), and they are bandwidth-bound on the (B,Q,M) score tensor. On the T4 at B=1152, Q=80, M=1024, K=V=64, the XLA read costs:
+
+| XLA read | fp32 | fp16 native |
+|---|---|---|
+| one read (sim + softmax + readout) | 17.2 ms | 13.7 ms |
+| shared-QK pair (pre- and post-write reads with novelty, as the rule does each step) | 29.6 ms | 26.0 ms |
+
+A fused kernel keeps the scores on chip. It streams the slot table once per memory instance with an online softmax.
+
+**What was built.** Every flag is opt-in, and the default path is bitwise unchanged (CMA sha f7e45a77 re-verified after each commit).
+- `nanodisco/fused_retrieval.py`
+  - Pallas kernels:
+    - `fused_softmax_read`: a single read over 1 or more value tables.
+    - `fused_dual_read`: one pass gives the pre-write read and the post-write online-softmax state over the unwritten slots. The post-write state uses the decayed log-mass and masks the overwritten slots. Optionally it also gives the per-query max similarity over live slots, for novelty.
+    - `merge_written`: folds the T written rows into that state afterwards. The written rows depend on the pre-write read, so they cannot join the same pass.
+  - `rule_episodic` routes the shared-QK reads through these kernels:
+    - `ND_RETR_FUSED=1` uses the single read.
+    - `=dual` uses the dual read.
+    - `=interpret` and `=interpret_dual` run the same kernels on any backend, for testing.
+  - Half slot tables keep the shared-QK path when the fused read is on.
+- **Pallas on the T4 is refused.** XLA reports: "Triton support is only enabled for Ampere GPUs (compute capability 8.0) and up". So there are two further backends:
+  - `nanodisco/fused_retrieval_triton.py`: the same kernels in the Triton DSL, launched by jax-triton through jaxlib's `triton_kernel_call`, which bypasses XLA's emitter. A `custom_vmap` rule folds the population axes into the instance axis. Triton 3.9 emits no tensor-core MMA below sm80, so this backend uses FMA dots on the T4.
+  - `nanodisco/fused_retrieval_cuda.py`: hand-written CUDA with `nvcuda::wmma` fp16 tiles (fp32 accumulation).
+    - One block per memory instance and one warp per 16 queries, so Q is padded to 80, not 128.
+    - Slots are staged in 32-row chunks in shared memory.
+    - It is compiled at first use with NVRTC; the PTX `.version` is lowered to 7.0 for older drivers.
+    - It is launched through the same jaxlib custom call.
+    - It assembles for sm_75: the dual kernel uses 166 registers and 35.6 KiB of shared memory.
+  - `ND_RETR_FUSED_BACKEND=auto` picks wmma for fp16 reads on sm70–79, triton for other reads below sm80, and pallas on sm80+.
+
+**Checks (CPU, interpreter).**
+- CMA hist with `interpret` and with `interpret_dual` equals the default to 2e-8. The dual path was confirmed to run (9 dual traces).
+- `bench/test_fused_retrieval.py` runs apply_rule for 8 steps covering dead, mixed and live slots, with novelty on and KEY_EMA. Both fused modes match the XLA reads: fp32 to ≤1.2e-6, fp16 to 2.4e-4. The novelty branch is exercised.
+- The fp16 fused-dual CMA hist [−1.0499, −0.9748, −0.9771] matches the XLA native-fp16 hist [−1.0499, −1.0446, −1.0695] at gen 0. Later gens differ because fp16 rounding changes elite selection. `perf_gate --quality-only` with all half flags and the fused dual read gives PASS quality=ok.
+- The T4 microbenchmark (`bench/t4_fused_probe.py`) and the discovery-shape A/B are queued on Devin (job 6).
