@@ -30,6 +30,7 @@ SLOTS = 128
 MEMVEC = 12
 NUM_PROBES = 16
 HORIZON = 20
+_COMPILED = {}  # AOT executables for compile_once runners, keyed by arg shapes
 _RUNNERS = {}  # compile-once cache: (env, batch, n_updates, lr, epochs) -> (env, jitted runner)
 
 
@@ -86,20 +87,42 @@ def evaluate(rule, env_name, n_updates=200, batch=256, inner_lr=1e-3, epochs=2, 
     if jrun is None:
       jrun = jax.jit(run)
       _RUNNERS[ckey] = (env, jrun)
-    scan = lambda ap, op, rm: jrun(ap, op, rm, rule, env_state, obs, astate, rngs)
+    args = (aparams, opt, memory, rule, env_state, obs, astate, rngs)
   else:
-    scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
+    jrun = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
         ap, op, rule, rm, env["step"], env_state, obs, astate, rngs,
         act_dim, HIDDEN, inner_lr, validation_fn, epochs=epochs, validation_stride=4))
+    args = (aparams, opt, memory)
 
-  t0 = time.time()
-  carry, (vals, losses) = scan(aparams, opt, memory)
-  jax.block_until_ready(vals)
-  compile_t = time.time() - t0
-  t0 = time.time()
-  carry, (vals, losses) = scan(aparams, opt, memory)
-  jax.block_until_ready(vals)
-  dt = time.time() - t0
+  if os.environ.get("ND_CONTEVAL_WARM", "0") == "1":
+    # legacy timing: first call = compile + one execution, then a second, timed execution
+    t0 = time.time()
+    carry, (vals, losses) = jrun(*args)
+    jax.block_until_ready(vals)
+    compile_t = time.time() - t0
+    t0 = time.time()
+    carry, (vals, losses) = jrun(*args)
+    jax.block_until_ready(vals)
+    dt = time.time() - t0
+  else:
+    # AOT: compile separately, execute ONCE (the old second call re-ran the whole
+    # identical scan only for timing).  Same executable, same inputs => same values.
+    # compile_time is now pure compile; wall_time is the first execution.
+    t0 = time.time()
+    ak = None
+    if compile_once:  # keep the in-process reuse that _RUNNERS gave the jitted runner
+      ak = (ckey, jax.tree.structure(args),
+            tuple((np.shape(x), np.result_type(x)) for x in jax.tree.leaves(args)))
+    compiled = _COMPILED.get(ak) if ak is not None else None
+    if compiled is None:
+      compiled = jrun.lower(*args).compile()
+      if ak is not None:
+        _COMPILED[ak] = compiled
+    compile_t = time.time() - t0
+    t0 = time.time()
+    carry, (vals, losses) = compiled(*args)
+    jax.block_until_ready(vals)
+    dt = time.time() - t0
   total = n_updates * HORIZON * batch
   v = np.asarray(vals)
   return {"curve": v, "trans_per_s": total / dt, "wall_time": dt, "losses": np.asarray(losses),

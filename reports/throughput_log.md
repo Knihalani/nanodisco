@@ -1060,3 +1060,15 @@ Every launch is now built up front. Unit construction is host-side, cached and s
 - The sweep measured 1.40x cold and 1.29x warm at K150 with 3 groups.
 
 T4: about 1.0–1.2x (compile overlap only), so the default stays serial there. `wave_gate` calls `run_grid` once per look, and it is on the critical path between waves.
+
+## 52. `cont_evaluate.evaluate`: AOT compile plus ONE execution instead of two; bitwise
+The continuous harness ran the whole inner-training scan twice with identical inputs. The first call was compile plus run; the second existed only to time execution. It now does `jrun.lower(*args).compile()`, which is timed as `compile_time`, and then runs the executable once, timed as `wall_time`. With `NANODISCO_COMPILE_ONCE=1` the compiled executable is cached by argument shapes, which keeps the in-process reuse `_RUNNERS` gave. `ND_CONTEVAL_WARM=1` restores the old double run.
+
+**Check (CPU, halfcheetah, 8 updates × B64, no compile cache).** Curves and losses are identical (`array_equal`) for both compile-once modes.
+
+| | total | compile | execution | executions |
+|---|---|---|---|---|
+| before | 42.1 s | 14.2 s (includes 1 execution) | 4.6 s | 2 |
+| after | 35.5 s | 9.1 s | 4.6 s | 1 |
+
+At the §34 config (60 updates × B256, 516 s), execution is about 240 s per pass, so the expected total is about 280 s, roughly **1.85x**. The continuous track is on Hold in the roadmap, so this matters when it resumes.
