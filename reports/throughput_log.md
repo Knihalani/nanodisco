@@ -1630,3 +1630,32 @@ A CPU decomposition at small shape shows no 2x from either component (CE warm-2 
   - `best_floor=0` leaves the CMA mean path untouched and rejected every candidate in the tiny run, returning the start rule.
 - For real waves use a tolerance such as 0.5, since validation noise alone can put some term below the start.
 - How to set it: `NANODISCO_FIDELITY='{"best_floor": 0.5}'`.
+
+### `plus` (new + learned CE trust gate + 2x hidim ranking instances)
+
+- **Wave:** 7320 s, CMA dim 267 (262 + `ce_gate`).
+- **Gate:** REJECT, no bound crossed after 4 looks.
+- **Probe:** start rule again, since the gate rejected.
+
+**Scoreboard** (168 s), % lower regret than the start rule:
+
+| group | auc | final | late |
+|---|---|---|---|
+| base16 | +9.3 [6.8, 11.8] | +13.7 | +12.3 |
+| chainlike | +9.0 | +19.2 | +18.9 |
+| fewact | +10.1 | +11.3 [0.9, 23.2] | +12.8 |
+| manyact | +10.2 | +19.5 | +18.4 |
+| biglong | +7.5 | +9.8 | +12.2 |
+| hidim | **−8.7 [−16.2, −1.2]** | −34.9 (n.s.) | −30.0 [−56.9, −1.1] |
+| hidimlong | **−14.3 [−19.5, −8.7]** | −46.2 [−74.9, −18.9] | −51.5 |
+| overall | **+3.29 [+1.79, +4.76]** (118/50) | −1.1 (n.s.) | −1.0 (n.s.) |
+
+**Reading.**
+- `plus` keeps the five-group gains: every low-dim CI is above 0 on all three metrics.
+- It roughly halves the high-dim damage on auc compared with `new`:
+  - hidim −8.7 vs −13.8;
+  - hidimlong −14.3 vs −22.6;
+  - hidimlong final −46 vs −73.
+- Its overall auc, +3.29%, is the best of the three arms.
+- Doubling hidim's ranking instances helps, as R32 predicted, but does not remove the regression. hidimlong was not doubled, and its damage is the larger.
+- Not a WIN under the step-5 rule.
