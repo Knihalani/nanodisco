@@ -19,7 +19,7 @@ def main():
   out = f"/tmp/ruletest_{os.path.basename(rule).replace('.pkl','')}_{env}.pkl"
   envvars = dict(os.environ)
   envvars.update({
-    "DSTAGES": "1", "DEPOCHS": "2", "DINNER_LR": "1e-2", "DSEG": "250",
+    "DSTAGES": "1", "DEPOCHS": "2", "DINNER_LR": os.environ.get("RT_INNER_LR", "1e-2"), "DSEG": "250", "DPROBES": "16",
     "BRAX_BACKEND": "spring", "XLA_PYTHON_CLIENT_MEM_FRACTION": "0.20",
     "XLA_FLAGS": "--xla_gpu_enable_command_buffer=",
   })

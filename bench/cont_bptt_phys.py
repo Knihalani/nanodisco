@@ -23,7 +23,7 @@ import nanodisco.compilecache as _cc
 _cc.enable()
 from nanodisco import contmdps, contenvs, agent_cont, rule_cont
 from nanodisco.core import Adam
-from bench.cont_bptt import inner_train_scan, make_meta_objective, HORIZON, HIDDEN
+from bench.cont_bptt import inner_train_scan, make_meta_objective, make_meta_objective_velocity, HORIZON, HIDDEN
 
 
 def make_phys_env(name, batch):
@@ -65,7 +65,8 @@ def main():
     if "opt_reward" not in e:
       e = dict(e)
       e["opt_reward"] = 0.0  # objective becomes negative reward: maximize validation reward
-    objectives.append((k, jax.jit(jax.value_and_grad(make_meta_objective(e, batch, inner_steps, float(os.environ.get("META_INNER_LR", "1e-2")))))))
+    mk = make_meta_objective_velocity if kind == "phys" and os.environ.get("VELOCITY_OBJ", "1") == "1" else make_meta_objective
+    objectives.append((k, jax.jit(jax.value_and_grad(mk(e, batch, inner_steps, float(os.environ.get("META_INNER_LR", "1e-2")))))))
 
   opt = Adam.init(base_rule)
   rparams = base_rule

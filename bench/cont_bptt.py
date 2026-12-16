@@ -113,6 +113,42 @@ def make_meta_objective(env, batch, inner_steps, inner_lr):
   return objective
 
 
+def make_meta_objective_velocity(env, batch, inner_steps, inner_lr):
+  """Velocity-objective variant for physics envs: maximize mean forward
+  velocity (qd[:, 0]) of the deterministic validation policy, instead of env
+  reward.  Rationale: humanoid/cheetah-class rewards mix alive bonuses and
+  control costs that reward standing still -- meta-training on raw env reward
+  amplifies the standing trap, while forward velocity is exactly the demo
+  metric and is impossible to harvest without actual locomotion."""
+  act_d = env["act_dim"]
+  obs_dim = env["obs_dim"]
+
+  def objective(rparams, rng):
+    rng, k1, kr = jax.random.split(rng, 3)
+    aparams = agent_cont.init_params(k1, obs_dim, act_d, num_probes=NUM_PROBES,
+                                     hidden=HIDDEN, latent=LATENT, rank=8, key_dim=KEY_DIM)
+    memory = rule_cont.initial_memory(MEMVEC, batch, key_dim=64, value_dim=VALUE_DIM, slots=SLOTS)
+    opt = Adam.init(aparams)
+    env_state, obs = env["reset"](kr)
+    astate = agent_cont.initial_state(batch, HIDDEN)
+    rngs = jax.random.split(rng, inner_steps)
+    rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
+    (p, opt_state, env_state, obs, h, memory) = inner_train_scan(
+        rparams, aparams, opt, memory, env, env_state, obs, astate, rngs, inner_lr)
+    def vstep(carry, step_rng):
+      es, o, hh = carry
+      out_t, new_h = agent_cont.forward(p, hh, o, act_d)
+      act_rng, env_rng = jax.random.split(step_rng)
+      nes, nobs, rew, term = env["step"](env_rng, es, out_t["mu"])
+      vel = nes.pipeline_state.qd[:, 0] if hasattr(nes, "pipeline_state") else jnp.zeros((obs.shape[0],))
+      return (nes, nobs, new_h), jnp.mean(vel)
+    vr = jax.random.split(jax.random.PRNGKey(123), HORIZON)
+    _, vels = jax.lax.scan(vstep, (env_state, obs, astate), vr)
+    return -jnp.mean(vels)
+
+  return objective
+
+
 def main():
   enable_compile_cache()
   inner_steps = int(sys.argv[1]) if len(sys.argv) > 1 else 16

@@ -18,7 +18,7 @@ import nanodisco.backflip_env  # register demo env
 from nanodisco import contenvs, cont_train, rule_cont, agent_cont
 from nanodisco.cont_train import Adam
 
-HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 32, 64, 128, 12, 64, int(__import__("os").environ.get("DHORIZON", "20"))
+HIDDEN, LATENT, KEY_DIM, VALUE_DIM, SLOTS, MEMVEC, NUM_PROBES, HORIZON = 96, 8, 32, 64, 128, 12, int(__import__("os").environ.get("DPROBES", "64")), int(__import__("os").environ.get("DHORIZON", "20"))
 
 
 def main():

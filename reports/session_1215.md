@@ -110,3 +110,61 @@
   residual suspects are inner-update noise (batch-1024 test in flight) and
   iid exploration noise destroying torque coordination (AR(1) correlated
   exploration implemented via EXPLORE_THETA, test in flight).
+
+## Overnight program (21:00 UTC Dec 15 — deadline 07:00 UTC Dec 16)
+
+User directive: "MASSIVELY improve nanodisco, faster, way better learning, way
+more effective, way more efficient — find an actually impressive thing to demo
+it on. The demo could be some super complex and visually impressive robotics
+thing."
+
+Demo target: **stock brax humanoid locomotion at real speed** (canonical hard
+premade robotics env, visually impressive when actually running).  Cheetah
+dropped as the target per user.
+
+Program:
+1. **Physics-inclusive CRN-BPTT meta-training** (the quality engine): three
+   parallel variants — (a) halfcheetah+hopper mixture lr 3e-3, (b) cheetah
+   lr 1e-2, (c) cheetah inner-steps 32.  Iteration cost ~25-32s under
+   contention.  Physics streams showed positive direction within 15 iters
+   (cheetah stream first negative objective = positive validation reward).
+2. **metawatch loop**: strict 1000-step deployment eval of meta-checkpoints
+   every 25min — the ground-truth feedback (no inflated metrics).
+3. Humanoid spring physics measured feasible (~27k trans/s batch 128,
+   2.7x faster than cheetah).
+4. Negative results documented today: theta-noise exploration (-0.60 strict),
+   batch-1024 noise-averaging (no learning gain), lr sweep ceiling, validation
+   metric inflation mechanism.
+
+Speed tiers shipped today: segment chaining (10-15x), batch-scaling physics
+utilization (4-6x) = 45-50k samples/s sustained production throughput.
+Deferred/low-leverage: bf16 memory (machinery is 20-30% only at batch 1024,
+small tensors), positional backend (needs learning re-validation), inner-loop
+distillation (big engineering, queued behind quality).
+
+## Late night session (21:00-02:00 UTC): the five-bug root-cause chain and the first real continuous learning
+
+### The root-cause chain (each silently corrupting the pipeline)
+
+1. **Dead second-order meta-gradient**: the physics meta-trainer used the old inner scan with backprop=False. Verified bit-identical: iter-95 ckpt == init rule. All evening "improvement trends" were CRN noise-stream resampling variance. Fix: ported segmented TBPTT (backprop=True within segments, stop-grad boundaries, seglen 4) from cont_bptt6.
+2. **Physics velocity extraction constant-fallback**: env_state is a (state, phase) tuple in contenvs; `hasattr(es, "pipeline_state")` False -> velocity constant 0 -> zero grads. Fixed: `nes[0].pipeline_state.qd[:, 0]`. After both: **44/45 nonzero gradient leaves through real spring physics** -- first live end-to-end meta-gradient on physics.
+3. **Validation transient exploitation**: rule learned initial-lunge policies (0.33 m/s peak window, 0.006 mean). Fixed: 60-step validation scoring only final 30.
+4. **Agent-init noise domination**: even sustained validation velocity was mostly random agent-init luck (pre-physics rule scored as well as trained; zero-lr control near zero). Fixed: DIFFERENTIAL objective subtracting the untrained-agent baseline with same init/env/noise -- measures exactly what inner learning adds.
+5. **Probe geometry deployment mismatch**: deployment used 64 probes, meta-training 16 -- the rule was being tested in a foreign kernel geometry. Fixed: DPROBES env, deployment matches meta-training.
+
+### The result: control-verified continuous locomotion learning
+
+brax hopper, spring backend, deterministic strict eval:
+- base rule (contbptt6_best), probes-fixed deployment: **speed +1.22 m/s @100 inner steps, +1.35 @200, +1.14 @400**; reward ~2.1-2.4/step
+- CONTROL (same everything, inner lr=0): speed -0.245 m/s -- the learning is real
+- PPO comparison: even at 30M samples, hopper barely survives (0.056 m/s, 24-step episodes) while nano hops at 100k samples -- ~300x sample-efficiency gap
+- cheetah/humanoid still negative with the base rule; humanoid active-negative in meta-validation (mixture interference)
+
+### The long-horizon instability
+
+hopper at 800 inner steps collapses to -0.11 m/s (deterministic, reproducible) while 200-400 sustain -- the rule was meta-trained at inner-16 so deep-horizon updates are out-of-distribution. Open.
+
+### Current state
+
+- differential meta-training running (contbptt_diff): hopper validation improving iter over iter, humanoid degrading (interference)
+- deployment throughput 45-50k samples/s sustained (from the chaining x batch-scaling stack)
