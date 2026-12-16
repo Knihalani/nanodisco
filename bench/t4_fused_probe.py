@@ -89,6 +89,10 @@ def main():
   wm = jax.random.uniform(ks[3], (b, t))
   dm = 0.9 * jnp.exp(lm)
   live = jax.random.uniform(ks[4], (b, m)) > 0.3
+  # Q tiling check (Q=200 -> 3 grid-y tiles of 80 rows in the CUDA kernels)
+  bt = max(1, b // 4)
+  q_t = jax.random.normal(ks[4], (bt, 200, 64)) * 3.0
+  k_t, lm_t, v_t = keys[:bt], lm[:bt], v1[:bt]
 
   def mm(eq, a, c, hdt):
     if hdt is None:
@@ -127,11 +131,13 @@ def main():
       refs[kind] = bench(fn, q, keys, lm, *vals, reps=args.reps)
     fn = jax.jit(lambda *a, half=half: xla_shared(*a, half))
     refs["dual"] = bench(fn, q, keys, v1, lm, wk, wv, wm, reps=args.reps)
+    fn = jax.jit(lambda q, k, l, *v, half=half: reference_softmax_read(q, k, l, v, half))
+    refs["tiled_q200"] = bench(fn, q_t, k_t, lm_t, v_t, reps=args.reps)
     for be in backends:
       for env, tcfg in CONFIGS.get(be, {}).get(half, []):
         os.environ["ND_RETR_FUSED_BACKEND"] = be
         os.environ.update(env)
-        for kind in ("single", "proj28", "dual"):
+        for kind in ("single", "proj28", "dual") + (("tiled_q200",) if be == "wmma" else ()):
           ref_ms, r = refs[kind]
           rec = {"kind": kind, "half": half, "backend": be, "cfg": env or tcfg, "b": b, "q": nq, "m": m,
                  "ref_ms": round(ref_ms, 3)}
@@ -144,6 +150,11 @@ def main():
                          max_err_new=float(jnp.max(jnp.abs(o[2] - r[2]))),
                          invz_rel_err=float(jnp.max(jnp.abs(o[1] / r[1] - 1))),
                          maxsim_err=float(jnp.max(jnp.abs(o[4] - r[4]))))
+            elif kind == "tiled_q200":
+              f = jax.jit(lambda q, k, l, *v, half=half, tcfg=tcfg: fused_softmax_read(q, k, l, v, half=half, tcfg=tcfg))
+              ms, o = bench(f, q_t, k_t, lm_t, v_t, reps=args.reps)
+              rec.update(b=bt, q=200, max_err=float(jnp.max(jnp.abs(o[0][0] - r[0][0]))),
+                         invz_rel_err=float(jnp.max(jnp.abs(o[1] / r[1] - 1))))
             else:
               vals = (v1,) if kind == "single" else (v2,)
               f = jax.jit(lambda q, k, l, *v, half=half, tcfg=tcfg: fused_softmax_read(q, k, l, v, half=half, tcfg=tcfg))
