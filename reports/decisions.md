@@ -32,7 +32,7 @@ These choices change what discovery optimises. The round-11 objective stays avai
 
 | Item | Decision | Evidence |
 |---|---|---|
-| Round-12 `new` interpolated t=0.2 (`r12_new_t02`) | **adopted** as the discrete incumbent `artifacts/nanodisco_rule_r12w.pkl` (deploy with CE on, deploy constants) | Gate ACCEPT at look 3 (+0.085 [0.034, 0.142]); protocol A round 42 +0.02 n.s. vs full step −0.46 [−0.83, −0.08] (log §67). Pre-registered selection + confirmation: Pre-registered selection on reps 20–23, confirmed WIN on disjoint reps 40–43: auc +1.92 [0.57, 3.16], final +6.23 [1.35, 10.99], late +5.07 [1.04, 8.97], no group CI below 0 (log §66) |
+| Round-12 `new` interpolated t=0.2 (`r12_new_t02`) | **adopted** as the discrete incumbent `artifacts/nanodisco_rule_r12w.pkl` (deploy with CE on, deploy constants). The file exists on the T4 machine (sha256 301e5e5d…ec11d3); it is not yet in git because attachments cannot be transferred from there. Regenerate with `bench/pick_rule.py` + `bench/export_artifact.py` from `checkpoints/r12_new_interp.pkl` | Gate ACCEPT at look 3 (+0.085 [0.034, 0.142]); protocol A round 42 +0.02 n.s. vs full step −0.46 [−0.83, −0.08] (log §67). Pre-registered selection + confirmation: Pre-registered selection on reps 20–23, confirmed WIN on disjoint reps 40–43: auc +1.92 [0.57, 3.16], final +6.23 [1.35, 10.99], late +5.07 [1.04, 8.97], no group CI below 0 (log §66) |
 | Round-12 `plus` interpolated t=0.35 | not adopted | confirmation REGRESSION-IN-GROUP (log §66) |
 | Full-step round-12 outputs (old/new/plus) | not adopted | gate REJECT; hidim/hidimlong regressions; protocol A aggregate n.s. (log §65–66) |
 
