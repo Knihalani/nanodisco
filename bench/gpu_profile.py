@@ -54,7 +54,36 @@ def category(name):
   return "other"
 
 
-def summarise(trace_file, top):
+def hlo_sources(dump_dir):
+  """{(module, instruction): "op_name @ file:line"} from an XLA after-optimizations text dump."""
+  import re
+  out = {}
+  if not dump_dir or not os.path.isdir(dump_dir):
+    return out
+  ins = re.compile(r'^\s*(?:ROOT )?%?([\w.\-]+) = .*?metadata=\{([^}]*)\}')
+  for fn in glob.glob(os.path.join(dump_dir, "*after_optimizations.txt")):
+    mod = None
+    with open(fn, errors="replace") as f:
+      for line in f:
+        if line.startswith("HloModule "):
+          mod = line.split()[1].rstrip(",")
+          continue
+        m = ins.match(line)
+        if not m:
+          continue
+        meta = m.group(2)
+        on = re.search(r'op_name="([^"]*)"', meta)
+        sf = re.search(r'source_file="([^"]*)"', meta)
+        sl = re.search(r'source_line=(\d+)', meta)
+        src = ("/".join(on.group(1).split("/")[-3:]) if on else "?")
+        if sf:
+          src += f" @ {os.path.basename(sf.group(1))}:{sl.group(1) if sl else '?'}"
+        out[(mod, m.group(1))] = src
+        out.setdefault((None, m.group(1)), src)
+  return out
+
+
+def summarise(trace_file, top, dump_dir=None):
   with gzip.open(trace_file, "rt") if trace_file.endswith(".gz") else open(trace_file) as f:
     tr = json.load(f)
   ev = tr["traceEvents"] if isinstance(tr, dict) else tr
@@ -72,8 +101,13 @@ def summarise(trace_file, top):
     return
   t_lo = min(e["ts"] for e in xs); t_hi = max(e["ts"] + e["dur"] for e in xs)
   by_name = collections.Counter(); cnt = collections.Counter(); by_cat = collections.Counter()
+  ops = collections.defaultdict(collections.Counter)  # kernel -> (hlo_module, hlo_op) -> us
   for e in xs:
     by_name[e["name"]] += e["dur"]; cnt[e["name"]] += 1; by_cat[category(e["name"])] += e["dur"]
+    a = e.get("args") or {}
+    if "hlo_op" in a:
+      ops[e["name"]][(a.get("hlo_module"), a["hlo_op"])] += e["dur"]
+  srcs = hlo_sources(dump_dir)
   # device-busy = union of intervals (streams can overlap)
   iv = sorted((e["ts"], e["ts"] + e["dur"]) for e in xs)
   busy, cur_s, cur_e = 0.0, iv[0][0], iv[0][1]
@@ -94,6 +128,10 @@ def summarise(trace_file, top):
   for name, d in by_name.most_common(top):
     print(f"PROFILE_TOP {d / tot:6.3f} {d / 1e3:9.1f}ms n={cnt[name]:7d} mean={d / cnt[name]:8.1f}us "
           f"[{category(name)}] {name[:110]}", flush=True)
+    # which HLO instructions launched this kernel, and (with --hlo) the jax source behind them
+    for (mod, op), od in ops[name].most_common(3):
+      src = srcs.get((mod, op)) or srcs.get((None, op)) or ""
+      print(f"PROFILE_SRC   {od / d:5.2f} {mod}:{op} {src[:160]}", flush=True)
 
 
 def main():
@@ -108,14 +146,25 @@ def main():
   ap.add_argument("--top", type=int, default=30)
   ap.add_argument("--dir", default="/tmp/nd_prof")
   ap.add_argument("--summarise", default=None, help="only summarise an existing perfetto trace file")
+  ap.add_argument("--hlo", type=int, default=0,
+                  help="1: dump the optimized HLO under DIR/hlo (persistent compile cache off, so every "
+                       "program compiles and is dumped) and attribute top kernels to jax source lines")
   a = ap.parse_args()
+  dump = os.path.join(a.dir, "hlo")
   if a.summarise:
-    summarise(a.summarise, a.top)
+    summarise(a.summarise, a.top, dump)
     return
+  if a.hlo:
+    os.environ["ND_COMPILE_CACHE"] = "0"  # library code calls compilecache.enable_if_unset()
+    os.environ["XLA_FLAGS"] = (os.environ.get("XLA_FLAGS", "") +
+                               f" --xla_dump_to={dump} --xla_dump_hlo_as_text").strip()
 
   import jax
   import nanodisco.compilecache as cc
-  cc.enable()
+  if a.hlo:  # a cache hit skips compilation, and with it the HLO dump
+    jax.config.update("jax_enable_compilation_cache", False)
+  else:
+    cc.enable()
   from nanodisco import rule_episodic
   rule_episodic.KEY_EMA = True; rule_episodic.ITER_READS = 1; rule_episodic.CONTRAST_DIR = True
   from nanodisco.envgroups import GROUP_CONFIGS, HIGHDIM_GROUPS
@@ -147,7 +196,7 @@ def main():
     print("PROFILE no perfetto trace written under", a.dir, flush=True)
     return
   print("PROFILE_FILE", files[-1], flush=True)
-  summarise(files[-1], a.top)
+  summarise(files[-1], a.top, dump if a.hlo else None)
 
 
 if __name__ == "__main__":
