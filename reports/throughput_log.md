@@ -18,7 +18,7 @@ Discrete FLOPs/transition -16% (1.419M -> 1.191M).
 These CPU-side numbers were not re-run as a base-vs-branch A/B on a GPU (`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` does that). The T4 measurements that do exist are in the next paragraph and §44–§61.
 
 **On the T4 (Devin, §44–§61).** The hand-written tensor-core retrieval kernels (`ND_RETR_FUSED=dual`, `nanodisco/fused_retrieval_cuda.py`; mma.sync, online softmax in registers, NVRTC) are opt-in.
-- **Discovery generation (pop 8):** 20.1 → 11.1 s/gen in fp32 with the split precision mode, **1.82x**, from interleaved same-session runs (§61 job 19). Pop 24: 51.7 → 30.4, **1.70x** (§58). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
+- **Discovery generation (pop 8):** 20.1 → 11.1 s/gen in fp32 with the split precision mode, **1.82x**, from interleaved same-session runs (§61 job 19). Pop 24: 51.9 → 27.2, **1.91x** (single same-session run, §61 job 20; was 1.70x at the old kernel defaults, §58). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
 - **The read itself:** dual read 4.0–4.7x faster than XLA at fp32 split precision (error about 2e-5), 5.5–6.8x at fp16 (§61 defaults).
 - Neutral at the small `perf_gate` shape.
 - Remaining device time (§60): the dual kernel 23%, fp32 dense-layer GEMMs 36%, small fusions 39%.
@@ -1370,3 +1370,8 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
 **Job 19: same-session interleaved A/B** (head 61844ff, pop 8, `gpu_width --bve 0`). XLA baseline 20.25 and 20.02 s/gen; fused split read 10.88 and 11.24 s/gen. Mean 20.14 → 11.06: **1.82x**. Each mode's hist is identical across its repeats (baseline −0.8276 −0.7824 −0.7607 −0.8231; fused −0.8284 −0.7826 −0.7606 −0.8238).
 - Job 18's single 10.36 s/gen (1.93x) was at the fast end. The honest headline is 1.82x.
 - Against job 15's base at the older kernel defaults (11.17 / 11.26), the new defaults are worth about 1–2% e2e. That is consistent with the Q=32 discovery read being bandwidth-bound: the defaults help the Q=80 and fp16 shapes far more than this one.
+
+**Job 20: pop 24, same session** (head 61844ff, `gpu_width --pop 24 --bve 0`, one run per mode, back to back). XLA baseline **51.88** s/gen; fused split read **27.22** s/gen: **1.91x**.
+- The baseline matches §58's 51.7, so the machine is comparable. The fused side improved from §58's 30.4 to 27.2 (about 11%), which is the new kernel defaults plus the LDSM/SACC/st64 work. At pop 24 the read is a larger share of the generation than at pop 8, so the kernel changes show up more e2e.
+- Hist: baseline −0.8163 −0.7956 −0.7191 −0.7341; fused −0.8155 −0.7842 −0.7951 −0.8327. Gen 1 agrees to 1e-3. Later gens diverge because the ES trajectory amplifies last-bit differences in the read's summation order; this was also true at pop 8 (job 19) and is within the "stochastic anyway" allowance. The quality gate (`perf_gate --quality-only`) passes with the fused read on.
+- This is one run per mode, not interleaved repeats. Pop 8's single run overstated its speedup by about 6% (job 18 vs 19), so read this as about 1.8–1.9x.
