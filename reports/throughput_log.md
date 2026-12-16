@@ -1520,3 +1520,39 @@ What this shows:
 | validation branch (14%) | already batched in waves via `batch_val_evals` |
 
 So the further 1.3–1.6x is not available from kernel work at discovery width on a T4. The remaining throughput lever is algorithmic: fewer, better-chosen fitness evaluations.
+
+## 65. Round-12 discovery on the T4 (job 22 step 3): results per arm
+
+Setup: start v11exp, seed 1414, pop 24, 7 groups × 6 scenarios, K150, 100 iterations or 2 h (`time_limit` 7200), batched validation evals.
+
+The arms are judged on three things, all run with CE on at deploy constants:
+- the held-out scoreboard: `initial_rule` vs result, 168 paired units;
+- the P1c gate;
+- the pixel probe.
+
+### `old` (round-11 objective, Catch in the ranking, no CE during search)
+
+- **Wave:** 7210 s. Training objective went from −0.691 at the start to −0.623 for the best rule.
+
+**Scoreboard** (97 s), positive means lower regret than the start rule:
+
+| metric | verdict | change | wins/losses |
+|---|---|---|---|
+| auc | WIN | **+1.25% [+0.16, +2.41]** | 95/73 |
+| final | REGRESSION-IN-GROUP | −3.03% [−7.11, +1.00] | 78/90 |
+| late | NULL | −0.92% [−4.35, +2.44] | 85/83 |
+
+- **Gate:** REJECT, futility at look 2 (z<0), 120 runs, 46 s.
+- **Pixel probe** (final / peak):
+
+| env | final | peak |
+|---|---|---|
+| Freeway_0 | .0097 | .0127 |
+| Freeway_1 | 0 | 0 |
+| Breakout_0 | 0 | .058 |
+| Breakout_1 | .043 | .071 |
+| Asterix_0 | .0051 | .0067 |
+| SpaceInvaders_0 | 0 | .165 |
+| MemoryChain_0 | .0073 | .165 |
+
+**Reading.** The old objective buys faster early learning (auc) at the cost of end-of-run regret: final trends negative, and one group regresses with its CI below 0. The gate, which weights the end of the curve, rejects the wave. This matches the round-11 diagnosis that the legacy objective rewards early speed and Catch. It is a mixed result, not a win.
