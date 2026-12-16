@@ -61,7 +61,48 @@ def main():
     assert w < 2e-2, (mode, w)
     print("OK half", mode, "max abs diff", w)
   check_attend()
+  check_rule_grad()
   print("FUSED RETRIEVAL TEST PASS")
+
+
+def check_rule_grad():
+  """jax.grad through apply_rule with the fused reads on (meta_train.inner_update* differentiate
+  the agent loss through the rule).  The fused kernels have no derivative rules: their custom_jvp
+  differentiates the XLA reference, so the gradients match the XLA path."""
+  for name, val in (("RETR_DTYPE", "fp32"), ("RETR_NATIVE", False), ("SLOT_DTYPE", "fp32"),
+                    ("SLOT_NATIVE", False)):
+    setattr(re_, name, val)
+  re_.KEY_EMA = True
+  p = re_.init_params(jax.random.PRNGKey(0), re_.feature_dim(8), latent=8, rank=16, key_dim=KD,
+                      value_dim=VD, slots=M)
+  p = p | {"nov_gain": jnp.float32(0.3), "novwrite_gain": jnp.float32(0.5)}
+  mem0 = re_.initial_memory(memory=24, batch_size=B, key_dim=KD, value_dim=VD, slots=M)
+  k = jax.random.split(jax.random.PRNGKey(7), 6)
+  ao = {"logits": jax.random.normal(k[0], (T, B, A)), "z": jax.random.normal(k[1], (T, B, A, 8)),
+        "key": jax.random.normal(k[2], (T, B, A, KD)), "state_key": jax.random.normal(k[3], (T, B, 8))}
+  actions = jax.random.randint(k[4], (T, B), 0, A)
+  rewards = jax.random.normal(k[5], (T, B))
+
+  def grads(mode):
+    re_.RETR_FUSED = mode
+
+    def loss(ao):
+      mem = mem0
+      tot = 0.0
+      for _ in range(3):  # live slots by the later steps
+        out, mem = re_.apply_rule(p, mem, ao, actions, rewards, jnp.zeros((T, B), bool))
+        tot = tot + sum(jnp.sum(jnp.square(out[n])) for n in ("pi", "retrieved_old", "retrieved_new"))
+      return tot
+    return jax.jit(lambda a: jax.grad(loss)(a))(ao)  # fresh trace per mode
+
+  ref = grads("0")
+  for mode in ("interpret", "interpret_dual"):
+    got = grads(mode)
+    for n in ref:
+      d = float(jnp.max(jnp.abs(ref[n] - got[n])) / (jnp.max(jnp.abs(ref[n])) + 1e-9))
+      assert d < 1e-4, (mode, n, d)
+  re_.RETR_FUSED = "0"
+  print("OK grad through apply_rule, fused (interpret) vs XLA")
 
 
 def check_attend():

@@ -163,7 +163,29 @@ def fused_softmax_read(q, keys, logmass, vals, half=None, block_m=128, num_warps
   vals: tuple of (B,M,V_i).  half: None (fp32 dots) or a half dtype name
   ("fp16"/"bf16"): q, keys, the exponentials and V enter the dots in that format
   with fp32 accumulation (tensor-core MMA semantics).  Returns ([(B,Q,V_i)], (B,Q,1)).
+  Differentiable: tangents (and, under jax.grad, the primal) come from the XLA
+  reference (reference_softmax_read); the kernels have no derivative rules.
   """
+  out = _softmax_read_core(q, keys, logmass, tuple(vals),
+                           (half, block_m, num_warps, num_stages, interpret, tcfg))
+  return list(out[0]), out[1]
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(4,))
+def _softmax_read_core(q, keys, logmass, vals, cfg):
+  res, iz = _softmax_read_impl(q, keys, logmass, vals, *cfg)
+  return tuple(res), iz
+
+
+@_softmax_read_core.defjvp
+def _softmax_read_core_jvp(cfg, primals, tangents):
+  def ref(q, keys, logmass, vals):
+    res, iz = reference_softmax_read(q, keys, logmass, vals, half=cfg[0])
+    return tuple(res), iz
+  return jax.jvp(ref, primals, tangents)
+
+
+def _softmax_read_impl(q, keys, logmass, vals, half, block_m, num_warps, num_stages, interpret, tcfg):
   hdt = {None: None, "fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
   b, nq, kd = q.shape
   m = keys.shape[1]
@@ -305,14 +327,56 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None
   live (B,M) bool, optional: also return the per-query max of q.k over the live
   slots (-inf if none), (B,Q), as a 4th result.
   """
+  lm_new_m = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
+  live_f = (live.astype(jnp.float32) if live is not None
+            else jnp.zeros(lm_old.shape, jnp.float32))
+  return _dual_read_core(q, keys, vals, lm_old.astype(jnp.float32), lm_new_m, live_f,
+                         (half, block_m, num_warps, num_stages, interpret, tcfg, live is not None))
+
+
+def reference_dual_read(q, keys, vals, lm_old, lm_new_m, live_f, half=None, has_live=False):
+  """The unfused XLA equivalent of the dual kernel (lm_new_m: written slots already -1e30)."""
+  hdt = {None: None, "fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
+  if hdt is None:
+    sim = jnp.einsum("bqk,bmk->bqm", q, keys.astype(jnp.float32))
+    pv = lambda e: jnp.einsum("bqm,bmv->bqv", e, vals.astype(jnp.float32))
+  else:
+    sim = jnp.einsum("bqk,bmk->bqm", q.astype(hdt), keys.astype(hdt), preferred_element_type=jnp.float32)
+    pv = lambda e: jnp.einsum("bqm,bmv->bqv", e.astype(hdt), vals.astype(hdt),
+                              preferred_element_type=jnp.float32)
+  so = sim + lm_old[:, None, :]
+  e = jnp.exp(so - jnp.max(so, axis=-1, keepdims=True))
+  z = jnp.sum(e, axis=-1, keepdims=True)
+  sn = sim + lm_new_m[:, None, :]
+  mn = jnp.max(sn, axis=-1)
+  en = jnp.exp(sn - mn[..., None])
+  res = (pv(e) / z, 1.0 / z, (mn, jnp.sum(en, axis=-1), pv(en)))
+  if has_live:
+    res = res + (jnp.max(jnp.where(live_f[:, None, :] > 0, sim, -jnp.inf), axis=-1),)
+  return res
+
+
+@functools.partial(jax.custom_jvp, nondiff_argnums=(6,))
+def _dual_read_core(q, keys, vals, lm_old, lm_new_m, live_f, cfg):
+  return _dual_read_impl(q, keys, vals, lm_old, lm_new_m, live_f, *cfg)
+
+
+@_dual_read_core.defjvp
+def _dual_read_core_jvp(cfg, primals, tangents):
+  # the kernels have no derivative rules: differentiate the XLA reference
+  return jax.jvp(lambda *a: reference_dual_read(*a, half=cfg[0], has_live=cfg[6]), primals, tangents)
+
+
+def _dual_read_impl(q, keys, vals, lm_old, lm_new, live_f, half, block_m, num_warps, num_stages,
+                    interpret, tcfg, has_live):
+  live = live_f if has_live else None
   hdt = {None: None, "fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
   b, nq, kd = q.shape
   m = keys.shape[1]
   vd = vals.shape[-1]
   if _use_wmma(interpret, half, m):
     from nanodisco import fused_retrieval_cuda as _fc
-    lm_new_m = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
-    oo, izo, mn, ln, an, mx = _fc.run(_pad16(q, 2), _pad16(keys, 2), _pad16(vals, 2), lm_old, lm_new_m,
+    oo, izo, mn, ln, an, mx = _fc.run(_pad16(q, 2), _pad16(keys, 2), _pad16(vals, 2), lm_old, lm_new,
                                       live, bmc=_wmma_bmc(), split=half is None)
     res = (oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd]))
     return res + ((mx[:, :nq],) if live is not None else ())
@@ -323,8 +387,6 @@ def fused_dual_read(q, keys, vals, lm_old, lm_new, written, live=None, half=None
     q = jnp.pad(q, ((0, 0), (0, qp - nq), (0, kp - kd)))
   keys = jnp.pad(keys, ((0, 0), (0, 0), (0, kp - kd))) if kp != kd else keys
   vals = jnp.pad(vals, ((0, 0), (0, 0), (0, vp - vd))) if vp != vd else vals
-  lm_old = lm_old.astype(jnp.float32)
-  lm_new = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
   maxsim = live is not None
   if _use_triton(interpret):
     from nanodisco import fused_retrieval_triton as _ft

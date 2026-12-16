@@ -1220,3 +1220,8 @@ Discovery width probe (`scen 6, batch 24, inner 150, slots 1024`, groups base16/
 - fp16 pop 48 fits on the T4 (49.8 s/gen, 4.9x the pop-8 cost for 6x the lanes). The fused path never materialises the (B, Q, M) score tensor, which saves memory at large pop.
 - Histories differ run to run because the discovery loop is stochastic (sampling). All runs stay in one band: baseline −0.72 to −0.83, split −0.76 to −0.83 (pop 8 tracks the baseline to about 3e-3), fp16 −0.70 to −0.82.
 - The default is unchanged: XLA unless `ND_RETR_FUSED` is set. Turning it on by default on sm7x is an owner decision.
+
+**Correctness fix: autodiff through the fused reads.** `fused_softmax_read` and `fused_dual_read` had no derivative rules. Anything that differentiates the agent loss through `apply_rule` with `ND_RETR_FUSED` on failed with "Linearization failed", including `meta_train.inner_update` and `inner_update_adam`. Discovery's restructured inner step applies the rule outside `jax.grad`, so the T4 runs above were unaffected.
+- The fix wraps both reads in `custom_jvp`, like `_attend_fused_core`. Tangents come from an XLA reference (`reference_softmax_read`, and a new `reference_dual_read`). Under `jax.grad` the primal is the reference too, so gradients equal the XLA path's.
+- A pure forward pass still runs the kernel.
+- New `check_rule_grad` in `bench/test_fused_retrieval.py`: the gradient through 3 `apply_rule` steps, fused (interpret) vs XLA, matches within 1e-4 relative; it fails on the old module. Full test: PASS.
