@@ -35,6 +35,10 @@ def main():
   ap.add_argument("--groups", default="base16,fewact,hidim")
   ap.add_argument("--catch", type=int, default=1)
   ap.add_argument("--iters", default="2,4")
+  ap.add_argument("--m1", type=int, default=0,
+                  help="1 = round-12 M1 objective flags (late_mode min, term_norm z, family_rotation, "
+                       "agent_init per_scenario, adv_scale_invariant); CE follows the ND_CE_* env vars")
+  ap.add_argument("--agent-init", default=None, help="override agent_init (fixed|per_scenario)")
   ap.add_argument("--out", default="reports/gpu_width.jsonl")
   a = ap.parse_args()
 
@@ -53,13 +57,20 @@ def main():
   dev = str(jax.devices()[0])
   print("device", dev, "jax", jax.__version__, flush=True)
 
+  extra = {}
+  if a.m1:
+    extra = dict(late_mode="min", term_norm="z", family_rotation=True, agent_init="per_scenario",
+                 adv_scale_invariant=True)
+  if a.agent_init:
+    extra["agent_init"] = a.agent_init
+
   def run(pop, bve, iters):
     t0 = time.time()
     _, info = cma_refine_groups(rule_episodic, rule, {"value_dim": 64, "slots": a.slots}, batch=a.batch,
                                 scen_per_group=a.scen, pop=pop, iters=iters, inner_steps=a.inner, groups=groups,
                                 pi_scale_pieces=[32, 32, 32, 1, 1, 1, 8, 64, 64, 64, 1, 1], adversarial=True,
                                 include_catch=bool(a.catch), log=False, seed=0, core_subspace_dim=0, rotate_every=2,
-                                batch_val_evals=bool(bve))
+                                batch_val_evals=bool(bve), **extra)
     return time.time() - t0, [round(float(x), 6) for x in info["hist"]]
 
   for bve in (int(x) for x in a.bve.split(",")):
@@ -74,7 +85,9 @@ def main():
       rec = {"device": dev, "pop": pop, "batch_val_evals": bve, "scen": a.scen, "batch": a.batch, "inner": a.inner,
              "slots": a.slots, "groups": a.groups, "catch": a.catch, "lanes_per_term": pop * a.scen * a.batch,
              "s_per_gen": round(spg, 3), "cost_ratio_vs_first": round(spg / base[1], 3),
-             "pop_ratio_vs_first": round(pop / base[0], 3), "hist": hist, "xla_flags": os.environ.get("XLA_FLAGS", "")}
+             "pop_ratio_vs_first": round(pop / base[0], 3), "hist": hist, "xla_flags": os.environ.get("XLA_FLAGS", ""),
+             "m1": a.m1, "extra": {k: str(v) for k, v in extra.items()}, "ce_plan": int(rule_episodic.CE_PLAN),
+             "ce_env": {k: v for k, v in os.environ.items() if k.startswith("ND_CE_")}}
       print("WIDTH", json.dumps(rec), flush=True)
       with open(a.out, "a") as f:
         f.write(json.dumps(rec) + "\n")
