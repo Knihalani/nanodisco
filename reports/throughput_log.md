@@ -18,7 +18,7 @@ Discrete FLOPs/transition -16% (1.419M -> 1.191M).
 These CPU-side numbers were not re-run as a base-vs-branch A/B on a GPU (`python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` does that). The T4 measurements that do exist are in the next paragraph and §44–§61.
 
 **On the T4 (Devin, §44–§61).** The hand-written tensor-core retrieval kernels (`ND_RETR_FUSED=dual`, `nanodisco/fused_retrieval_cuda.py`; mma.sync, online softmax in registers, NVRTC) are opt-in.
-- **Discovery generation:** 20.0 → 10.4 s/gen in fp32 with the split precision mode at the §61 kernel defaults (**1.93x**; 11.5 s/gen, 1.74x, before them; pop 24: 51.7 → 30.4, **1.70x**, at the older defaults). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
+- **Discovery generation:** 20.0 → 10.4 s/gen in fp32 with the split precision mode at the §61 kernel defaults (**1.93x**, one run; 11.5 s/gen, 1.74x, before them; pop 24: 51.7 → 30.4, **1.70x**, at the older defaults). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
 - **The read itself:** dual read 4.0–4.7x faster than XLA at fp32 split precision (error about 2e-5), 5.5–6.8x at fp16 (§61 defaults).
 - Neutral at the small `perf_gate` shape.
 - Remaining device time (§60): the dual kernel 23%, fp32 dense-layer GEMMs 36%, small fusions 39%.
@@ -1363,6 +1363,6 @@ Neither memory nor compute is saturated, so the kernel is latency-bound: few war
   | fp16 | 2.63 (5.19x) | **4.38 (6.78x), fastest** | 2.47 (3.35x) | **3.26 (5.52x), fastest** |
 
   The defaults are the fastest config at the discovery shape (Q=32) for both precisions. At Q=80 they are within run-to-run noise of the best (fp32 dual: 6.94 for MINB2+DBUF in this run, while LDSM+SACC measured 7.02 in job 17). Errors are as in job 17 (split 1.75e-5 at Q=80, 2.3e-5 at Q=32; fp16 3.9e-4–5.2e-4).
-- **Discovery, pop 8, fused split read: 10.36 s/gen** (job 15 base at 6fd122a: 11.17–11.26). Against the 20.01 s/gen fp32 XLA baseline (§58) that is **1.93x** (was 1.74x). Hist −0.8284 −0.7826 −0.7606 −0.8238: SACC changes rounding, and the values stay in the §58 band.
+- **Discovery, pop 8, fused split read: 10.36 s/gen**, one run (job 15 base at 6fd122a: 11.17 and 11.26 in two passes; the 20.01 baseline is from job 6, an earlier Devin session on the same T4). Against the 20.01 s/gen fp32 XLA baseline (§58) that is **1.93x** (was 1.74x). Hist −0.8284 −0.7826 −0.7606 −0.8238: SACC changes rounding, and the values stay in the §58 band.
 - GRU unroll 8 at these defaults: 10.59 s/gen, so job 15's 1.05x **did not reproduce**. `ND_GRU_FWD_UNROLL`/`ND_GRU_BWD_UNROLL` stay opt-in at 1.
 - `perf_gate --quality-only` with `ND_RETR_FUSED=dual ND_RETR_WMMA_SPLIT=1`: **PASS quality=ok**.
