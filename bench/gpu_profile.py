@@ -54,6 +54,21 @@ def category(name):
   return "other"
 
 
+OP_NAMES = {}  # (module, instruction) -> full jax op_name (filled by hlo_sources)
+
+
+def region_of(op_name):
+  """Program region of an op: its jit name plus the loop/transform nesting of its op_name
+  (while, cond, jvp/transpose, vmap), dropping the leaf primitive names."""
+  import re
+  keep = []
+  for part in op_name.split("/"):
+    if part.startswith("jit(") or part in ("while", "body", "cond", "cond_fun", "body_fun") \
+        or re.match(r"(transpose|jvp|vmap|checkpoint|remat|branch_\d+_fun)\b", part):
+      keep.append(part)
+  return "/".join(keep) or op_name.split("/")[0]
+
+
 def hlo_sources(dump_dir):
   """{(module, instruction): "op_name @ file:line"} from an XLA after-optimizations text dump."""
   import re
@@ -75,6 +90,9 @@ def hlo_sources(dump_dir):
         on = re.search(r'op_name="([^"]*)"', meta)
         sf = re.search(r'source_file="([^"]*)"', meta)
         sl = re.search(r'source_line=(\d+)', meta)
+        if on:
+          OP_NAMES[(mod, m.group(1))] = on.group(1)
+          OP_NAMES.setdefault((None, m.group(1)), on.group(1))
         src = ("/".join(on.group(1).split("/")[-3:]) if on else "?")
         if sf:
           src += f" @ {os.path.basename(sf.group(1))}:{sl.group(1) if sl else '?'}"
@@ -138,6 +156,17 @@ def summarise(trace_file, top, dump_dir=None):
                                  "mean_kernel_us": round(tot / len(xs), 2),
                                  "processes": sorted({procs[p] for p in dev_pids})[:6]}), flush=True)
   print("PROFILE_CATS " + json.dumps({k: round(v / tot, 3) for k, v in by_cat.most_common()}), flush=True)
+  if OP_NAMES:
+    # device time and launches per program region (loop nesting), from the --hlo dump
+    reg_t = collections.Counter(); reg_n = collections.Counter()
+    for e in xs:
+      a = e.get("args") or {}
+      on = OP_NAMES.get((a.get("hlo_module"), a.get("hlo_op"))) or OP_NAMES.get((None, a.get("hlo_op")))
+      r = region_of(on) if on else "?"
+      reg_t[r] += e["dur"]; reg_n[r] += 1
+    for r, d in reg_t.most_common(25):
+      print(f"PROFILE_REGION {d / tot:6.3f} {d / 1e3:9.1f}ms n={reg_n[r]:8d} mean={d / reg_n[r]:7.1f}us {r[:200]}",
+            flush=True)
   for name, d in by_name.most_common(top):
     print(f"PROFILE_TOP {d / tot:6.3f} {d / 1e3:9.1f}ms n={cnt[name]:7d} mean={d / cnt[name]:8.1f}us "
           f"[{category(name)}] {name[:110]}", flush=True)
