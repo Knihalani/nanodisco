@@ -897,8 +897,8 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
   # the written columns are recomputed (a (B, T*A, T) GEMM).  Exact up to float
   # rounding.  The mass term is NOT reused (log(decay*m+1e-6) != log(decay)+log(m+1e-6)).
   _fp32 = lambda x: x.dtype not in (jnp.float16, jnp.bfloat16)
-  shared_qk = (SHARED_QK and not TOPK and ITER_READS == 1 and not ACCUM_WRITE and _fp32(slot_key)
-               and _fp32(slot_val) and steps <= slots)
+  shared_qk = (SHARED_QK and not TOPK and ITER_READS == 1 and not ACCUM_WRITE
+               and ((_fp32(slot_key) and _fp32(slot_val)) or _fused_mode()[0]) and steps <= slots)
   n_af_static = 3 + agent_out["z"].shape[-1] + key_source.shape[-1] + 2 * value_dim + 2
   proj_read = (PROJ_READ and shared_qk and SIM_COLSCATTER and PI_BLOCK and "slot_proj" in memory
                and params["pi_in"]["w"].shape[0] == 3 * rank + n_af_static
