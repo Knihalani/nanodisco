@@ -536,7 +536,10 @@ __device__ __forceinline__ float qsum(float x) {
   return x + __shfl_xor_sync(0xffffffffu, x, 2);
 }
 
-extern "C" __global__ void __launch_bounds__(NT) nd_retr(
+#ifndef MINB
+#define MINB 1
+#endif
+extern "C" __global__ void __launch_bounds__(NT, MINB) nd_retr(
     const __half* __restrict__ q, const TIN* __restrict__ keys, const TIN* __restrict__ vals,
     const float* __restrict__ lmo, const float* __restrict__ lmn, const float* __restrict__ live,
     float* __restrict__ oo, float* __restrict__ izo, float* __restrict__ mn_out,
@@ -886,7 +889,7 @@ def available():
 
 @functools.lru_cache(maxsize=None)
 def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False, vec4=True, prefetch=True,
-                impl="wmma"):
+                impl="wmma", minb=1):
   """CUDA source -> PTX text (NVRTC), with the .version line lowered to _PTX_VERSION."""
   lib = _nvrtc()
   if lib is None:
@@ -899,7 +902,7 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75, split=False
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
           f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
-          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}"]
+          f"-DVEC4={int(vec4)}", f"-DSPLIT={int(split)}", f"-DPREFETCH={int(prefetch)}", f"-DMINB={int(minb)}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
@@ -947,7 +950,7 @@ def _lowering(ctx, *args, cfg):
   b = ctx.avals_in[0].shape[0]
   ptx = compile_ptx(cfg["kd"], cfg["vd"], cfg["nw"], cfg["bmc"], cfg["m"], cfg["dual"], cfg["maxsim"],
                     cfg["tin"], cfg["arch"], cfg.get("split", False), cfg.get("vec4", True),
-                    cfg.get("prefetch", True), cfg.get("impl", "wmma"))
+                    cfg.get("prefetch", True), cfg.get("impl", "wmma"), cfg.get("minb", 1))
   kernel = gt.TritonKernel("nd_retr", cfg["nw"], 1, 0, ptx, "", cfg["arch"])
   params = [gt.create_array_parameter(0, 16) for _ in range(len(ctx.avals_in) + len(ctx.avals_out))]
   call = gt.TritonKernelCall(kernel, b, 1, 1, params)
@@ -1015,5 +1018,7 @@ def run(q, keys, vals, lm_old, lm_new=None, live=None, bmc=16, split=False):
          # wmma 5.78 ms vs XLA 29.7 ms; single 2.65 vs 2.84 vs 13.7 ms), with prefetch on at BMC16.
          # The wmma kernel keeps prefetch off for dual reads (5.77 vs 7.63 ms).
          ("prefetch", os.environ.get("ND_RETR_WMMA_PREFETCH", "0" if (dual and impl == "wmma") else "1") == "1"),
-         ("impl", impl))
+         ("impl", impl),
+         # __launch_bounds__ min blocks/SM (mma kernel): 3 fits the fp16 dual kernel in 128 regs
+         ("minb", int(os.environ.get("ND_RETR_WMMA_MINB", "1"))))
   return tuple(_call(cfg)(qh, keys, vals, lmo, lmn, lv))
