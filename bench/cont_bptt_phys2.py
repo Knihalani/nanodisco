@@ -105,7 +105,7 @@ def main():
   seglen = int(sys.argv[5]) if len(sys.argv) > 5 else 4
   out = sys.argv[6] if len(sys.argv) > 6 else "artifacts/contbptt_physreal.pkl"
   epochs = int(os.environ.get("EPOCHS", "2"))
-  inner_lr = float(os.environ.get("META_INNER_LR", "1e-2"))
+  inner_lr = float(os.environ.get("META_INNER_LR", "2e-3"))
   K = int(os.environ.get("CRN_STREAMS", "2"))
   only_phys = os.environ.get("ONLY_PHYS", "0") == "1"
 
@@ -170,6 +170,13 @@ def main():
       loss, g = objectives[k](rparams, train_keys[k])
       per_stream[k] = float(loss)
       tot_loss += float(loss) / len(envs)
+      # per-stream gradient normalization: without it, the largest-magnitude
+      # stream dominates the update and streams oscillate instead of jointly
+      # converging (measured: ant/hopper/humanoid trade off iteration to iteration)
+      gl = [x for x in jax.tree_util.tree_leaves(g) if isinstance(x, jnp.ndarray)]
+      grms = max(sum(float(jnp.mean(x ** 2)) for x in gl) / max(len(gl), 1), 1e-24) ** 0.5
+      scale = float(os.environ.get("STREAM_NORM", "1")) / (grms + 1e-12)
+      g = jax.tree.map(lambda x: x * scale if isinstance(x, jnp.ndarray) else x, g)
       tot_grads = g if tot_grads is None else jax.tree.map(lambda a, b: a + b, tot_grads, g)
     tot_grads = jax.tree.map(lambda x: x / len(envs), tot_grads)
     tot_grads = jax.tree.map(lambda x: jnp.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0) if isinstance(x, jnp.ndarray) else x, tot_grads)
