@@ -19,10 +19,16 @@ Discrete FLOPs/transition -16% (1.419M -> 1.191M).
 `python bench/perf_ab.py --platform cuda --rounds 3 --batches 64,512,2048` to get real numbers, and
 `bench/perf_profile.py` to see where the remaining time goes.
 
+**On the T4 (Devin, §44–§60).** The hand-written tensor-core retrieval kernels (`ND_RETR_FUSED=dual`, `nanodisco/fused_retrieval_cuda.py`; mma.sync, online softmax in registers, NVRTC) are opt-in.
+- **Discovery generation:** 20.0 → 11.5 s/gen in fp32 with the split precision mode (**1.74x**; pop 24: 51.7 → 30.4, **1.70x**). With the fp16 storage flags: 10.1 s/gen (1.97x). `perf_gate` quality PASS for both.
+- **The read itself:** dual read 3.8–4.4x faster than XLA at fp32 split precision (error about 2e-5), 5.3–6.0x at fp16.
+- Neutral at the small `perf_gate` shape.
+- Remaining device time (§60): the dual kernel 23%, fp32 dense-layer GEMMs 36%, small fusions 39%.
+- Turning it on by default for sm7x is an owner decision.
+
 **End-to-end wall time, every workload (§34):** inner loop 1.5–1.66x, discovery 1.78x per generation (5.5x lower fixed cost on warm reruns), deploy benchmark 2.2x, final_validation 1.77x; physics-bound cont_evaluate and cont_bptt ≈1.0x.
 
-Measured on CPU (4 vCPU shared cloud container, jax 0.12.1) with `bench/perf_gate.py`.
-No T4 numbers here. Timing noise between identical runs is about ±30% (see `machine_drift`
+Measured on CPU (4 vCPU shared cloud container, jax 0.12.1) with `bench/perf_gate.py` unless marked T4. Timing noise between identical runs is about ±30% (see `machine_drift`
 and `ref_probe` in the gate output), so only speedups well above 1.5x are meaningful.
 
 ## Baseline (unmodified code)
