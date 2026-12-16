@@ -146,3 +146,121 @@ def reference_softmax_read(q, keys, logmass, vals, half=None):
     else:
       outs.append(jnp.einsum("bqm,bmv->bqv", e.astype(hdt), v.astype(hdt), preferred_element_type=jnp.float32) / z)
   return outs, 1.0 / z
+
+
+# ---------------------------------------------------------------------------
+# Dual read: the episodic rule reads memory twice per step with the same queries,
+# before and after writing T rows (shared-QK).  The post-write table equals the
+# pre-write one except in the written rows, so one pass over the slot table gives
+# the pre-write read AND the post-write softmax state over the unwritten slots
+# (post-write logmass, overwritten slots masked to -1e30): running max, sum and
+# unnormalised value accumulator.  The written rows depend on the pre-write read,
+# so they are merged afterwards (merge_written: a (B,Q,T) online-softmax step).
+# HBM traffic: one read of keys+values for both reads.
+_NEG = -1e30
+
+
+def _dual_kernel(q_ref, k_ref, v_ref, lmo_ref, lmn_ref, oo_ref, izo_ref, mn_ref, ln_ref, an_ref,
+                 *, block_m, n_blocks, half):
+  q = q_ref[...]
+  if half is not None:
+    q = q.astype(half)
+  qp = q.shape[0]
+  cast = (lambda x: x.astype(half)) if half is not None else (lambda x: x.astype(jnp.float32))
+
+  def online(m_i, l_i, acc, s, v):
+    m_new = jnp.maximum(m_i, jnp.max(s, axis=1))
+    alpha = jnp.exp(m_i - m_new)
+    p = jnp.exp(s - m_new[:, None])
+    l_new = l_i * alpha + jnp.sum(p, axis=1)
+    acc = acc * alpha[:, None] + plgpu.dot(cast(p) if half is not None else p, v, allow_tf32=False)
+    return m_new, l_new, acc
+
+  def body(i, carry):
+    mo, lo, ao, mn, ln, an = carry
+    sl = pl.ds(i * block_m, block_m)
+    k = cast(k_ref[sl, :])
+    v = cast(v_ref[sl, :])
+    sim = plgpu.dot(q, k, trans_b=True, allow_tf32=False)  # (QP, BM) fp32
+    mo, lo, ao = online(mo, lo, ao, sim + lmo_ref[sl][None, :], v)
+    mn, ln, an = online(mn, ln, an, sim + lmn_ref[sl][None, :], v)
+    return mo, lo, ao, mn, ln, an
+
+  vp = oo_ref.shape[-1]
+  m0 = jnp.full((qp,), -jnp.inf, jnp.float32)
+  l0 = jnp.zeros((qp,), jnp.float32)
+  a0 = jnp.zeros((qp, vp), jnp.float32)
+  mo, lo, ao, mn, ln, an = jax.lax.fori_loop(0, n_blocks, body, (m0, l0, a0, m0, l0, a0))
+  inv_o = 1.0 / lo
+  oo_ref[...] = ao * inv_o[:, None]
+  izo_ref[...] = inv_o
+  mn_ref[...] = mn
+  ln_ref[...] = ln
+  an_ref[...] = an
+
+
+@functools.partial(jax.jit, static_argnames=("half", "block_m", "num_warps", "num_stages", "interpret"))
+def fused_dual_read(q, keys, vals, lm_old, lm_new, written, half=None, block_m=128,
+                    num_warps=4, num_stages=2, interpret=False):
+  """Pre-write read + post-write partial softmax state, one pass over the table.
+
+  q: (B,Q,K); keys (B,M,K), vals (B,M,V): PRE-write tables; lm_old / lm_new (B,M):
+  pre-/post-write log masses; written (B,M) bool: slots overwritten this step.
+  Returns (val_old (B,Q,V), inv_z_old (B,Q,1), state) where state = (m, l, acc) is
+  the post-write online-softmax state over the unwritten slots, for merge_written.
+  """
+  hdt = {None: None, "fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
+  b, nq, kd = q.shape
+  m = keys.shape[1]
+  vd = vals.shape[-1]
+  bm = min(block_m, m)
+  assert m % bm == 0, (m, bm)
+  qp, kp, vp = (max(16, _next_pow2(x)) for x in (nq, kd, vd))
+  if qp != nq or kp != kd:
+    q = jnp.pad(q, ((0, 0), (0, qp - nq), (0, kp - kd)))
+  keys = jnp.pad(keys, ((0, 0), (0, 0), (0, kp - kd))) if kp != kd else keys
+  vals = jnp.pad(vals, ((0, 0), (0, 0), (0, vp - vd))) if vp != vd else vals
+  lm_old = lm_old.astype(jnp.float32)
+  lm_new = jnp.where(written, _NEG, lm_new.astype(jnp.float32))
+  kernel = functools.partial(_dual_kernel, block_m=bm, n_blocks=m // bm, half=hdt)
+  in_specs = [pl.BlockSpec((None, qp, kp), lambda i: (i, 0, 0)),
+              pl.BlockSpec((None, m, kp), lambda i: (i, 0, 0)),
+              pl.BlockSpec((None, m, vp), lambda i: (i, 0, 0)),
+              pl.BlockSpec((None, m), lambda i: (i, 0)),
+              pl.BlockSpec((None, m), lambda i: (i, 0))]
+  vec = pl.BlockSpec((None, qp), lambda i: (i, 0))
+  mat = pl.BlockSpec((None, qp, vp), lambda i: (i, 0, 0))
+  out_specs = [mat, vec, vec, vec, mat]
+  f32 = jnp.float32
+  out_shape = [jax.ShapeDtypeStruct((b, qp, vp), f32), jax.ShapeDtypeStruct((b, qp), f32),
+               jax.ShapeDtypeStruct((b, qp), f32), jax.ShapeDtypeStruct((b, qp), f32),
+               jax.ShapeDtypeStruct((b, qp, vp), f32)]
+  kw = {}
+  if not interpret:
+    kw["compiler_params"] = plgpu.CompilerParams(num_warps=num_warps, num_stages=num_stages)
+  oo, izo, mn, ln, an = pl.pallas_call(kernel, grid=(b,), in_specs=in_specs, out_specs=out_specs,
+                                       out_shape=out_shape, interpret=interpret, **kw)(
+      q, keys, vals, lm_old, lm_new)
+  return oo[:, :nq, :vd], izo[:, :nq, None], (mn[:, :nq], ln[:, :nq], an[:, :nq, :vd])
+
+
+def merge_written(state, sim_w, wlm, wvals, half=None):
+  """Fold the T written rows into a post-write online-softmax state.
+
+  state: (m (B,Q), l (B,Q), acc (B,Q,V)) from fused_dual_read; sim_w (B,Q,T): q . wkeys;
+  wlm (B,T): written rows' log masses; wvals (B,T,V).  Returns (val (B,Q,V), inv_z (B,Q,1)).
+  """
+  m_n, l_n, acc_n = state
+  s = sim_w + wlm[:, None, :].astype(jnp.float32)
+  m = jnp.maximum(m_n, jnp.max(s, axis=-1))
+  a = jnp.exp(m_n - m)
+  p = jnp.exp(s - m[..., None])
+  l = l_n * a + jnp.sum(p, axis=-1)
+  if half is None:
+    pv = jnp.einsum("bqt,btv->bqv", p, wvals.astype(jnp.float32))
+  else:
+    hdt = {"fp16": jnp.float16, "bf16": jnp.bfloat16}[half]
+    pv = jnp.einsum("bqt,btv->bqv", p.astype(hdt), wvals.astype(hdt), preferred_element_type=jnp.float32)
+  acc = acc_n * a[..., None] + pv
+  inv = 1.0 / l
+  return acc * inv[..., None], inv[..., None]

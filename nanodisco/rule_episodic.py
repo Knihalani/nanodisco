@@ -551,22 +551,27 @@ SLOT_NATIVE = _os.environ.get("ND_SLOT_NATIVE", "0") == "1"
 # interpreter on any backend (correctness tests; slow).  Equal to the XLA read up to
 # float rounding (online softmax).  Combines with ND_RETR_DTYPE=fp16|bf16 +
 # ND_RETR_NATIVE=1 (half MMA inputs, fp32 accumulation).  Off by default.
+# ND_RETR_FUSED=dual: one kernel pass over the slot table yields the pre-write read
+# and the post-write softmax state over the unwritten slots; the T written rows are
+# merged afterwards (fused_retrieval.merge_written).  Halves the table traffic of
+# =1.  "interpret" / "interpret_dual": the same through the Pallas interpreter.
 RETR_FUSED = _os.environ.get("ND_RETR_FUSED", "0")
 
 
 def _fused_mode():
-  """(use_fused, half, interpret) for the shared-QK reads; trace-time constants."""
-  if RETR_FUSED not in ("1", "interpret"):
-    return False, None, False
+  """(use_fused, half, interpret, dual) for the shared-QK reads; trace-time constants."""
+  off = (False, None, False, False)
+  if RETR_FUSED not in ("1", "dual", "interpret", "interpret_dual"):
+    return off
   if RETR_DTYPE != "fp32" and not (RETR_NATIVE and RETR_ACC != "half"):
-    return False, None, False  # the emulated-rounding path stays on XLA
+    return off  # the emulated-rounding path stays on XLA
   from nanodisco import fused_retrieval as _fr
   if _fr.pl is None:
-    return False, None, False
-  interp = RETR_FUSED == "interpret"
+    return off
+  interp = RETR_FUSED.startswith("interpret")
   if not interp and jax.default_backend() != "gpu":
-    return False, None, False
-  return True, (None if RETR_DTYPE == "fp32" else RETR_DTYPE), interp
+    return off
+  return True, (None if RETR_DTYPE == "fp32" else RETR_DTYPE), interp, RETR_FUSED.endswith("dual")
 
 
 def _fused_read(q, keys, logmass, vals, half, interp):
@@ -909,7 +914,9 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     # width: PROJ_READ would silently fall back to the plain read.  Static shapes: trace-time error.
     raise ValueError(f"initial_memory(proj_dim={memory['slot_proj'].shape[-1]}) must equal rule rank + 2 "
                      f"= {rank + 2} for ND_PROJ_READ")
-  _fz = _fused_mode() if shared_qk else (False, None, False)
+  _fz = _fused_mode() if shared_qk else (False, None, False, False)
+  _dual = _fz[0] and _fz[3] and not proj_read and SIM_COLSCATTER
+  _dstate = None
   if shared_qk:
     n_act = query.shape[2]
     qb = jnp.transpose(query, (1, 0, 2, 3)).reshape(batch, steps * n_act, key_dim)
@@ -921,7 +928,20 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
       # fused read: no (B,Q,M) similarity buffer; novelty takes the taken-query rows
       # through a (B,T,K)x(B,M,K) GEMM instead of rows of that buffer.
       sim_old = None
-      (_ro,), _co = _fused_read(qb, slot_key, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), (slot_val,), _fz[1], _fz[2])
+      if _dual:
+        from nanodisco.fused_retrieval import fused_dual_read
+        # post-write masses of the unwritten slots and the slots about to be written:
+        # the same expressions as the write path below.
+        _dm = (decay * slot_mass.astype(jnp.float32)).astype(slot_mass.dtype)
+        if SLOT_DTYPE != "fp32":
+          _dm = _store_round(_dm)
+        _pos = (memory["ptr"][:, None] + jnp.arange(steps, dtype=jnp.int32)[None, :]) % slots
+        _written = jnp.zeros((batch, slots), bool).at[jnp.arange(batch, dtype=jnp.int32)[:, None], _pos].set(True)
+        _ro, _co, _dstate = fused_dual_read(qb, slot_key, slot_val, jnp.log(slot_mass.astype(jnp.float32) + 1e-6),
+                                            jnp.log(_dm.astype(jnp.float32) + 1e-6), _written,
+                                            half=_fz[1], interpret=_fz[2])
+      else:
+        (_ro,), _co = _fused_read(qb, slot_key, jnp.log(slot_mass.astype(jnp.float32) + 1e-6), (slot_val,), _fz[1], _fz[2])
       if _defer_nov:
         q_taken = jnp.transpose(jnp.arange(steps, dtype=jnp.int32)[:, None] * n_act + actions, (1, 0))  # (B,T)
         qt = jnp.take_along_axis(qb, q_taken[:, :, None], axis=1)  # (B,T,K)
@@ -1079,7 +1099,17 @@ def apply_rule(params, memory, agent_out, actions, rewards, terminal):
     wk_b = jnp.transpose(write_key, (1, 0, 2)).astype(slot_key.dtype).astype(jnp.float32)
     if SLOT_DTYPE != "fp32":
       wk_b = _store_round(wk_b)
-  if shared_qk and SIM_COLSCATTER and _fz[0]:
+  if shared_qk and SIM_COLSCATTER and _dstate is not None:
+    from nanodisco.fused_retrieval import merge_written
+    if RETR_DTYPE != "fp32":
+      sim_wq = _lowp_einsum("bqk,btk->bqt", qb, wk_b)
+    else:
+      sim_wq = jnp.einsum("bqk,btk->bqt", qb, wk_b)  # (B,Q,T)
+    _wlm = jnp.log(wm.astype(jnp.float32) + 1e-6).reshape(batch, steps)
+    _wvb = wv.astype(jnp.float32).reshape(batch, steps, value_dim)
+    _rn, _cn = merge_written(_dstate, sim_wq, _wlm, _wvb, _fz[1])
+    retrieved_new, conf_new = _bm_to_tb(_rn, steps, n_act), _bm_to_tb(_cn, steps, n_act)
+  elif shared_qk and SIM_COLSCATTER and _fz[0]:
     _lm_new = jnp.log(new_slot_mass.astype(jnp.float32) + 1e-6)
     if proj_read:
       w_rn = _pi_af_weights(params, n_af_static, rank, value_dim)[n_af_static - (2 * value_dim + 2) + value_dim:n_af_static - 2]
