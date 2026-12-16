@@ -156,7 +156,13 @@ def run_grid(rules, groups=AUDIT_GROUPS, families=AUDIT_FAMILIES, reps=(0,), K=1
   cells = [(g, f) for g in groups for f in families]
   R = len(rules)
   out = {k: np.full((R, len(cells), len(reps)), np.nan) for k in ("final", "late", "auc")}
-  t0 = time.time(); compiles = 0
+  t0 = time.time()
+  # Every launch is built up front (host-side, cached, seeded => order-free), then the
+  # independent (group, chunk) launches are dispatched.  On CPU a single thread runs one
+  # program at a time, so ND_GATE_WORKERS threads (default 4 on CPU, 1 on GPU) overlap
+  # one group's compile/execution with another's.  Same executables, same fixed chunk
+  # width, results scattered back by unit index: bitwise identical to serial dispatch.
+  launches = []
   for g in groups:
     gi = AUDIT_GROUPS.index(g) if g in AUDIT_GROUPS else 50 + list(_GCFG).index(g)
     units = [(ci, fi, ri) for ci, (gg, f) in enumerate(cells) if gg == g
@@ -169,22 +175,36 @@ def run_grid(rules, groups=AUDIT_GROUPS, families=AUDIT_FAMILIES, reps=(0,), K=1
       # makes every unit's value invariant to how reps are grouped into looks/batches.
       pad = part + [part[-1]] * (chunk - len(part))
       built = [make_unit(g, gi, cells[ci][1], fi, reps[ri], batch) for ci, fi, ri in pad]
-      split = [_split_static(b[0]) for b in built]
-      env_static = split[0][1]
-      before = _grid_program._cache_size()
-      vals = _grid_program(rstack, mem, _stack([b[3] for b in built]), _stack([e for e, _ in split]),
-                           _stack([b[1] for b in built]), _stack([b[2] for b in built]),
-                           jnp.asarray([b[4] for b in built], dtype=jnp.int32), jnp.float32(inner_lr),
-                           rule_static=rule_static, env_static=env_static, inner_steps=int(K),
-                           validation_stride=10)
-      vals = np.asarray(vals)[:, :len(part)]
-      compiles += _grid_program._cache_size() - before
-      s = summarize_curve(vals, K)
-      for j, (ci, fi, ri) in enumerate(part):
-        for k in out:
-          out[k][:, ci, ri] = s[k][:, j]
-      if log:
-        print(f"  [{g}] {start + len(part)}/{len(units)} units x {R} rules  t={time.time() - t0:.0f}s", flush=True)
+      launches.append((g, start, len(units), part, built))
+
+  def launch(job):
+    g, start, n_units, part, built = job
+    split = [_split_static(b[0]) for b in built]
+    env_static = split[0][1]
+    vals = _grid_program(rstack, mem, _stack([b[3] for b in built]), _stack([e for e, _ in split]),
+                         _stack([b[1] for b in built]), _stack([b[2] for b in built]),
+                         jnp.asarray([b[4] for b in built], dtype=jnp.int32), jnp.float32(inner_lr),
+                         rule_static=rule_static, env_static=env_static, inner_steps=int(K),
+                         validation_stride=10)
+    vals = np.asarray(vals)[:, :len(part)]
+    if log:
+      print(f"  [{g}] {start + len(part)}/{n_units} units x {R} rules  t={time.time() - t0:.0f}s", flush=True)
+    return part, vals
+
+  before = _grid_program._cache_size()
+  workers = int(os.environ.get("ND_GATE_WORKERS", "4" if jax.default_backend() == "cpu" else "1"))
+  if workers > 1 and len(launches) > 1:
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(min(workers, len(launches))) as ex:
+      results = list(ex.map(launch, launches))
+  else:
+    results = [launch(j) for j in launches]
+  compiles = _grid_program._cache_size() - before
+  for part, vals in results:
+    s = summarize_curve(vals, K)
+    for j, (ci, fi, ri) in enumerate(part):
+      for k in out:
+        out[k][:, ci, ri] = s[k][:, j]
   return Grid(cells, list(reps), out, time.time() - t0, compiles)
 
 

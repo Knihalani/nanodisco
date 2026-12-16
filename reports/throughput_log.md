@@ -1048,3 +1048,15 @@ On CPU the three run from threads (`ND_FVALV4_WORKERS`, default 3; 1 on GPU).
 | speedup | 1.45x | **1.68x** |
 
 T4 estimate: about 1.5–2x. Update-steps drop by a third, there are 3 programs instead of about 11, and Catch is jitted. §45 measured 2.7x on the T4 for the analogous `final_validation` change.
+
+## 51. Adoption gate grid: (group, chunk) launches dispatched from threads (`validation_server.run_grid`, `ND_GATE_WORKERS`); bitwise
+`run_grid` ran its per-group programs, which have different shapes, one after another from one thread. On CPU that runs one program at a time, so one group's compile never overlapped another's execution.
+
+Every launch is now built up front. Unit construction is host-side, cached and seeded, so build order does not matter. Launches are dispatched from `ND_GATE_WORKERS` threads (default 4 on CPU, 1 on GPU) and results are scattered back by unit index. Executables and the fixed chunk width are unchanged.
+
+**Check (CPU, no compile cache, v10 vs v10×1.01, 3 audit groups × 6 families, K40).**
+- final/late/auc grids [2, 18, 1] are identical (`array_equal`).
+- Wall 42.1 s → 35.8 s (1.18x).
+- The sweep measured 1.40x cold and 1.29x warm at K150 with 3 groups.
+
+T4: about 1.0–1.2x (compile overlap only), so the default stays serial there. `wave_gate` calls `run_grid` once per look, and it is on the critical path between waves.
