@@ -33,20 +33,24 @@ def main():
     font = PIL.ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 22)
   except Exception:
     font = PIL.ImageFont.load_default()
-  frames = []
-  tot_r = 0.0
-  for i in range(steps):
-    obs = state.obs["state"]
+  def step_fn(carry, r):
+    st, ph = carry
+    obs = st.obs["state"] if isinstance(st.obs, dict) else st.obs
     nobs = jnp.clip((obs - nrm["mean"]) / jnp.sqrt(nrm["var"] + 1e-6), -10.0, 10.0)
     mean = apply_net(params["pi"], nobs[None])[:, :act_dim][0]
     a = jnp.clip(mean, -1.0, 1.0)
-    state = env.step(state, a)
-    tot_r += float(state.reward)
-    if float(state.done) > 0.5:
-      rng, kr = jax.random.split(rng)
-      state = env.reset(kr)
+    ns = env.step(st, a)
+    done = ns.done > 0.5
+    fresh = env.reset(r)
+    ns = jax.tree.map(lambda f, c: jnp.where(done, f, c) if isinstance(f, jnp.ndarray) else c, fresh, ns)
+    return (ns, ph), (ns, ns.reward)
+  _, (states, rews) = jax.jit(lambda c, rs: jax.lax.scan(step_fn, c, rs))((state, 0.0), jax.random.split(jax.random.PRNGKey(1), steps))
+  frames = []
+  tot_r = 0.0
+  for i in range(steps):
+    tot_r += float(np.asarray(rews[i]))
     d = mujoco.MjData(env.mj_model)
-    d.qpos = np.asarray(state.data.qpos); d.qvel = np.asarray(state.data.qvel)
+    d.qpos = np.asarray(states.data.qpos[i]); d.qvel = np.asarray(states.data.qvel[i])
     mujoco.mj_forward(env.mj_model, d)
     renderer.update_scene(d, camera=cam)
     img = renderer.render()
