@@ -39,3 +39,7 @@ Physics-inclusive meta-training (velocity objectives, differential baseline, liv
 ## What this means
 
 The core thesis is now demonstrated, at small scale, end-to-end: a meta-learned update rule can replace hand-designed RL optimization and learn continuous control online with dramatically better sample efficiency than PPO. The path to scale is concrete: resolve multi-stream interference in meta-training, extend validation horizons toward deployment regimes, and apply the same root-cause measurement discipline to humanoid's reward-structure trap.
+
+## Late finding: meta-validation is not deployment-predictive
+
+The iter-140-era holdout-best artifact deploys WORSE than the iter-60 one (ant 0.006 vs 0.117, hopper 1.03 vs 1.26). Meta-validation uses 16 inner steps at lr 1e-2; deployment uses thousands at lr 2e-3 — the regime mismatch means holdout-selects-for-the-wrong-thing. Fixes designed: validation horizons matched to deployment regime, per-stream normalization for interference. The demo artifacts are the deployment-validated iter-60 rule (`artifacts/rule_cont_final.pkl`).
