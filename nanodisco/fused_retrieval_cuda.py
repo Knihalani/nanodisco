@@ -71,6 +71,18 @@ using namespace nvcuda;
 
 __device__ __forceinline__ __half to_h(float x) { return __float2half_rn(x); }
 __device__ __forceinline__ __half to_h(__half x) { return x; }
+// 4 consecutive elements -> 4 halves in shared (16-byte fp32 / 8-byte fp16 loads)
+__device__ __forceinline__ void load4(const float* __restrict__ src, __half* dst) {
+  const float4 v = *reinterpret_cast<const float4*>(src);
+  reinterpret_cast<__half2*>(dst)[0] = __floats2half2_rn(v.x, v.y);
+  reinterpret_cast<__half2*>(dst)[1] = __floats2half2_rn(v.z, v.w);
+}
+__device__ __forceinline__ void load4(const __half* __restrict__ src, __half* dst) {
+  *reinterpret_cast<uint2*>(dst) = *reinterpret_cast<const uint2*>(src);
+}
+#ifndef VEC4
+#define VEC4 1
+#endif
 
 extern "C" __global__ void __launch_bounds__(NT) nd_retr(
     const __half* __restrict__ q, const TIN* __restrict__ keys, const TIN* __restrict__ vals,
@@ -128,8 +140,13 @@ extern "C" __global__ void __launch_bounds__(NT) nd_retr(
   const TIN* vb = vals + (size_t)b * MSLOTS * VD;
   for (int m0 = 0; m0 < MSLOTS; m0 += BMC) {
     __syncthreads();  // previous chunk fully consumed
+#if VEC4
+    for (int e = 4 * tid; e < BMC * KD; e += 4 * NT) load4(kb + (size_t)m0 * KD + e, &Ks[e / KD][e % KD]);
+    for (int e = 4 * tid; e < BMC * VD; e += 4 * NT) load4(vb + (size_t)m0 * VD + e, &Vs[e / VD][e % VD]);
+#else
     for (int e = tid; e < BMC * KD; e += NT) Ks[e / KD][e % KD] = to_h(kb[(size_t)m0 * KD + e]);
     for (int e = tid; e < BMC * VD; e += NT) Vs[e / VD][e % VD] = to_h(vb[(size_t)m0 * VD + e]);
+#endif
     for (int e = tid; e < BMC; e += NT) {
       lmo_s[e] = lmo[(size_t)b * MSLOTS + m0 + e];
 #if DUAL
@@ -347,7 +364,8 @@ def compile_ptx(kd, vd, nw, bmc, mslots, dual, maxsim, tin, arch=75):
     raise RuntimeError(f"nvrtcCreateProgram failed: {rc}")
   opts = [f"--gpu-architecture=compute_{arch}", "--std=c++17", "-default-device",
           f"-DKD={kd}", f"-DVD={vd}", f"-DNW={nw}", f"-DBMC={bmc}", f"-DMSLOTS={mslots}",
-          f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}"]
+          f"-DDUAL={int(dual)}", f"-DMAXSIM={int(maxsim)}", f"-DTIN={tin}",
+          f"-DVEC4={os.environ.get('ND_RETR_WMMA_VEC4', '1')}"]
   opts += [f"--include-path={d}" for d in _include_dirs()]
   copts = (ctypes.c_char_p * len(opts))(*[o.encode() for o in opts])
   rc = lib.nvrtcCompileProgram(prog, len(opts), copts)
