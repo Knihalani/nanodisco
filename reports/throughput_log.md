@@ -1204,3 +1204,20 @@ So the half flags must not be enabled on their own. Their only use is as storage
 - The S→P register handoff removes the shared-memory round trips. Shared memory per block drops from 20.5 KB to 5.5 KB, so more blocks are resident.
 - **The mma kernel is now the default implementation**, with prefetch on at BMC16 (`ND_RETR_WMMA_IMPL=wmma` selects the older kernel).
 - Roofline check: the dual read moves about 302 MB of fp16 K/V per call, 0.94 ms at the T4's 320 GB/s. At 4.92 ms it is about 5x off the bandwidth floor, so there is headroom left.
+
+## 58. T4 end to end: the fused dual read in discovery (Devin jobs 6–7)
+Discovery width probe (`scen 6, batch 24, inner 150, slots 1024`, groups base16/fewact/hidim, catch on). Seconds per generation on one T4:
+
+| mode | head | pop 8 | pop 24 | pop 48 |
+|---|---|---|---|---|
+| fp32 XLA (baseline) | ace545d | 20.01 | 51.66 | — (§55: OOM-bound) |
+| **fp32, fused mma dual, split precision** (`ND_RETR_FUSED=dual ND_RETR_WMMA_SPLIT=1`) | aaa06d2 | **11.51 (1.74x)** | **30.37 (1.70x)** | — |
+| all half flags + fused wmma dual (fp16 storage) | aadbab8-era | 10.15 (1.97x) | 26.69 (1.94x) | 49.77 |
+| all half flags, XLA path (§55) | — | slower than fp32 at the gate shape (§57) | | |
+
+- The split run is at aaa06d2, which includes the Q-lo fix (aadbab8), so it is the full-precision fused path. `perf_gate --quality-only` with it: **PASS quality=ok**.
+- The fp16 run's `perf_gate --quality-only`: **PASS quality=ok**. Its gain over split is only about 13% e2e. The fp16 storage flags carry the §57 regression elsewhere, so the **split fp32 path is the recommended opt-in**: no storage-precision change, 1.7x on discovery generations.
+- The kernel itself is 3.8x (split) to 6.0x (fp16) faster than XLA's dual read (§57). The e2e ratio is lower because retrieval was about 55–60% of a generation; the rest is the env step, the MLP heads and the ES update.
+- fp16 pop 48 fits on the T4 (49.8 s/gen, 4.9x the pop-8 cost for 6x the lanes). The fused path never materialises the (B, Q, M) score tensor, which is what used to bound pop.
+- Histories differ run to run because the discovery loop is stochastic (sampling). The final scores are in the same band as the baseline: about −0.72 to −0.83 against −0.72 to −0.83.
+- The default is unchanged: XLA unless `ND_RETR_FUSED` is set. Turning it on by default on sm7x is an owner decision.
