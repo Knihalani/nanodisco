@@ -4,14 +4,14 @@
 
 The rule is the checkpoint's best_rule (else rule).  If it carries a CE record (`_ce_plan` True,
 written by discovery), the record's sweeps/warm/alpha are set to the deployment constants
-(decisions.md: alpha 3, 20 sweeps, no warm), so apply_artifact_arch's auto-enable deploys the
+(decisions.md: alpha 3, 20 sweeps, no warm, default (non-FAST) planner), so apply_artifact_arch's auto-enable deploys the
 rule exactly as the gate, scoreboard and protocol A evaluated it.  Without a CE record the rule is
 copied unchanged.  meta records the source and any gate decision; it does not change behaviour.
 """
 import pickle
 import sys
 
-DEPLOY_CE = {"_ce_sweeps": 20, "_ce_warm": False, "_ce_alpha0": 3.0}
+DEPLOY_CE = {"_ce_sweeps": 20, "_ce_warm": False, "_ce_alpha0": 3.0, "_ce_fast": False}
 
 
 def export(d, source):

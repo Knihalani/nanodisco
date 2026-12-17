@@ -35,7 +35,10 @@ RECIPE = os.environ.get("NANODISCO_RECIPE", "new")
 assert RECIPE in ("new", "plus", "old"), RECIPE
 if RECIPE in ("new", "plus"):
   # CE constants are module constants read at import: set them before importing the rule.
-  for k, v in (("ND_CE_PLAN", "1"), ("ND_CE_ALPHA", "3"), ("ND_CE_WARM", "1"), ("ND_CE_SWEEPS", "2")):
+  # ND_CE_FAST=1: same cluster ids as the default planner, Q equal up to float rounding (log §68);
+  # on the T4 it removes ~80% of the CE cost per discovery generation (36.2-38.0 -> 28.9-29.1 s, log §69).
+  for k, v in (("ND_CE_PLAN", "1"), ("ND_CE_ALPHA", "3"), ("ND_CE_WARM", "1"), ("ND_CE_SWEEPS", "2"),
+               ("ND_CE_FAST", "1")):
     os.environ.setdefault(k, v)
 else:
   os.environ.setdefault("ND_CE_PLAN", "0")

@@ -42,7 +42,7 @@ These choices change what discovery optimises. The round-11 objective stays avai
 |---|---|---|
 | R36 ex256w2 (256 CE slots) | not adopted | +0.15 z [−0.25, +0.50] at 1.144x, with SpaceInvaders/Seaquest regressions (CI < 0) |
 | `ND_CE_DESC=exact` | not adopted (`key` stays) | exact-64 vs key-64 +0.03 z n.s. (R35) |
-| `ND_CE_FAST` | not adopted | slower on CPU in the pipeline; GPU unmeasured (log §35) |
+| `ND_CE_FAST` | **adopted for discovery** (`round12_wave.py`); deploy stays default planner (`export_artifact.py` writes `_ce_fast: False`) | T4: 36.2–38.0 → 28.9–29.1 s/gen, CE overhead −80%, 1.28x per generation; identical cluster ids, Q equal to rounding, inside existing GPU run-to-run noise (log §68–69). The earlier CPU "slower" reading did not hold at discovery width (2.2x faster on CPU too) |
 | `group_agg` softmin τ1 | opt-in only | half of A's effect; A+softmin untested (R32) |
 | K50 proxies on trained groups | no | −11% held-out (R24) |
 | Fused GRU / rollout-loop kernel | not built | T4 region profile: rollout + GRU-backward loops are <15% of device time at discovery width (log §63) |

@@ -1825,3 +1825,36 @@ With no flag set, each test shows the jaxpr is identical to the pre-change code 
 - **Deploy-time CE** (scoreboard, gate, protocol A): the model predicts about 2.3x less device time.
 - **Still to measure on the T4 (job 27):** the speed itself, and whether the GPU tests still pass.
 - **Default decision:** `LEAD_BITS` reproduces the default's outputs bitwise in every test, so it is the candidate to become the default if the T4 confirms both the speed and the equality.
+
+## 69. T4 job 26: `ND_CE_FAST` measured on the GPU and adopted for discovery
+
+`bench/gpu_width.py --pops 24 --bve 1 --catch 0` (base16, fewact, hidim; 6 scenarios; inner 150). CE at discovery constants (α3, warm, 2 sweeps), run order a–g:
+
+| run | CE setting | s/gen |
+|---|---|---|
+| a | off | 26.99 |
+| b | default | 38.05 |
+| c | `FAST` | **28.92** |
+| d | default | 36.22 |
+| e | `FAST` | **29.14** |
+| f | `FAST`, lead only (`FAST_VI=0`) | 30.09 |
+| g | `FAST`, VI only (`FAST_LEAD=0`) | 37.45 |
+
+- **Overhead removed.** CE overhead per generation falls from +10.1 s (default, mean of b and d) to +2.0 s (`FAST`, mean of c and e). That removes 80% of it and makes a discovery generation **1.28x faster**.
+- **Model confirmed.** The leader-clustering scan is almost all of the cost: run f keeps all but 1 s of the gain, while run g gets none of it. This is what the §68 bandwidth model predicted.
+- **GPU nondeterminism.** The two identical default runs (b, d) give different `hist` values (−0.4810 vs −0.4824, and so on). Atomic scatters make the GPU path nondeterministic from run to run already. `FAST`'s rounding-level difference in Q, with identical cluster ids (§68), sits inside that existing noise.
+
+**Region profile** (`gpu_profile --pop 8 --hlo 1`, 2 generations):
+
+| | default CE | `FAST` |
+|---|---|---|
+| busy | 19.16 s | 17.03 s (−11%) |
+| `popfitness …/while/body/while/body/jit(_where)` (the per-step centroid-table select) | 2516 ms (13.1%, 141 µs/launch) | 99.9 ms |
+| fusion / GEMM share | 59.6% / 25.9% | 45.2% / 35.2% |
+
+**Decision**
+- Discovery (`bench/waves/round12_wave.py`, recipes `new` and `plus`) now sets `ND_CE_FAST=1`. It is training-time only, and its effect is at float-rounding level.
+- Deployment keeps the evaluated configuration: `export_artifact.py` now writes `_ce_fast: False`, so a deployed rule uses the default planner.
+- Next candidate: `ND_CE_LEAD_BITS` (§68). It gave bitwise-equal outputs on CPU, and the model puts it at or below `FAST`'s cost, so it could become the default for every path. T4 job 27 (GPU equivalence and A/B) is blocked: Devin went `out_of_quota` right after job 26 finished.
+
+**Adopted artifact (job 26 step 1).** Export confirmed: the CE record is α3, 20 sweeps, no warm start, θ 0.9, 64 slots; sha256 301e5e5d…ec11d3. The file stays on the T4 machine (decisions.md).
