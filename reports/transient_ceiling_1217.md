@@ -87,8 +87,12 @@ past that, noise accumulation wins.
      stability mechanism, not better meta-training of the same form.
   b. Compute scale: the blackbox noise problem dies with parallelism — 100+
      parallel evals average out chaos. This is what DiscoRL-scale compute buys.
-  c. Low-lr sustained deployment (the one cheap untested hypothesis: degradation
-     may be learning-rate-dependent).
+  c. Low-lr sustained deployment — TESTED since first writing: continuing the
+     trained ant 15M more samples at lr 5e-4 degrades LESS than at lr 2e-3
+     (0.435 vs 0.36 m/s) but still degrades below the 0.57 starting point.
+     Learning rate modulates the erosion rate but does not create sustained
+     improvement — the instability is intrinsic to continued inner learning,
+     not just a too-hot lr.
 
 ## Process lessons (validated this session)
 
