@@ -33,8 +33,8 @@ def render_tracked(sys, q_qd_list, out_mp4, width=640, height=480, fps=30, slowm
     mujoco.mj_forward(model, d)
     # torso position: body 1 xpos
     torso = d.xpos[1]
-    smooth_x = 0.85 * smooth_x + 0.15 * torso[0]
-    smooth_z = 0.85 * smooth_z + 0.15 * max(torso[2], 0.5)
+    smooth_x = 0.6 * smooth_x + 0.4 * torso[0]
+    smooth_z = 0.7 * smooth_z + 0.3 * max(torso[2], 0.5)
     # camera: side-on, slightly elevated, tracking
     dist = cam_dist
     cam.lookat = np.array([smooth_x, 0.0, smooth_z])
