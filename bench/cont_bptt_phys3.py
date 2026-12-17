@@ -49,11 +49,20 @@ def make_meta_objective_phys(env, batch, inner_steps, inner_lr, epochs, seglen):
     astate = agent_cont.initial_state(batch, HIDDEN)
     carry = (aparams, opt, env_state, obs, astate, memory)
     nseg = max(1, inner_steps // seglen)
+    # deployment-regime validation: most inner steps run with the rule params
+    # stop-gradiented (forward-only, cheap); meta-gradient flows only through
+    # the last DIFF_TAIL inner steps, so validation measures learning in the
+    # late/deployment-like regime instead of the first-steps transient.
+    # Fixes the validation-deployment mismatch: short-horizon validation was
+    # optimizing transient adaptation that never compounds in deployment.
+    diff_tail = int(os.environ.get("DIFF_TAIL", str(inner_steps)))
+    diff_from = max(0, inner_steps - diff_tail)
     for si in range(nseg):
       rngs = jax.random.split(jax.random.fold_in(rng, si), seglen)
       rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
       carry = jax.tree.map(lambda x: jax.lax.stop_gradient(x) if isinstance(x, jnp.ndarray) else x, carry)
-      carry = jax.checkpoint(lambda c: inner_segment(rparams, c, rngs, env, inner_lr, epochs))(carry)
+      rp = rparams if si * seglen >= diff_from else jax.tree.map(lambda x: jax.lax.stop_gradient(x) if isinstance(x, jnp.ndarray) else x, rparams)
+      carry = jax.checkpoint(lambda c, rp=rp: inner_segment(rp, c, rngs, env, inner_lr, epochs))(carry)
     p, opt_state, env_state, obs, h, memory = carry
 
     # validation-inflation fix: run a LONGER validation window and measure
@@ -114,11 +123,20 @@ def make_meta_objective_manip(env, batch, inner_steps, inner_lr, epochs, seglen)
     astate = agent_cont.initial_state(batch, HIDDEN)
     carry = (aparams, opt, env_state, obs, astate, memory)
     nseg = max(1, inner_steps // seglen)
+    # deployment-regime validation: most inner steps run with the rule params
+    # stop-gradiented (forward-only, cheap); meta-gradient flows only through
+    # the last DIFF_TAIL inner steps, so validation measures learning in the
+    # late/deployment-like regime instead of the first-steps transient.
+    # Fixes the validation-deployment mismatch: short-horizon validation was
+    # optimizing transient adaptation that never compounds in deployment.
+    diff_tail = int(os.environ.get("DIFF_TAIL", str(inner_steps)))
+    diff_from = max(0, inner_steps - diff_tail)
     for si in range(nseg):
       rngs = jax.random.split(jax.random.fold_in(rng, si), seglen)
       rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
       carry = jax.tree.map(lambda x: jax.lax.stop_gradient(x) if isinstance(x, jnp.ndarray) else x, carry)
-      carry = jax.checkpoint(lambda c: inner_segment(rparams, c, rngs, env, inner_lr, epochs))(carry)
+      rp = rparams if si * seglen >= diff_from else jax.tree.map(lambda x: jax.lax.stop_gradient(x) if isinstance(x, jnp.ndarray) else x, rparams)
+      carry = jax.checkpoint(lambda c, rp=rp: inner_segment(rp, c, rngs, env, inner_lr, epochs))(carry)
     p, opt_state, env_state, obs, h, memory = carry
 
     import os as _os
