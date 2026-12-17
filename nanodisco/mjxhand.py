@@ -12,11 +12,15 @@ import jax
 import jax.numpy as jnp
 
 
-def make_env(name: str = "LeapCubeRotateZAxis", batch: int = 256, horizon: int = 20):
+def make_env(name: str = "LeapCubeRotateZAxis", batch: int = 256, horizon: int = 20):  # works for locomotion envs too
   import nanodisco.mjx_solver_patch  # reverse-mode solver patch
-  from mujoco_playground import manipulation
   import os as _os
-  env = manipulation.load(name, config_overrides={"impl": _os.environ.get("MJX_IMPL", "jax"), "naconmax": int(_os.environ.get("MJX_NACONMAX", "2048")), "njmax": int(_os.environ.get("MJX_NJMAX", "48"))})
+  try:
+    from mujoco_playground import manipulation
+    env = manipulation.load(name, config_overrides={"impl": _os.environ.get("MJX_IMPL", "jax"), "naconmax": int(_os.environ.get("MJX_NACONMAX", "2048")), "njmax": int(_os.environ.get("MJX_NJMAX", "48"))})
+  except Exception:
+    from mujoco_playground import locomotion
+    env = locomotion.load(name, config_overrides={"impl": _os.environ.get("MJX_IMPL", "jax")})
   act_dim = env.action_size
   def flatify(obs):
     if isinstance(obs, dict):

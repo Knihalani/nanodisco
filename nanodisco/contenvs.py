@@ -21,11 +21,13 @@ def make_env(name: str, batch: int, horizon: int = 20, backend: str = None,
   NANODISCO_BRAX_LS, default 'original' = unpatched jaxopt)."""
   if backend is None:
     backend = os.environ.get("BRAX_BACKEND", "generalized")
-  if name.lower().startswith(("leapcube", "mjxhand", "panda")):
+  if name.lower().startswith(("leapcube", "mjxhand", "panda", "go1", "mjx")):
     from . import mjxhand
     nl = name.lower()
     if "panda" in nl:
       envname = "PandaPickCubeOrientation" if "orient" in nl else "PandaPickCubeCartesian"
+    elif nl.startswith(("go1", "mjx")) or name[0].isupper():
+      envname = name  # registry passthrough (locomotion etc.)
     else:
       envname = "LeapCubeReorient" if "reorient" in nl else "LeapCubeRotateZAxis"
     return mjxhand.make_env(envname, batch, horizon)

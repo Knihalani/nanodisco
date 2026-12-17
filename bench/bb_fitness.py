@@ -14,7 +14,9 @@ from nanodisco.cont_train import Adam
 BATCH, INNER, HORIZON = 128, 600, 20
 HIDDEN, NUM_PROBES, MEMVEC, VALUE_DIM, SLOTS, KEY_DIM = 96, 16, 12, 64, 128, 32
 
-def deploy_and_measure(env_name, rp, seed=0):
+def deploy_and_measure(env_name, rp, seed=None):
+    if seed is None:
+        seed = int(os.environ.get("BB_SEED", "0"))
     env = contenvs.make_env(env_name, batch=BATCH, horizon=HORIZON)
     k1, k2 = jax.random.split(jax.random.PRNGKey(seed))
     aparams = agent_cont.init_params(k1, env["obs_dim"], env["act_dim"], num_probes=NUM_PROBES, hidden=HIDDEN, latent=8, rank=8, key_dim=KEY_DIM)
@@ -22,7 +24,7 @@ def deploy_and_measure(env_name, rp, seed=0):
     opt = Adam.init(aparams)
     env_state, obs = env["reset"](k2)
     astate = agent_cont.initial_state(BATCH, HIDDEN)
-    rngs = jax.random.split(jax.random.PRNGKey(7), INNER)
+    rngs = jax.random.split(jax.random.PRNGKey(7 + seed * 131), INNER)
     rngs = jax.vmap(lambda r: jax.random.split(r, HORIZON))(rngs)
     scan = jax.jit(lambda ap, op, rm: cont_train.scan_online_inner_updates_cont(
         ap, op, rp, rm, env["step"], env_state, obs, astate, rngs,
