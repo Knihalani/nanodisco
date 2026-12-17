@@ -122,6 +122,17 @@ def main():
           print(f"stage {st} seg0 ({nseg} steps) in {_time.time()-_st0:.0f}s", flush=True)
       print(f"stage {st} scan total {_time.time()-_st0:.0f}s for {per} steps ({per*HORIZON*batch/(_time.time()-_st0)/1e3:.1f}k samples/s)", flush=True)
       co = (aparams_c, opt_c, es_c, ob_c, as_c, memory)
+      if _os.environ.get("DSNAP"):
+        import pickle as _pk
+        _snaps = []
+        if _os.path.exists(_os.environ["DSNAP"]):
+          try:
+            _snaps = _pk.load(open(_os.environ["DSNAP"], "rb"))
+          except Exception:
+            _snaps = []
+        import numpy as _np2
+        _snaps.append({k: _np2.asarray(v) for k, v in jax.tree_util.tree_leaves(aparams_c, is_leaf=lambda x: isinstance(x, dict)) and []} if False else jax.tree.map(_np2.asarray, aparams_c))
+        _pk.dump(_snaps, open(_os.environ["DSNAP"], "wb"))
       import numpy as _np
       _l = (None, _np.asarray(_llosses) if _llosses else _np.asarray([0.0]))
       try:

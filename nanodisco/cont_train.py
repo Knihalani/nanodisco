@@ -63,7 +63,10 @@ def scan_online_inner_updates_cont(agent_params, opt_state, rule_params, rule_me
     new_p = flat(p_e) - jnp.clip(step, -max_norm, max_norm)
     return dict(p_e) | unflat(new_p), {"m": m, "v": v, "t": t}
 
-  opt_flat = {"m": flat(opt_state["m"]), "v": flat(opt_state["v"]), "t": opt_state["t"]}
+  if isinstance(opt_state["m"], dict):
+    opt_flat = {"m": flat(opt_state["m"]), "v": flat(opt_state["v"]), "t": opt_state["t"]}
+  else:
+    opt_flat = opt_state  # already flat: chunked deployment continuation
   init = (agent_params, opt_flat, env_state, obs, agent_state, rule_memory)
 
   def step(carry, scan_input):

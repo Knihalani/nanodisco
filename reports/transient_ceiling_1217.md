@@ -58,6 +58,17 @@ strength) with inner learning continuing. **Result: adapted agent 0.05 m/s vs
 unadapted original 0.41 m/s in the same crippled env.** Inner learning degraded
 rather than adapted — consistent with the instability ceiling.
 
+### 5b. EMA noise-filtering of inner params — negative
+
+Hypothesis: if degradation is zero-mean noise-drift in inner Adam, an exponential
+moving average of inner params should filter noise and preserve the good transient
+behavior. Tested: staged continuation deployment (12x250 inner steps) with per-stage
+snapshots. Results: original 0.633, live-final 0.410, ema-decay-0.5 0.422,
+ema-0.75 0.331, ema-0.9 0.279 — and a non-monotonic intermediate collapse
+(snap-2 at 500 steps: 0.115). EMA does not rescue (0.422 vs 0.410 = noise), and the
+collapse-then-partial-recovery pattern shows the dynamics are structured chaos,
+not simple diffusive noise. The instability is not filterable by averaging.
+
 ### 5. Zero-shot transfer to mjx Go1 quadruped — negative
 
 Hypothesis: locomotion-class transfer to a visually impressive embodiment (the
